@@ -10,6 +10,7 @@ pub mod channel;
 pub mod config;
 pub mod contract;
 mod control;
+mod conversations;
 mod inbound;
 pub mod listen;
 pub mod message;

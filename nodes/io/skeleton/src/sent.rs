@@ -78,10 +78,20 @@ impl SentEntry {
         let Some(reply) = self.reply else {
             return SentAction::Untold;
         };
+        // The notice answers the message that did not go: its writer alone.
+        let answers = self
+            .message
+            .meta
+            .context
+            .as_ref()
+            .and_then(|context| context.pointer("/io/message/id"))
+            .and_then(|id| id.as_str())
+            .map(str::to_string);
         SentAction::Tell(Outbound {
             text: notice_text(reason).to_string(),
             files: Vec::new(),
             reply,
+            answers,
             thread_id: self.message.meta.thread_id,
             notice: Some(Notice {
                 reason: reason.to_string(),

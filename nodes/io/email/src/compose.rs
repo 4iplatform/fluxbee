@@ -175,7 +175,9 @@ impl Forwarded {
 
     /// A message as the ED got it, `text`, written by `from` at `date`. A mail's text, as the IO
     /// writes it for the ED (`Subject`, `From`, `To` and `Cc` lines, a blank line, then its body),
-    /// gives its subject and people from those lines.
+    /// gives its subject and people from those lines, its writer too: a message names its writer
+    /// by name alone (docs/ich-and-identifiers-v1.md §6.1), and the mail's own header is what
+    /// holds their address.
     pub fn of_text(
         from: String,
         date: Option<String>,
@@ -212,6 +214,11 @@ impl Forwarded {
             let value = Some(value.to_string()).filter(|value| !value.is_empty());
             match label {
                 "Subject" => forwarded.subject = value,
+                "From" => {
+                    if let Some(from) = value {
+                        forwarded.from = from;
+                    }
+                }
                 "To" => forwarded.to = value,
                 "Cc" => forwarded.cc = value,
                 _ => {}

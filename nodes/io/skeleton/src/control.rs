@@ -1110,13 +1110,14 @@ fn failed(error: ControlPlaneErrorInfo) -> ManagedControlPlaneState {
 mod tests {
     use super::*;
     use crate::contract::Kind;
+    use crate::conversations::Conversations;
     use crate::listen::Listen;
     use crate::message::{
         Arrival, ChannelProblem, ChannelStatus, Conversation, NotTaken, Opening, Outbound, Reply,
         Sent, Writer, ADDRESS_MAX_BYTES,
     };
     use crate::open::open_through;
-    use crate::outbound::own_reply;
+    use crate::outbound::own_route;
     use crate::runtime::not_running;
     use fluxbee_sdk::identity::PersonIdentifier;
     use std::path::{Path, PathBuf};
@@ -1782,26 +1783,35 @@ mod tests {
         assert_eq!(request.address, "ana@acme.example");
         assert_eq!(request.person.as_deref(), Some(ANA));
         let (instance, own) = control.current_instance().expect("the channel runs");
+        let conversations = Conversations::open(None);
         let payload = open_through(
             &*instance,
             &own,
             "fake",
             &request.address,
             ANA,
+            &conversations,
             Duration::from_secs(5),
         )
         .await;
         assert_eq!(payload["ok"], true, "{payload}");
         assert_eq!(payload["person_ilk"], ANA, "{payload}");
-        assert!(payload["thread_id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()));
+        assert_eq!(payload["channel"], "fake", "{payload}");
+        let own_ich = fluxbee_sdk::identity::stable_ich_id("fake", &own).expect("an ICH");
+        assert_eq!(payload["ich"], own_ich.as_str(), "{payload}");
+        // The answer carries no way to write: that stays in the node's index.
+        assert_eq!(payload.get("context"), None, "{payload}");
 
-        // A message carrying that context goes out through the conversation opened (row 8).
+        // A message that names the thread and the node's ICH goes out through the conversation
+        // opened (row 8).
         let mut first = for_the_channel("AI.sales@motherbee");
-        first.meta.context = Some(payload["context"].clone());
-        let reply = own_reply(&first, "fake", &own).expect("its reply");
-        assert_eq!(reply.address, "ana@acme.example");
+        first.meta.thread_id = payload["thread_id"].as_str().map(str::to_string);
+        first.meta.ich = Some(own_ich.clone());
+        let (reply, answers) = own_route(&first, &own_ich, &conversations).expect("its way");
+        assert_eq!(
+            (reply.address.as_str(), answers),
+            ("ana@acme.example", None)
+        );
 
         let other = control
             .open_request(&open_from("AI.other@motherbee", ANA), ana_in_fake)

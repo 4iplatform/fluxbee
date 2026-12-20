@@ -11,6 +11,7 @@ use fluxbee_sdk::rpc::may_answer_not_taken;
 use serde_json::Value;
 
 use crate::channel::Channel;
+use crate::conversations::{Conversations, Route};
 use crate::message::{File, Forward, Outbound, Reply, Sent, CC_MAX};
 use crate::open::OpenRequest;
 
@@ -131,59 +132,73 @@ pub(crate) fn may_make_it_send(
     }
 }
 
-/// The reply a message's context gives, when it names this node: the node's channel and address.
-/// An answer carries back the context of the message it answers, so its reply is this node's.
-pub(crate) fn own_reply(msg: &Message, channel: &str, address: &str) -> Result<Reply, Refusal> {
-    let io = msg
-        .meta
-        .context
-        .as_ref()
-        .and_then(|context| context.get("io"))
-        .ok_or_else(|| {
-            refusal(
-                "no_reply_target",
-                "the message names no conversation of this node",
-            )
-        })?;
-    let named_channel = io.get("channel").and_then(Value::as_str);
-    let named_address = io.pointer("/entrypoint/id").and_then(Value::as_str);
-    if named_channel != Some(channel) || named_address != Some(address) {
+/// The reason a message for no conversation of this node is refused with.
+pub(crate) const NO_CONVERSATION: &str = "no_conversation";
+
+/// How a message for the channel goes (docs/ich-and-identifiers-v1.md §6.1, §6.2). It is this
+/// node's when `meta.ich` is the node's own ICH, the connection the conversation came by. Its way
+/// is the node's own datum, read in its index by the message's thread: the reply of the message it
+/// answers (`meta.context.io.in_reply_to`, the id the node gave that message), with that id; else
+/// the one the conversation goes on by, from its last message, with no id.
+pub(crate) fn own_route(
+    msg: &Message,
+    own_ich: &str,
+    conversations: &Conversations,
+) -> Result<(Reply, Option<String>), Refusal> {
+    if msg.meta.ich.as_deref().map(str::trim) != Some(own_ich) {
         return Err(refusal(
-            "no_reply_target",
-            format!("the message's conversation is not of {channel}://{address}"),
+            NO_CONVERSATION,
+            "the message's ICH is not this node's: its conversation came by another connection",
         ));
     }
-    let target = io
-        .get("reply_target")
-        .ok_or_else(|| refusal("no_reply_target", "the message carries no reply_target"))?;
-    let text = |key: &str| target.get(key).and_then(Value::as_str).map(str::to_string);
-    match (text("kind"), text("address")) {
-        (Some(kind), Some(address)) => Ok(Reply {
-            kind,
-            address,
-            params: target.get("params").cloned().unwrap_or(Value::Null),
-        }),
-        _ => Err(refusal(
-            "no_reply_target",
-            "the reply_target has no kind or address",
+    let named = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let thread_id = named(msg.meta.thread_id.as_deref())
+        .ok_or_else(|| refusal(NO_CONVERSATION, "the message names no thread"))?;
+    let answers = named(
+        msg.meta
+            .context
+            .as_ref()
+            .and_then(|context| context.pointer("/io/in_reply_to"))
+            .and_then(Value::as_str),
+    );
+    match conversations.route(&thread_id, answers.as_deref()) {
+        Route::Answer(reply) => Ok((reply, answers)),
+        Route::GoesOn(reply) => Ok((reply, None)),
+        Route::Unknown => Err(refusal(
+            NO_CONVERSATION,
+            "this node has no such conversation: it did not come by it, or its last message is \
+             older than 400 days",
+        )),
+        Route::NoAnswer => Err(refusal(
+            NO_CONVERSATION,
+            "no message of the conversation takes an answer",
+        )),
+        Route::Unread(why) => Err(refusal(
+            NO_CONVERSATION,
+            format!("the node's index of conversations was not read: {why}"),
         )),
     }
 }
 
-/// A message for the channel made an `Outbound`: its reply (this node's), its text (a long one read
-/// from its blob) and its files. A file that cannot be read is named in a line, and the rest goes
+/// A message for the channel made an `Outbound`: how it goes (`own_route`), its text (a long one
+/// read from its blob) and its files. A file that cannot be read is named in a line, and the rest goes
 /// (the operator, 2026-12-01). The message it forwards, when it carries one (stage 2 §10), is read
 /// the same way: given to a channel that `forwards`, else folded into the text and files
 /// (`fold_forward`); one that cannot be read is refused, and nothing goes. So are the copies it asks
 /// for (stage 2 §11), when they cannot be read.
 pub(crate) async fn outbound_of(
     msg: &Message,
-    channel: &str,
-    address: &str,
+    own_ich: &str,
+    conversations: &Conversations,
     forwards: bool,
     blobs: &BlobToolkit,
 ) -> Result<Outbound, Refusal> {
-    let reply = own_reply(msg, channel, address)?;
+    let (reply, answers) = own_route(msg, own_ich, conversations)?;
     let (text, files) = text_and_files(&msg.payload, blobs)
         .await
         .map_err(|why| match why {
@@ -205,7 +220,7 @@ pub(crate) async fn outbound_of(
         .filter(|forward| !forward.is_null())
     {
         Some(forward) => Some(
-            forward_of(forward, channel, address, blobs)
+            forward_of(forward, own_ich, blobs)
                 .await
                 .map_err(|why| refusal(NOT_FORWARDABLE, why))?,
         ),
@@ -215,6 +230,7 @@ pub(crate) async fn outbound_of(
         text,
         files,
         reply,
+        answers,
         thread_id: msg.meta.thread_id.clone(),
         notice: None,
         person_name: None,
@@ -320,14 +336,14 @@ async fn text_and_files(
     Ok((text, files))
 }
 
-/// The message `forward` names (`meta.context.io.forward`, stage 2 §10): as the ED got it, its
-/// conversation's `channel` and `entrypoint`, its `sender` and `message` as its arrival gave them,
-/// and its `payload`, `text/v1`. `channel` and `address` are this node's, to tell whether it came
-/// by this node. Why not, when it cannot be read.
+/// The message `forward` names (`meta.context.io.forward`, stage 2 §10), in a message's shape
+/// (docs/ich-and-identifiers-v1.md §7.2): the ICH it came by (`ich`), its medium (`channel`), its
+/// `sender`'s name and its `message`'s id and time as its arrival gave them, and its `payload`,
+/// `text/v1`. `own_ich` is this node's, to tell whether it came by this node. Why not, when it
+/// cannot be read.
 async fn forward_of(
     forward: &Value,
-    channel: &str,
-    address: &str,
+    own_ich: &str,
     blobs: &BlobToolkit,
 ) -> Result<Forward, String> {
     let text_at = |pointer: &str| {
@@ -341,10 +357,9 @@ async fn forward_of(
     let needed = |pointer: &str, what: &str| {
         text_at(pointer).ok_or_else(|| format!("the forward names no {what}"))
     };
-    let writer = needed("/sender/id", "writer")?;
     let id = needed("/message/id", "message id")?;
     let from_channel = needed("/channel", "channel")?;
-    let from_address = needed("/entrypoint/id", "node address")?;
+    let from_ich = needed("/ich", "ICH")?;
     let payload = forward
         .get("payload")
         .ok_or_else(|| "the forward carries no message".to_string())?;
@@ -354,12 +369,10 @@ async fn forward_of(
             Unread::Payload(why) | Unread::Text(why) => format!("its message: {why}"),
         })?;
     Ok(Forward {
-        own: from_channel == channel && from_address == address,
-        writer,
+        own: from_ich == own_ich,
         writer_name: text_at("/sender/name"),
         at: text_at("/message/timestamp"),
         channel: from_channel,
-        address: from_address,
         id,
         text,
         files,
@@ -367,8 +380,8 @@ async fn forward_of(
 }
 
 /// The skeleton's plain forward, for a channel that makes none of its own: after the message's
-/// text, `Forwarded from <writer> (<channel>), <time>:` and the forwarded text; its files after the
-/// message's (stage 2 §10).
+/// text, `Forwarded from <the writer's name> (<channel>), <time>:` and the forwarded text; its files
+/// after the message's (stage 2 §10).
 pub(crate) fn fold_forward(out: &mut Outbound) {
     let Some(forward) = out.forward.take() else {
         return;
@@ -508,6 +521,7 @@ mod tests {
                 address: "room-1".to_string(),
                 params: Value::Null,
             },
+            answers: None,
             thread_id: None,
             notice: None,
             person_name: None,
@@ -575,12 +589,36 @@ mod tests {
             },
             meta: Meta {
                 msg_type: "user".to_string(),
+                ich: Some(OWN_ICH.to_string()),
                 thread_id: Some("thread:1".to_string()),
                 context: Some(json!({"io": io})),
                 ..Meta::default()
             },
             payload: json!({"type": "text", "content": "Hola Ana"}),
         }
+    }
+
+    /// This node's ICH in these tests.
+    const OWN_ICH: &str = "ich:0a0a0a0a-0000-5000-8000-000000000001";
+
+    fn chat_post(address: &str, params: Value) -> Reply {
+        Reply {
+            kind: "chat_post".to_string(),
+            address: address.to_string(),
+            params,
+        }
+    }
+
+    /// The node's index with the conversation `thread:1`, whose message `m-1` is answered in room-1.
+    fn index() -> Conversations {
+        let index = Conversations::open(None);
+        index.came(
+            "thread:1",
+            "m-1",
+            Some(&chat_post("room-1", json!({"t": 1}))),
+            1,
+        );
+        index
     }
 
     #[test]
@@ -605,29 +643,58 @@ mod tests {
         assert!(!is_for_the_channel(&broadcast), "a broadcast");
     }
 
+    /// A message for the channel is the node's by its ICH, and goes by what the node's index has
+    /// for its thread: the reply of the message it answers, else the conversation's last. The
+    /// message itself carries no way back.
     #[test]
-    fn an_answer_goes_back_only_through_its_own_conversation() {
-        let io = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-                        "reply_target": {"kind": "chat_post", "address": "room-1", "params": {"t": 1}}});
-        let reply = own_reply(&answer(io), "chat", "room-1").expect("its own reply");
-        assert_eq!(reply.kind, "chat_post");
-        assert_eq!(reply.params["t"], 1);
+    fn an_answer_finds_its_way_in_the_nodes_index() {
+        let index = index();
+        index.came(
+            "thread:1",
+            "m-2",
+            Some(&chat_post("room-1", json!({"t": 2}))),
+            2,
+        );
+        let answers = |id: Value| answer(json!({"in_reply_to": id}));
+        let (reply, answered) =
+            own_route(&answers(json!("m-1")), OWN_ICH, &index).expect("its way");
+        assert_eq!(
+            (reply.kind.as_str(), &reply.params["t"]),
+            ("chat_post", &json!(1))
+        );
+        assert_eq!(answered.as_deref(), Some("m-1"));
+        // One that answers no message, or one the index does not have, goes on from the last.
+        for msg in [
+            answer(Value::Null),
+            answers(json!("lost")),
+            answers(Value::Null),
+        ] {
+            let (reply, answered) = own_route(&msg, OWN_ICH, &index).expect("its way");
+            assert_eq!((&reply.params["t"], answered), (&json!(2), None));
+        }
 
-        let other = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-2"},
-                           "reply_target": {"kind": "chat_post", "address": "room-2"}});
-        assert_eq!(
-            own_reply(&answer(other), "chat", "room-1")
-                .unwrap_err()
-                .reason,
-            "no_reply_target"
-        );
-        let none = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"}});
-        assert_eq!(
-            own_reply(&answer(none), "chat", "room-1")
-                .unwrap_err()
-                .reason,
-            "no_reply_target"
-        );
+        // Another connection's, or with no ICH: not this node's.
+        let mut others = answer(Value::Null);
+        others.meta.ich = Some("ich:0a0a0a0a-0000-5000-8000-000000000002".to_string());
+        let mut none = answer(Value::Null);
+        none.meta.ich = None;
+        // A thread the node never had, and no thread.
+        let mut unknown = answer(Value::Null);
+        unknown.meta.thread_id = Some("thread:9".to_string());
+        let mut threadless = answer(Value::Null);
+        threadless.meta.thread_id = None;
+        for msg in [others, none, unknown, threadless] {
+            assert_eq!(
+                own_route(&msg, OWN_ICH, &index).unwrap_err().reason,
+                NO_CONVERSATION
+            );
+        }
+        // A conversation whose only message takes no answer.
+        index.came("thread:2", "bounce", None, 3);
+        let mut to_a_bounce = answer(Value::Null);
+        to_a_bounce.meta.thread_id = Some("thread:2".to_string());
+        let refused = own_route(&to_a_bounce, OWN_ICH, &index).unwrap_err();
+        assert!(refused.detail.contains("takes an answer"), "{refused:?}");
     }
 
     /// A blob store of its own in the temp dir, and a `text/v1` payload in it: a long text by its
@@ -660,11 +727,7 @@ mod tests {
     }
 
     fn forwarding(forward: Value) -> Message {
-        let mut msg = answer(json!({
-            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-            "reply_target": {"kind": "chat_post", "address": "room-1"},
-            "forward": forward,
-        }));
+        let mut msg = answer(json!({"in_reply_to": "m-1", "forward": forward}));
         msg.payload = json!({"type": "text", "content": "Juan, Carlos mandó el remito."});
         msg
     }
@@ -676,25 +739,22 @@ mod tests {
     async fn a_forward_reaches_a_channel_that_makes_its_own_whole() {
         let (blobs, root, payload) = forwarded_payload("own");
         let forward = json!({
-            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-            "sender": {"kind": "user", "id": "carlos@acme.example", "name": "Carlos Medina"},
+            "channel": "chat", "ich": OWN_ICH,
+            "sender": {"kind": "user", "name": "Carlos Medina"},
             "message": {"id": "m-77", "timestamp": "2026-12-11T13:30:00Z"},
             "payload": payload,
         });
-        let out = outbound_of(&forwarding(forward.clone()), "chat", "room-1", true, &blobs)
+        let index = index();
+        let out = outbound_of(&forwarding(forward.clone()), OWN_ICH, &index, true, &blobs)
             .await
             .expect("an outbound");
         assert_eq!(out.text, "Juan, Carlos mandó el remito.");
         assert!(out.files.is_empty());
         let made = out.forward.expect("its forward");
-        assert_eq!(made.writer, "carlos@acme.example");
         assert_eq!(made.writer_name.as_deref(), Some("Carlos Medina"));
-        assert_eq!(made.writer_line(), "Carlos Medina <carlos@acme.example>");
+        assert_eq!(made.writer_line(), "Carlos Medina");
         assert_eq!(made.at.as_deref(), Some("2026-12-11T13:30:00Z"));
-        assert_eq!(
-            (made.channel.as_str(), made.address.as_str()),
-            ("chat", "room-1")
-        );
+        assert_eq!(made.channel, "chat");
         assert_eq!(made.id, "m-77");
         assert!(made.own, "it came by this node");
         assert!(made.text.ends_with("Adjunto el remito."), "{}", made.text);
@@ -705,8 +765,8 @@ mod tests {
         // By another node, of another channel: not its own.
         let mut other = forward;
         other["channel"] = json!("email");
-        other["entrypoint"]["id"] = json!("laura@ed.example");
-        let out = outbound_of(&forwarding(other), "chat", "room-1", true, &blobs)
+        other["ich"] = json!("ich:0a0a0a0a-0000-5000-8000-000000000002");
+        let out = outbound_of(&forwarding(other), OWN_ICH, &index, true, &blobs)
             .await
             .expect("an outbound");
         assert!(!out.forward.expect("its forward").own);
@@ -719,20 +779,19 @@ mod tests {
     async fn a_channel_with_no_forward_of_its_own_gets_the_plain_one() {
         let (blobs, root, payload) = forwarded_payload("plain");
         let forward = json!({
-            "channel": "email", "entrypoint": {"kind": "address", "id": "laura@ed.example"},
-            "sender": {"kind": "user", "id": "carlos@acme.example", "name": "Carlos Medina"},
+            "channel": "email", "ich": "ich:0a0a0a0a-0000-5000-8000-000000000002",
+            "sender": {"kind": "user", "name": "Carlos Medina"},
             "message": {"id": "<r@acme.example>", "timestamp": "2026-12-11T13:30:00Z"},
             "payload": payload,
         });
-        let out = outbound_of(&forwarding(forward), "chat", "room-1", false, &blobs)
+        let out = outbound_of(&forwarding(forward), OWN_ICH, &index(), false, &blobs)
             .await
             .expect("an outbound");
         assert_eq!(out.forward, None);
         assert_eq!(
             out.text,
-            "Juan, Carlos mandó el remito.\n\nForwarded from Carlos Medina <carlos@acme.example> \
-             (email), 2026-12-11 13:30 UTC:\nSubject: Remito\nFrom: Carlos <carlos@acme.example>\n\n\
-             Adjunto el remito."
+            "Juan, Carlos mandó el remito.\n\nForwarded from Carlos Medina (email), 2026-12-11 \
+             13:30 UTC:\nSubject: Remito\nFrom: Carlos <carlos@acme.example>\n\nAdjunto el remito."
         );
         assert_eq!(out.files.len(), 1);
         assert_eq!(out.files[0].name, "remito.pdf");
@@ -748,28 +807,34 @@ mod tests {
         );
     }
 
-    /// A forward that cannot be read is refused, and nothing goes: one with no writer, and one whose
-    /// message is not `text/v1`.
+    /// A forward that cannot be read is refused, and nothing goes: one that names no ICH it came
+    /// by, and one whose message is not `text/v1`. One whose writer has no name is read: its line
+    /// says `someone`.
     #[tokio::test]
     async fn a_forward_that_cannot_be_read_is_refused() {
         let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig::default()).expect("blobs");
         let whole = json!({
-            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-            "sender": {"kind": "user", "id": "carlos@acme.example"},
+            "channel": "chat", "ich": OWN_ICH,
+            "sender": {"kind": "user"},
             "message": {"id": "m-77"},
             "payload": {"type": "text", "content": "hola"},
         });
-        let read = outbound_of(&forwarding(whole.clone()), "chat", "room-1", true, &blobs)
+        let index = index();
+        let read = outbound_of(&forwarding(whole.clone()), OWN_ICH, &index, true, &blobs)
             .await
             .expect("an outbound");
-        assert_eq!(read.forward.expect("its forward").text, "hola");
+        let made = read.forward.expect("its forward");
+        assert_eq!(
+            (made.text.as_str(), made.writer_line().as_str()),
+            ("hola", "someone")
+        );
 
-        let mut no_writer = whole.clone();
-        no_writer["sender"] = json!({"kind": "user"});
+        let mut no_ich = whole.clone();
+        no_ich.as_object_mut().expect("an object").remove("ich");
         let mut not_text = whole;
         not_text["payload"] = json!({"type": "image"});
-        for forward in [no_writer, not_text] {
-            let refused = outbound_of(&forwarding(forward), "chat", "room-1", true, &blobs)
+        for forward in [no_ich, not_text] {
+            let refused = outbound_of(&forwarding(forward), OWN_ICH, &index, true, &blobs)
                 .await
                 .unwrap_err();
             assert_eq!(refused.reason, NOT_FORWARDABLE, "{refused:?}");
@@ -778,11 +843,7 @@ mod tests {
 
     /// A message for room-1 that asks to copy `cc`.
     fn copying(cc: Value) -> Message {
-        answer(json!({
-            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-            "reply_target": {"kind": "chat_post", "address": "room-1"},
-            "cc": cc,
-        }))
+        answer(json!({"in_reply_to": "m-1", "cc": cc}))
     }
 
     /// The copies the agent asks for (stage 2 §11): trimmed, each once in any case, at most 5 once
@@ -791,25 +852,23 @@ mod tests {
     #[tokio::test]
     async fn the_copies_asked_for_are_read_once_each_and_a_bad_list_is_refused() {
         let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig::default()).expect("blobs");
+        let index = index();
         let cc = json!([" Sur@Lab.test ", "sur@lab.test", "carlos@acme.example"]);
-        let out = outbound_of(&copying(cc), "chat", "room-1", true, &blobs)
+        let out = outbound_of(&copying(cc), OWN_ICH, &index, true, &blobs)
             .await
             .expect("an outbound");
         assert_eq!(out.cc, ["Sur@Lab.test", "carlos@acme.example"]);
 
         let mut five: Vec<String> = (1..=CC_MAX).map(|n| format!("p{n}@acme.example")).collect();
         five.push("P1@acme.example".to_string());
-        let out = outbound_of(&copying(json!(five)), "chat", "room-1", true, &blobs)
+        let out = outbound_of(&copying(json!(five)), OWN_ICH, &index, true, &blobs)
             .await
             .expect("an outbound");
         assert_eq!(out.cc.len(), CC_MAX);
 
-        let absent = answer(json!({
-            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
-            "reply_target": {"kind": "chat_post", "address": "room-1"},
-        }));
+        let absent = answer(json!({"in_reply_to": "m-1"}));
         for msg in [absent, copying(Value::Null)] {
-            let out = outbound_of(&msg, "chat", "room-1", true, &blobs)
+            let out = outbound_of(&msg, OWN_ICH, &index, true, &blobs)
                 .await
                 .expect("an outbound");
             assert!(out.cc.is_empty(), "{:?}", out.cc);
@@ -824,7 +883,7 @@ mod tests {
             json!(["sur@lab.test", "  "]),
             json!(six),
         ] {
-            let refused = outbound_of(&copying(cc.clone()), "chat", "room-1", true, &blobs)
+            let refused = outbound_of(&copying(cc.clone()), OWN_ICH, &index, true, &blobs)
                 .await
                 .unwrap_err();
             assert_eq!(refused.reason, INVALID_CC, "{cc}: {refused:?}");

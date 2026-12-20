@@ -1,18 +1,21 @@
 //! Opening a conversation to write first (docs/io/io-skeleton-v1-stage-2.md §4). Writing first is
 //! the ED's: its node, the IO's `io.dst_node`, asks the IO with `CONVERSATION_OPEN` naming a
 //! person's ILK, or an address nobody may hold yet (docs/digital-executive-v1-writes-first.md §4),
-//! and gets the conversation's thread, the person's ILK and the `meta.context.io` an answer carries.
-//! Its message then goes as any answer does (row 8). The IO only opens and delivers.
+//! and gets the conversation's thread, the person's ILK, the ICH of the connection and the medium's
+//! type: what the ED keeps of a conversation (docs/ich-and-identifiers-v1.md §6.1). The way to write
+//! in it stays in the node's index of conversations (§6.2). Its message then goes as any answer does
+//! (row 8). The IO only opens and delivers.
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{identifier_to_write_to, PersonIdentifier};
+use fluxbee_sdk::identity::{identifier_to_write_to, stable_ich_id, PersonIdentifier};
 use fluxbee_sdk::protocol::Message;
 use serde_json::{json, Value};
 
 use crate::channel::Channel;
 use crate::control::Control;
-use crate::inbound::{conversation_context, conversation_ids};
+use crate::conversations::{now_ms, Conversations};
+use crate::inbound::conversation_ids;
 use crate::message::ADDRESS_MAX_BYTES;
 use crate::runtime::not_running;
 
@@ -154,13 +157,15 @@ impl<C: Channel> Control<C> {
 
 /// Opens the conversation to `address`, `person`'s, through the running `instance`, whose own address
 /// is `own`, within `deadline`: the answer's payload, with the conversation's thread, the person's
-/// ILK and the context an answer carries.
+/// ILK, the node's ICH and the medium's type. How to write in it, which the channel gave, is kept in
+/// `conversations` and goes in no message.
 pub(crate) async fn open_through<C: Channel>(
     instance: &C,
     own: &str,
     channel: &str,
     address: &str,
     person: &str,
+    conversations: &Conversations,
     deadline: Duration,
 ) -> Value {
     let opening = match tokio::time::timeout(deadline, instance.open(address)).await {
@@ -173,16 +178,24 @@ pub(crate) async fn open_through<C: Channel>(
         Ok(Err(reason)) => return refused_payload(&refused("not_opened", reason)),
         Ok(Ok(opening)) => opening,
     };
-    match conversation_ids(&opening.conversation, channel, own, address) {
-        Ok((kind, id, thread_id)) => json!({
-            "ok": true,
-            "thread_id": thread_id,
-            "person_ilk": person,
-            "context": {"io": conversation_context(channel, own, kind, &id, &thread_id, Some(&opening.reply))},
-        }),
-        Err(error) => refused_payload(&refused(
-            "not_opened",
-            format!("the conversation has no thread id: {error:#}"),
-        )),
+    let ids = conversation_ids(&opening.conversation, channel, own, address)
+        .map_err(|error| format!("the conversation has no thread id: {error:#}"))
+        .and_then(|(_, _, thread_id)| {
+            stable_ich_id(channel, own)
+                .map(|ich| (thread_id, ich))
+                .map_err(|error| format!("the node's ICH cannot be told: {error}"))
+        });
+    match ids {
+        Ok((thread_id, ich)) => {
+            conversations.opened(&thread_id, &opening.reply, now_ms());
+            json!({
+                "ok": true,
+                "thread_id": thread_id,
+                "person_ilk": person,
+                "ich": ich,
+                "channel": channel,
+            })
+        }
+        Err(why) => refused_payload(&refused("not_opened", why)),
     }
 }

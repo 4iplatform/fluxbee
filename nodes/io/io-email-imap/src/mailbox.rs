@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
-use io_email::{Addr, Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams};
+use io_email::{Addr, Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams, ReplyParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
@@ -294,9 +294,12 @@ impl Inner {
         }
     }
 
-    /// The mail `out` is, and the quote's session: an answer to the mail its reply names, or a mail of
-    /// a conversation the ED opened, which answers the last one there, or is its first
-    /// (docs/io/io-email-threads-v1.md §4.2, §4.3).
+    /// The mail `out` is, and the quote's session (docs/ich-and-identifiers-v1.md §6.2;
+    /// docs/io/io-email-threads-v1.md §4.2, §4.3). The answer to a mail answers that mail, by the
+    /// reply its arrival gave, which the skeleton kept and hands back. Any other message goes on from
+    /// its conversation's last mail, which the mailbox's index knows whoever sent it: a task that is
+    /// due, a result that comes later, a mail the ED writes first. A conversation the ED opened with
+    /// no mail yet gets its first. No way to answer comes in a message.
     async fn build(&self, out: &Outbound) -> Result<(Built, Option<Session>), String> {
         let ed = Ed {
             address: &self.settings.address,
@@ -330,11 +333,11 @@ impl Inner {
             None => (None, None),
         };
         let answered = match out.reply.kind.as_str() {
-            MAIL_REPLY => Last {
-                params: serde_json::from_value(params)
-                    .map_err(|error| format!("the reply's params are not a mail's: {error}"))?,
-                sent: false,
-            },
+            MAIL_REPLY => {
+                let came: ReplyParams = serde_json::from_value(params)
+                    .map_err(|error| format!("the reply's params are not a mail's: {error}"))?;
+                self.answered(out.answers.is_some(), came)
+            }
             MAIL_NEW => {
                 let params: NewParams = serde_json::from_value(params)
                     .map_err(|error| format!("the new mail's params are not a mail's: {error}"))?;
@@ -378,6 +381,22 @@ impl Inner {
             cc: &cc,
         });
         Ok((built, side))
+    }
+
+    /// The mail a message answers, `came` being the mail of the reply the skeleton handed. An
+    /// answer to a message (`answers`) answers that mail. Any other goes on from its conversation's
+    /// last mail, which may be a later one than the last that came as a message: one the ED sent,
+    /// or one the skeleton did not take. When the index cannot say which, the last that came.
+    fn answered(&self, answers: bool, came: ReplyParams) -> Last {
+        if !answers {
+            if let Thread::Last(last) = self.index.thread(&came.message_id) {
+                return last;
+            }
+        }
+        Last {
+            params: came,
+            sent: false,
+        }
     }
 
     /// The mail answered, looked up by its Message-ID for 10 s at most (§9), in INBOX or in the folder
@@ -619,15 +638,14 @@ mod tests {
             text: "Carlos, te reenvío lo de Juan.".to_string(),
             files: Vec::new(),
             reply: opening.reply,
+            answers: None,
             thread_id: None,
             notice: None,
             person_name: None,
             forward: Some(Forward {
-                writer: "juan@client.example".to_string(),
                 writer_name: Some("Juan".to_string()),
                 at: Some("2026-12-11T13:30:00Z".to_string()),
                 channel: "email".to_string(),
-                address: "ventas@lab.test".to_string(),
                 id: "CAF-juan-9@mail.gmail.com".to_string(),
                 own: false,
                 text: "Subject: Pedido 1BFDF\nFrom: Juan <juan@client.example>\n\
@@ -680,6 +698,7 @@ mod tests {
             text: "Subject: Recordatorio\n\nHola Juan".to_string(),
             files: Vec::new(),
             reply: opening.reply,
+            answers: None,
             thread_id: None,
             notice: None,
             person_name: None,
@@ -711,6 +730,7 @@ mod tests {
             text: "Subject: Su pedido\n\nJuan, te presento a Laura Sur.".to_string(),
             files: Vec::new(),
             reply: opening.reply,
+            answers: None,
             thread_id: None,
             notice: None,
             person_name: None,
@@ -720,6 +740,59 @@ mod tests {
         let (built, _) = mailbox.inner.build(&out).await.unwrap();
         assert_eq!(built.recipients, ["juan@example.com", "sur@lab.test"]);
         assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+    }
+
+    /// docs/ich-and-identifiers-v1.md §6.2's example: Ana writes on Monday, and on Wednesday Juan
+    /// answers all and adds Marta. The answer to Monday's mail answers Monday's mail; Friday's
+    /// reminder, which answers no message, goes on from Wednesday's, with Marta.
+    #[tokio::test]
+    async fn a_message_that_answers_none_goes_on_from_the_conversations_last_mail() {
+        const ED: &str = "laura@lab.test";
+        let mailbox = mailbox("goes-on").await;
+        let inner = &mailbox.inner;
+        let monday = io_email::read(
+            b"From: Ana <ana@acme.example>\r\nTo: laura@lab.test\r\nCc: juan@acme.example\r\n\
+              Subject: Pedido\r\nMessage-ID: <mon@acme.example>\r\n\r\nHola Laura.\r\n",
+        )
+        .expect("Monday's mail");
+        let wednesday = io_email::read(
+            b"From: Juan <juan@acme.example>\r\nTo: laura@lab.test, ana@acme.example\r\n\
+              Cc: marta@acme.example\r\nSubject: Re: Pedido\r\n\
+              Message-ID: <wed@acme.example>\r\nIn-Reply-To: <mon@acme.example>\r\n\
+              References: <mon@acme.example>\r\n\r\nSumo a Marta.\r\n",
+        )
+        .expect("Wednesday's mail");
+        for (mail, id, at_ms) in [
+            (&monday, "mon@acme.example", 1),
+            (&wednesday, "wed@acme.example", 2),
+        ] {
+            inner
+                .index
+                .place(&Entry::of(mail, ED, id, at_ms, true, false))
+                .expect("placed");
+        }
+        let came = monday.reply_params("mon@acme.example", ED);
+        // The answer to Monday's mail.
+        let answer = inner.answered(true, came.clone());
+        assert_eq!(answer.params.message_id, "mon@acme.example");
+        // The reminder.
+        let reminder = inner.answered(false, came.clone());
+        assert_eq!(reminder.params.message_id, "wed@acme.example");
+        assert!(!reminder.sent);
+        let people: Vec<&str> = reminder
+            .params
+            .to
+            .iter()
+            .chain(&reminder.params.cc)
+            .map(|person| person.address.as_str())
+            .collect();
+        assert!(people.contains(&"marta@acme.example"), "{people:?}");
+        assert!(people.contains(&"juan@acme.example"), "{people:?}");
+        // A mail the index does not know is answered itself.
+        let mut unknown = came;
+        unknown.message_id = "other@acme.example".to_string();
+        let alone = inner.answered(false, unknown);
+        assert_eq!(alone.params.message_id, "other@acme.example");
     }
 
     #[tokio::test]
@@ -734,6 +807,7 @@ mod tests {
                     address: "juan@example.com".to_string(),
                     params: json!({}),
                 },
+                answers: None,
                 thread_id: None,
                 notice: None,
                 person_name: None,
@@ -762,6 +836,7 @@ mod tests {
                     address: "juan@example.com".to_string(),
                     params: json!({}),
                 },
+                answers: None,
                 thread_id: None,
                 notice: None,
                 person_name: None,

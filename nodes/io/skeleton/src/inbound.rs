@@ -11,6 +11,7 @@
 //! alone, at once, and is taken only once its message reached its node (FINDINGS A-454).
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
+use crate::conversations::{now_ms, Conversations};
 use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
 use crate::open::{refused, OpenRefused};
 use crate::outbound::AnsweredError;
@@ -410,50 +412,47 @@ pub(crate) fn conversation_ids(
     Ok((kind, conversation_id, compute_thread_id(thread_input)?))
 }
 
-/// The names of `meta.context.io` that place a message in its conversation, which an answer carries
-/// back: the channel, the IO's own address, the conversation, and how to answer in it.
-pub(crate) fn conversation_context(
-    channel: &str,
-    address: &str,
-    kind: &str,
-    conversation_id: &str,
-    thread_id: &str,
-    reply: Option<&Reply>,
-) -> Value {
-    let mut io = json!({
-        "channel": channel,
-        "entrypoint": {"kind": "address", "id": address},
-        "conversation": {"kind": kind, "id": conversation_id, "thread_id": thread_id},
-    });
-    if let Some(reply) = reply {
-        io["reply_target"] =
-            json!({"kind": reply.kind, "address": reply.address, "params": reply.params});
-    }
-    io
+/// The name a message's `sender` shows (docs/ich-and-identifiers-v1.md §6.3): the one the channel
+/// gave, as its medium showed it, unverified; for a writer with none, the part of their address
+/// before its `@`, as a mail with no name shows. None for an address with no `@` and no name: no
+/// address is written in a message.
+pub(crate) fn shown_name(writer: &Writer) -> Option<String> {
+    let given = writer
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    given
+        .or_else(|| {
+            writer
+                .address
+                .trim()
+                .split_once('@')
+                .map(|(local, _)| local.trim())
+                .filter(|local| !local.is_empty())
+        })
+        .map(str::to_string)
 }
 
-/// A window's `meta.context.io`: the skeleton's names, and the IO's own data at the top beside them,
-/// the last an arrival brought (stage 2 §3). An arrival whose data uses a skeleton's name is not
-/// taken, so it never reaches here; were it to, the skeleton's would stay.
-fn io_context(
-    window: &Window,
-    channel: &str,
-    address: &str,
-    kind: &str,
-    conversation_id: &str,
-    thread_id: &str,
-) -> Value {
-    let mut io = conversation_context(
-        channel,
-        address,
-        kind,
-        conversation_id,
-        thread_id,
-        window.reply.as_ref(),
-    );
-    io["sender"] = json!({"kind": if window.writer.agent { "agent" } else { "user" }, "id": window.writer.address.trim()});
-    io["message"] = json!({"id": window.first_id, "parts": window.parts});
-    if let Some(name) = window.writer.name.as_deref() {
+/// A window's `meta.context.io` (docs/ich-and-identifiers-v1.md §6.1): the medium's type, who wrote
+/// by kind and name, the conversation's kind, and the message, with whether it takes an answer;
+/// and the IO's own data at the top beside them, the last an arrival brought (stage 2 §3). It
+/// holds no address and no id of the medium's but the message's own: who wrote is `meta.src_ilk`,
+/// where it came by is `meta.ich`, and the way back stays in the node's index. An arrival whose
+/// data uses a skeleton's name is not taken, so it never reaches here; were it to, the skeleton's
+/// would stay.
+fn io_context(window: &Window, channel: &str, kind: &str) -> Value {
+    let mut io = json!({
+        "channel": channel,
+        "conversation": {"kind": kind},
+        "sender": {"kind": if window.writer.agent { "agent" } else { "user" }},
+        "message": {
+            "id": window.first_id,
+            "parts": window.parts,
+            "takes_answer": window.reply.is_some(),
+        },
+    });
+    if let Some(name) = shown_name(&window.writer) {
         io["sender"]["name"] = json!(name);
     }
     if let Some(at) = window.first_at.as_deref() {
@@ -531,6 +530,8 @@ pub(crate) struct Inbound {
     seen: Mutex<Seen>,
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
     sent: Mutex<SentMemory>,
+    /// The node's index of conversations: the way back of each (§6.2).
+    conversations: Conversations,
     person: Mutex<Option<PersonView>>,
     /// The running instance's channel in identity.
     in_identity: Mutex<ChannelView>,
@@ -551,6 +552,7 @@ impl Inbound {
         channel: String,
         dispatcher: Arc<RouterDispatcher>,
         stop: Stop,
+        dir: Option<&Path>,
     ) -> anyhow::Result<Self> {
         let hive = node
             .split_once('@')
@@ -568,11 +570,17 @@ impl Inbound {
             seen: Mutex::new(Seen::default()),
             provisioned: Mutex::new(HashMap::new()),
             sent: Mutex::new(SentMemory::default()),
+            conversations: Conversations::open(dir),
             person: Mutex::new(None),
             in_identity: Mutex::new(ChannelView::default()),
             taking: tokio::sync::Mutex::new(()),
             stop,
         })
+    }
+
+    /// The node's index of conversations.
+    pub(crate) fn conversations(&self) -> &Conversations {
+        &self.conversations
     }
 
     /// The writer's ILK: identity's shared memory, a writer provisioned in the last minute, or a new
@@ -659,13 +667,13 @@ impl Inbound {
     fn message(&self, window: &Window, origin: &Origin) -> anyhow::Result<Message> {
         let channel = self.channel.as_str();
         let address = origin.address.as_str();
-        let (kind, conversation_id, thread_id) = conversation_ids(
+        let (kind, _, thread_id) = conversation_ids(
             &window.conversation,
             channel,
             address,
             &window.writer.address,
         )?;
-        let io = io_context(window, channel, address, kind, &conversation_id, &thread_id);
+        let io = io_context(window, channel, kind);
         let payload = self
             .blobs
             .build_text_v1_payload(&window.text(), window.attachments.clone())?
@@ -685,7 +693,7 @@ impl Inbound {
                 msg_type: "user".to_string(),
                 src_ilk: Some(window.writer_ilk.clone()),
                 dst_ilk: origin.person.clone(),
-                ich: Some(format!("{channel}://{address}")),
+                ich: Some(stable_ich_id(channel, address)?),
                 thread_id: Some(thread_id),
                 context: Some(json!({"io": io})),
                 ..Meta::default()
@@ -965,6 +973,11 @@ impl Inbound {
         } else {
             (None, None)
         };
+        // Its way back is kept before it goes: its answer may come at once.
+        if let Some(thread_id) = message.meta.thread_id.as_deref() {
+            self.conversations
+                .came(thread_id, &window.first_id, window.reply.as_ref(), now_ms());
+        }
         let entry = SentEntry::new(message.clone(), window.reply.clone(), first_word);
         lock(&self.sent).remember(entry, Instant::now());
         if let Err(error) = sender.send_traced(message, note).await {
@@ -1382,23 +1395,39 @@ mod tests {
         assert!(window.add("otra", vec![], vec![], None, &data("bounce")));
         assert!(!window.add("hola", vec![], vec![], None, &data("copy")));
         assert!(window.add("y otra", vec![], vec![], None, &Map::new()));
-        let io = io_context(
-            &window,
-            "email",
-            "laura@acme.example",
-            "pair",
-            "ana@acme.example",
-            "thread:1",
-        );
+        let io = io_context(&window, "email", "pair");
         assert_eq!(io["notice"]["kind"], "bounce", "the last data brought");
         assert_eq!(io["channel"], "email");
         assert_eq!(io["message"]["parts"], 3);
+        // docs/ich-and-identifiers-v1.md §6.1: a name and no address, the conversation's kind and
+        // no id, and whether the message takes an answer, which the route's presence says.
+        assert_eq!(io["sender"], json!({"kind": "user", "name": "ana"}));
+        assert_eq!(io["conversation"], json!({"kind": "pair"}));
+        assert_eq!(io["message"]["takes_answer"], false);
+        assert_eq!(io["message"]["id"], "m-1");
+        for gone in ["entrypoint", "reply_target"] {
+            assert!(io.get(gone).is_none(), "{gone}");
+        }
+        assert!(!io.to_string().contains("acme.example"), "{io}");
 
         window
             .data
             .insert("channel".to_string(), json!("someone else's"));
-        let io = io_context(&window, "email", "laura@acme.example", "pair", "a", "t");
+        let io = io_context(&window, "email", "pair");
         assert_eq!(io["channel"], "email", "the skeleton's name stays");
+    }
+
+    /// docs/ich-and-identifiers-v1.md §6.3: the name the medium showed, else the part of the
+    /// address before its `@`, else none; never the address.
+    #[test]
+    fn a_sender_shows_a_name_and_never_an_address() {
+        let mut named = Writer::person("ana@acme.example");
+        named.name = Some(" Ana López ".to_string());
+        assert_eq!(shown_name(&named).as_deref(), Some("Ana López"));
+        named.name = Some("  ".to_string());
+        assert_eq!(shown_name(&named).as_deref(), Some("ana"));
+        assert_eq!(shown_name(&Writer::person("U024BE7LH")), None);
+        assert_eq!(shown_name(&Writer::person("@acme.example")), None);
     }
 
     #[test]

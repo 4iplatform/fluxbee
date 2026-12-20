@@ -10,7 +10,8 @@ use fluxbee_sdk::control_rules::{
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
 };
 use fluxbee_sdk::delivery::Undelivered;
-use fluxbee_sdk::identity::identifiers_of_from_hive_id;
+use fluxbee_sdk::identity::{identifiers_of_from_hive_id, stable_ich_id};
+use fluxbee_sdk::managed_node::managed_node_instance_dir_with_root;
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, MSG_CONFIG_GET, MSG_CONFIG_SET,
@@ -31,6 +32,7 @@ use crate::contract::Reach;
 use crate::control::{
     Control, CredentialReader, NoIdentity, VaultReader, BACKOFF_MAX, BACKOFF_MIN, CONTROL_VERBS,
 };
+use crate::conversations::now_ms;
 use crate::inbound::{identity_timeout, Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::message::Outbound;
@@ -166,6 +168,13 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         None => Arc::new(NoIdentity),
     };
     let stop = Stop::new();
+    // The node's own directory holds its index of conversations (docs/ich-and-identifiers-v1.md §6.2).
+    let dir = managed_node_instance_dir_with_root(&settings.node_name, &settings.nodes_root)
+        .inspect_err(|error| {
+            tracing::warn!(node_name = %settings.node_name, error = %error,
+                "the node's own directory cannot be told: its conversations are kept in memory");
+        })
+        .ok();
     let inbound = InboundHandle(Arc::new(Inbound::new(
         settings.node_name.clone(),
         settings.tenant.clone().unwrap_or_default(),
@@ -173,6 +182,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         contract.channel().to_string(),
         Arc::clone(&dispatcher),
         stop.clone(),
+        dir.as_deref(),
     )?));
     let control = Arc::new(Control::<C>::boot(
         settings,
@@ -680,9 +690,20 @@ impl<C: Channel> Sends<C> {
             return;
         };
         let channel = control.contract.channel();
+        let conversations = self.inbound.0.conversations();
         match work {
             Work::Message(msg) => {
-                match outbound_of(msg, channel, &address, C::forwards(), &self.blobs).await {
+                // The node's own ICH: its channel's type and its address outside, as identity has
+                // it. A message is this node's by it (docs/ich-and-identifiers-v1.md §6.1).
+                let own_ich = match stable_ich_id(channel, &address) {
+                    Ok(ich) => ich,
+                    Err(error) => {
+                        let detail = format!("the node's ICH cannot be told: {error}");
+                        refuse(dispatcher, msg, "channel_not_running", true, &detail).await;
+                        return;
+                    }
+                };
+                match outbound_of(msg, &own_ich, conversations, C::forwards(), &self.blobs).await {
                     Err(refusal) => {
                         refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
                     }
@@ -729,6 +750,7 @@ impl<C: Channel> Sends<C> {
                     channel,
                     &request.address,
                     &person,
+                    conversations,
                     SEND_DEADLINE,
                 )
                 .await;
@@ -755,6 +777,10 @@ impl<C: Channel> Sends<C> {
         out.person_name = self.control.person_name();
         match send_through(instance, &out, SEND_DEADLINE).await {
             Ok(id) => {
+                // Its conversation is kept 400 days from its last message, this one (§6.2).
+                if let Some(thread_id) = out.thread_id.as_deref() {
+                    self.inbound.0.conversations().went(thread_id, now_ms());
+                }
                 self.control.send_went();
                 tracing::debug!(node_name = %node, trace_id = %trace_id, id = ?id, "{what} went out");
                 Ok(())

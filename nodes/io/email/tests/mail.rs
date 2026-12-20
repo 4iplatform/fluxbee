@@ -770,7 +770,7 @@ fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
 
     // A message of another channel has no subject: the ED's line, after `Fwd: `.
     let chat = Forwarded::of_text(
-        "Carlos Medina <+5491155550000> (whatsapp)".to_string(),
+        "Carlos Medina (whatsapp)".to_string(),
         Some("Fri, 11 Dec 2026 13:30:00 +0000".to_string()),
         "Ya firmé el remito.",
         false,
@@ -802,7 +802,7 @@ fn a_forward_in_a_conversation_answers_it_with_the_message_below() {
     let params = original.reply_params("CAF-juan-1@mail.gmail.com", ED);
     // A message of another channel, as the ED got it.
     let forwarded = Forwarded::of_text(
-        "Carlos Medina <+5491155550000> (whatsapp)".to_string(),
+        "Carlos Medina (whatsapp)".to_string(),
         Some("Fri, 11 Dec 2026 13:30:00 +0000".to_string()),
         "Ya firmé el remito.",
         false,
@@ -836,8 +836,8 @@ fn a_forward_in_a_conversation_answers_it_with_the_message_below() {
         .replace("\r\n", "\n");
     assert!(
         text.contains(
-            "---------- Forwarded message ---------\nFrom: Carlos Medina <+5491155550000> \
-             (whatsapp)\nDate: Fri, 11 Dec 2026 13:30:00 +0000\n\nYa firmé el remito."
+            "---------- Forwarded message ---------\nFrom: Carlos Medina (whatsapp)\nDate: Fri, \
+             11 Dec 2026 13:30:00 +0000\n\nYa firmé el remito."
         ),
         "{text}"
     );
@@ -845,19 +845,15 @@ fn a_forward_in_a_conversation_answers_it_with_the_message_below() {
     assert_eq!(message.attachments().count(), 1);
 }
 
-/// A mail's text as the IO writes it for the ED gives the forward its subject and people, when the
-/// mailbox no longer has the mail.
+/// A mail's text as the IO writes it for the ED gives the forward its subject and people, its
+/// writer too, when the mailbox no longer has the mail.
 #[test]
 fn a_mails_text_gives_the_forward_its_subject_and_people() {
     let text = "Subject: Pedido 1BFDF\nFrom: Juan <juan@client.example>\nTo: laura@lab.test\n\n\
                 Laura, reenviale esto a Carlos.";
-    let forwarded = Forwarded::of_text(
-        "Juan <juan@client.example>".to_string(),
-        None,
-        text,
-        true,
-        Vec::new(),
-    );
+    // The message names its writer by name alone; the mail's own header holds the address.
+    let forwarded = Forwarded::of_text("Juan".to_string(), None, text, true, Vec::new());
+    assert_eq!(forwarded.from, "Juan <juan@client.example>");
     assert_eq!(forwarded.subject.as_deref(), Some("Pedido 1BFDF"));
     assert_eq!(forwarded.to.as_deref(), Some("laura@lab.test"));
     assert_eq!(forwarded.cc, None);

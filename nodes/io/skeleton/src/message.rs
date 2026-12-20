@@ -15,17 +15,15 @@ pub const DATA_MAX_BYTES: usize = 8 * 1024;
 /// The most addresses a message for the channel asks to copy (stage 2 §11).
 pub const CC_MAX: usize = 5;
 
-/// The names the skeleton writes in `meta.context.io`, and `cc` and `forward`, which it reads on a
-/// message for the channel (stage 2 §10, §11): an arrival's own data never uses them. An answer
-/// carries back the context of the message it answers, so an arrival's `cc` would be read as copies
-/// to make, and its `forward` as a message to forward.
-pub const SKELETON_IO_NAMES: [&str; 8] = [
+/// The names the skeleton writes in `meta.context.io` (docs/ich-and-identifiers-v1.md §6.1), and
+/// `in_reply_to`, `cc` and `forward`, which it reads on a message for the channel (§6.2; stage 2
+/// §10, §11): an arrival's own data never uses them.
+pub const SKELETON_IO_NAMES: [&str; 7] = [
     "channel",
-    "entrypoint",
     "sender",
     "conversation",
     "message",
-    "reply_target",
+    "in_reply_to",
     "cc",
     "forward",
 ];
@@ -98,7 +96,9 @@ impl Conversation {
     }
 }
 
-/// How to answer a message, in the channel's own terms. The skeleton carries it and gives it back.
+/// How to answer a message, in the channel's own terms. The skeleton keeps it in the node's index
+/// of conversations and gives it back with the message that goes by it: it never leaves the node
+/// (docs/ich-and-identifiers-v1.md §6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub kind: String,
@@ -151,7 +151,8 @@ pub struct Arrival {
     pub at: Option<String>,
     pub text: String,
     pub files: Vec<File>,
-    /// How to answer it. Without one, an answer to it cannot be sent.
+    /// How to answer it, and how its conversation goes on from it. Without one it takes no answer
+    /// (the message says so, `message.takes_answer`), and its conversation goes on as before it.
     pub reply: Option<Reply>,
     /// The IO's own data, at the top of `meta.context.io` (stage 2 §3).
     pub data: Map<String, Value>,
@@ -252,8 +253,16 @@ pub struct Outbound {
     pub text: String,
     /// Its files, with the blobs already read.
     pub files: Vec<File>,
-    /// How to answer, as the arrival it answers gave it.
+    /// How it goes, as the channel gave it, read from the node's index of conversations: the reply
+    /// of the message it answers (`answers`), else that of the conversation's last message that
+    /// took an answer, or of its opening.
     pub reply: Reply,
+    /// The id of the message it answers, as its arrival gave it, when `reply` is that message's.
+    /// None for one that goes on in its conversation and answers no message in particular: a task
+    /// that is due, a result that comes later, a message written first. A channel that knows its
+    /// conversation's last message better than the last that came (a mailbox, which also holds
+    /// what went from it) goes on from that one.
+    pub answers: Option<String>,
     /// Fluxbee's thread id of the conversation.
     pub thread_id: Option<String>,
     /// `Some` when it is the skeleton's notice rather than an answer.
@@ -276,19 +285,15 @@ pub struct Outbound {
 /// by this node or by another, of any channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forward {
-    /// Its writer's address in its channel.
-    pub writer: String,
-    /// Its writer's name there, when it gave one.
+    /// Its writer's name, as its medium showed it; none when its node gave none.
     pub writer_name: Option<String>,
     /// When it was written, as RFC 3339, when its channel said.
     pub at: Option<String>,
-    /// The channel it came by.
+    /// The medium it came by: `email`, `slack`.
     pub channel: String,
-    /// The address of the node it came by, in that channel: a room, a number, a mailbox.
-    pub address: String,
     /// Its id in that channel, as its arrival gave it.
     pub id: String,
-    /// Whether it came by this very node: the same channel and address, so the channel may take the
+    /// Whether it came by this very node, told by the ICH it came by, so the channel may take the
     /// original from its own source (a mailbox, its mail whole).
     pub own: bool,
     /// Its text, as the ED got it.
@@ -298,13 +303,12 @@ pub struct Forward {
 }
 
 impl Forward {
-    /// Its writer as a line shows them: `Juan Perez <juan@acme.example>`, or the address alone.
+    /// Its writer as a line shows them, by name alone (docs/ich-and-identifiers-v1.md §7.2):
+    /// `Juan Perez`, or `someone` when its node gave no name.
     pub fn writer_line(&self) -> String {
         match self.writer_name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() && name != self.writer => {
-                format!("{name} <{}>", self.writer)
-            }
-            _ => self.writer.clone(),
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => "someone".to_string(),
         }
     }
 }
