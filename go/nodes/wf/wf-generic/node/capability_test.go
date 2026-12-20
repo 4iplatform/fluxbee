@@ -133,7 +133,7 @@ func newDoorRuntime(t *testing.T, path, definition, doorFor string, timer TimerS
 }
 
 // personConversation is the conversation a request carries, from the conscious's turn.
-const personConversation = `{"thread_id":"conv-person-1","person_ilk":"ilk:person","io_node":"IO.wapp.ed1@motherbee","reply_target":{"kind":"wapp","address":"+5491100000000"}}`
+const personConversation = `{"thread_id":"conv-person-1","person_ilk":"ilk:person","io_node":"IO.wapp.ed1@motherbee","ich":"ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab","channel":"whatsapp","takes_answer":true}`
 
 // capabilityRequest is a CAPABILITY_REQUEST from sender for ed, as the router delivers it: a system
 // message, on its own trace, with no thread.

@@ -349,7 +349,7 @@ func (rt *NodeRuntime) runCreation(ctx context.Context, msg sdk.Message, instanc
 	inst := NewInstance(def, instanceID, threadID, def.WorkflowType, input, rt.ActCtx.Clock)
 	if req == nil {
 		inst.PersonILK = derefStringPtr(msg.Meta.SrcIlk)
-		inst.PersonICH = derefStringPtr(msg.Meta.Ich)
+		inst.ICH = derefStringPtr(msg.Meta.Ich)
 		inst.PersonIO = msg.SourceL2Name()
 	}
 	inst.request = req

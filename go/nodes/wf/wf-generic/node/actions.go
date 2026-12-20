@@ -239,7 +239,7 @@ func execSendMessage(ctx context.Context, action ActionDefinition, inst *WFInsta
 		if person := actx.staying(inst.PersonILK); person != "" {
 			msg.Meta.SrcIlk = &person
 		}
-		if ich := inst.PersonICH; ich != "" {
+		if ich := inst.ICH; ich != "" {
 			msg.Meta.Ich = &ich
 		}
 	}
@@ -255,12 +255,12 @@ func (inst *WFInstance) personsIO(target string) bool {
 }
 
 // toPerson names the instance's person on meta, a message to the person's IO node (FINDINGS A-139):
-// the person as its dst_ilk, and the person's channel as its ich, none when the person's message had
-// none. A forwarded message loses those of whoever it answered: an agent answers whoever spoke, on the
+// the person as its dst_ilk, and the connection their message came by as its ich, none when the
+// person's message had none. A forwarded message loses those of whoever it answered: an agent answers whoever spoke, on the
 // channel they spoke from. Without a person it changes nothing. The person is named by the ILK that
 // stays, when identity merged the one the instance kept (ActionContext.staying).
 func (inst *WFInstance) toPerson(meta *sdk.Meta, actx ActionContext) {
-	person, ich := actx.staying(inst.PersonILK), inst.PersonICH
+	person, ich := actx.staying(inst.PersonILK), inst.ICH
 	if person == "" {
 		return
 	}

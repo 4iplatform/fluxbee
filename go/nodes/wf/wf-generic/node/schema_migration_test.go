@@ -536,7 +536,8 @@ func TestEnsureWFSchemaMigratesV5ToPersonIO(t *testing.T) {
     terminated_at_ms INTEGER, definition_hash TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL DEFAULT '',
     person_ilk TEXT NOT NULL DEFAULT '', person_ich TEXT NOT NULL DEFAULT '');`,
 		`INSERT INTO wf_instances (instance_id, workflow_type, status, current_state, created_at_ms, updated_at_ms, definition_hash, thread_id, person_ilk, person_ich)
-VALUES ('wfi:running', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv-1', 'ilk:person', 'ich:api:1');`,
+VALUES ('wfi:running', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv-1', 'ilk:person', 'ich:api:1'),
+       ('wfi:by-address', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv-2', 'ilk:ana', 'email://ana@acme.example');`,
 		`PRAGMA user_version=5;`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -550,8 +551,13 @@ VALUES ('wfi:running', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv
 	store := &Store{db: db}
 	ctx := context.Background()
 	row, err := store.GetInstance(ctx, "wfi:running")
-	if err != nil || row.Status != "running" || row.ThreadID != "conv-1" || row.PersonILK != "ilk:person" || row.PersonICH != "ich:api:1" || row.PersonIO != "" {
+	if err != nil || row.Status != "running" || row.ThreadID != "conv-1" || row.PersonILK != "ilk:person" || row.ICH != "ich:api:1" || row.PersonIO != "" {
 		t.Fatalf("a v5 instance keeps its person, with no IO node: %+v %v", row, err)
+	}
+	// Schema v10 (docs/ich-and-identifiers-v1.md §9, §11.3): the ICH kept is the connection's, under
+	// its own name; one of the shape before, an address, is dropped and not carried over.
+	if byAddress, err := store.GetInstance(ctx, "wfi:by-address"); err != nil || byAddress.PersonILK != "ilk:ana" || byAddress.ICH != "" {
+		t.Fatalf("an ICH that named an address is dropped: %+v %v", byAddress, err)
 	}
 	row.PersonIO = "IO.api.sales@motherbee"
 	if err := store.CommitInstanceMutation(ctx, row, InstanceCommitMutation{}); err != nil {
@@ -663,7 +669,7 @@ VALUES ('wfi:running', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv
 		t.Fatalf("it keeps a result sent, too (v9): %v", err)
 	}
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != wfSchemaVersion || wfSchemaVersion != 9 {
+	if err := db.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != wfSchemaVersion || wfSchemaVersion != 10 {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	if err := ensureWFSchema(db); err != nil {
@@ -720,7 +726,7 @@ VALUES ('wfi:running', 'asking', 'running', 'asking', '{"n":1}', '', 1, 2, NULL,
 	ctx := context.Background()
 	running, err := store.GetInstance(ctx, "wfi:running")
 	if err != nil || running.Status != "running" || running.StateJSON != `{"n":1}` || running.ThreadID != "conv-1" || running.DefinitionHash != "hash-asking" ||
-		running.UpdatedAtMS != 2 || running.TerminatedAtMS.Valid || running.PersonILK != "" || running.PersonICH != "" || running.PersonIO != "" {
+		running.UpdatedAtMS != 2 || running.TerminatedAtMS.Valid || running.PersonILK != "" || running.ICH != "" || running.PersonIO != "" {
 		t.Fatalf("a running instance stays as it was, with no person: %+v %v", running, err)
 	}
 	if ended, err := store.GetInstance(ctx, "wfi:cancelling"); err != nil || ended.Status != "cancelled" || ended.TerminatedAtMS.Int64 != 3 || ended.CurrentTraceID != "" {
@@ -753,11 +759,11 @@ VALUES ('wfi:running', 'asking', 'running', 'asking', '{"n":1}', '', 1, 2, NULL,
 
 	// The migrated store keeps a new instance's person.
 	person := WFInstanceRow{InstanceID: "wfi:new", ThreadID: "conv-4", WorkflowType: "asking", Status: "running", CurrentState: "asking",
-		InputJSON: `{}`, StateJSON: `{}`, CreatedAtMS: 5, UpdatedAtMS: 5, PersonILK: "ilk:person", PersonICH: "ich:api:4", PersonIO: "IO.api.sales@motherbee"}
+		InputJSON: `{}`, StateJSON: `{}`, CreatedAtMS: 5, UpdatedAtMS: 5, PersonILK: "ilk:person", ICH: "ich:api:4", PersonIO: "IO.api.sales@motherbee"}
 	if err := store.CommitInstanceMutation(ctx, person, InstanceCommitMutation{}); err != nil {
 		t.Fatal(err)
 	}
-	if row, err := store.GetInstance(ctx, "wfi:new"); err != nil || row.PersonILK != "ilk:person" || row.PersonICH != "ich:api:4" || row.PersonIO != "IO.api.sales@motherbee" {
+	if row, err := store.GetInstance(ctx, "wfi:new"); err != nil || row.PersonILK != "ilk:person" || row.ICH != "ich:api:4" || row.PersonIO != "IO.api.sales@motherbee" {
 		t.Fatalf("a new instance's person: %+v %v", row, err)
 	}
 	if err := ensureWFSchema(db); err != nil {

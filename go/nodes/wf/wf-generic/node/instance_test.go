@@ -1201,7 +1201,7 @@ func TestMessageToMapExposesContextAndSrc(t *testing.T) {
 		Routing: sdk.Routing{TraceID: "trace-x", SrcL2Name: &src},
 		Meta: sdk.Meta{
 			MsgType: "user",
-			Context: json.RawMessage(`{"io":{"reply_target":{"kind":"wapp_post","address":"573001","params":{"phone_number_id":"111"}}}}`),
+			Context: json.RawMessage(`{"io":{"channel":"whatsapp","message":{"id":"wamid.1","takes_answer":true}}}`),
 		},
 		Payload: json.RawMessage(`{"type":"text","content":"hello"}`),
 	}
@@ -1214,9 +1214,9 @@ func TestMessageToMapExposesContextAndSrc(t *testing.T) {
 		t.Fatalf("context not a map: %T", m["context"])
 	}
 	io, _ := ctx["io"].(map[string]any)
-	rt, _ := io["reply_target"].(map[string]any)
-	if rt["kind"] != "wapp_post" {
-		t.Fatalf("reply_target.kind = %v, want wapp_post", rt["kind"])
+	message, _ := io["message"].(map[string]any)
+	if io["channel"] != "whatsapp" || message["id"] != "wamid.1" {
+		t.Fatalf("io = %v, want the channel and the message's id", io)
 	}
 	// Absent src/context => keys omitted (control frames / locally-built messages).
 	bare := messageToMap(sdk.Message{Meta: sdk.Meta{MsgType: "user"}})

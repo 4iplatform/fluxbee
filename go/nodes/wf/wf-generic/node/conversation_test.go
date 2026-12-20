@@ -65,7 +65,7 @@ func TestAForwardedPayloadGoesOutByteForByte(t *testing.T) {
 	const payload = `{"type":"text","content":"<b>1 & 2</b> > 0","amount":1.10,"z":1,"a":[2.50,"x"]}`
 	frame := `{"routing":{"src":"io-uuid","src_l2_name":"IO.in@motherbee","dst":"WF.invoice@motherbee","ttl":16,"trace_id":"trace-raw"},` +
 		`"meta":{"type":"user","src_ilk":"ilk:person","dst_ilk":"ilk:wf","ich":"ich:api:1","thread_id":"conv-1","scope":"vpn","priority":"high",` +
-		`"memory_package":{"package_version":1,"thread_id":"conv-1"},"context":{"io":{"reply_target":{"kind":"api","address":"a&b"}},` +
+		`"memory_package":{"package_version":1,"thread_id":"conv-1"},"context":{"io":{"in_reply_to":"a&b"},` +
 		`"trace":[{"t":"2026-11-04T10:17:03.120Z","from":"IO.in@motherbee","to":"WF.invoice@motherbee"}]}},` +
 		`"payload":` + payload + `}`
 	path := filepath.Join(t.TempDir(), "wf.db")
@@ -93,7 +93,7 @@ func TestAForwardedPayloadGoesOutByteForByte(t *testing.T) {
 	if forwarded.Routing.Dst.Value() != "AI.host@motherbee" || forwarded.Routing.SrcL2Name != nil || forwarded.Routing.Src != "wf-uuid" || forwarded.Routing.TraceID != "trace-raw" {
 		t.Fatalf("the routing is the WF's: %+v", forwarded.Routing)
 	}
-	if got := contextWithoutTrace(t, forwarded); got != `{"channel":"sales","io":{"reply_target":{"address":"a&b","kind":"api"}},"wf":{"menu":{"options":[{"name":"ok","description":"It is fine & done."}]},"vars":{"seen":"IO.in@motherbee"}}}` ||
+	if got := contextWithoutTrace(t, forwarded); got != `{"channel":"sales","io":{"in_reply_to":"a&b"},"wf":{"menu":{"options":[{"name":"ok","description":"It is fine & done."}]},"vars":{"seen":"IO.in@motherbee"}}}` ||
 		tracePath(forwarded) != "[IO.in@motherbee WF.invoice@motherbee]" || traceAct(forwarded) != "forward keep_message" {
 		t.Fatalf("the context: the message's, the keys the action writes, its trace and the WF's block: %s", meta.Context)
 	}
@@ -879,7 +879,7 @@ func TestAThreadSeveralPeopleWriteOnLeavesTheInstanceNoPerson(t *testing.T) {
 		t.Fatalf("the node's log says so once: %s", logged)
 	}
 	inst, _ := rt.Registry.GetByThread("conv-channel")
-	if row := mustGetInstance(t, rt, inst.InstanceID); row.PersonILK != "" || row.PersonICH != "" {
+	if row := mustGetInstance(t, rt, inst.InstanceID); row.PersonILK != "" || row.ICH != "" {
 		t.Fatalf("the store keeps no person: %+v", row)
 	}
 

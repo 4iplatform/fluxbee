@@ -18,7 +18,7 @@
       "guard": "state.waiting_for == 'AI.sales@worker1' && event.context.evaluation.option == 'none'",
       "target_state": "sales_listening",
       "actions": [
-        { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } },
+        { "type": "forward", "target": "IO.api.sales@worker1" },
         { "type": "set_variable", "name": "last_error", "value": "'AI.sales@worker1: none: ' + event.context.evaluation.params.reason" }
       ]
     },
@@ -40,7 +40,7 @@
   "states": [
     {
       "name": "start",
-      "description": "Keeps the person's message (customer) and their context.io, and moves on to sales. team_subject says what the supervisors' channel has from this conversation: a consult's question, a handover's case, or nothing yet.",
+      "description": "Keeps the person's message (customer) and what their IO node says of it (context.io: the medium and the person's name, for the team's post), and moves on to sales. What the WF sends the person carries none of it: the engine names the person, the connection and the thread, and the IO node finds the way. team_subject says what the supervisors' channel has from this conversation: a consult's question, a handover's case, or nothing yet.",
       "entry_actions": [
         { "type": "keep_message", "name": "customer" },
         { "type": "set_variable", "name": "io", "value": "event.context.io" },
@@ -149,7 +149,7 @@
         {
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'decided' && event.context.evaluation.reply != ''",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -196,7 +196,7 @@
     },
     {
       "name": "consulting",
-      "description": "Sales' question is with the supervisors, at IO.slack.supervisores@motherbee, and the person was told that sales will check; the WF waits for the supervisors' decision (waiting_for). A supervisor's message in the thread of that post goes to sales with vars.question and the menu of decided, wait and answer_team. When none comes in 30 minutes, the WF tells sales so, and sales tells the person. A message from the person meanwhile goes to sales with vars.question and a menu of answer. Sales' answers that arrive here act as they say: a decided (to a supervisor's message that crossed a wait) goes to the person, with the person's context.io, and ends the consultation; an answer with a reply goes to the person; an answer_team goes to the supervisors, in the question's thread; a wait decides nothing; a late invoice or handover hands the conversation over, as in sales_thinking. A second consult goes to the catch, which logs it: the consultation keeps its one question. A none goes to the catch too, and is logged: it may answer a supervisor's message. A payment_due meanwhile is noted.",
+      "description": "Sales' question is with the supervisors, at IO.slack.supervisores@motherbee, and the person was told that sales will check; the WF waits for the supervisors' decision (waiting_for). A supervisor's message in the thread of that post goes to sales with vars.question and the menu of decided, wait and answer_team. When none comes in 30 minutes, the WF tells sales so, and sales tells the person. A message from the person meanwhile goes to sales with vars.question and a menu of answer. Sales' answers that arrive here act as they say: a decided (to a supervisor's message that crossed a wait) goes to the person, and ends the consultation; an answer with a reply goes to the person; an answer_team goes to the supervisors, in the question's thread; a wait decides nothing; a late invoice or handover hands the conversation over, as in sales_thinking. A second consult goes to the catch, which logs it: the consultation keeps its one question. A none goes to the catch too, and is logged: it may answer a supervisor's message. A payment_due meanwhile is noted.",
       "entry_actions": [
         { "type": "set_variable", "name": "waiting_for", "value": "'IO.slack.supervisores@motherbee'" },
         { "type": "set_variable", "name": "team_subject", "value": "'consult'" },
@@ -229,7 +229,7 @@
             {
               "type": "send_message",
               "target": "AI.sales@worker1",
-              "meta": { "msg": "CONSULT_UNANSWERED", "context": { "io": { "$ref": "state.io" } } },
+              "meta": { "msg": "CONSULT_UNANSWERED" },
               "vars": { "question": { "$ref": "state.question" } },
               "menu": {
                 "help": "You asked a supervisor the question in vars.question about this conversation. Tell the person what the supervisor decided or, when no decision came, that you could not confirm it yet.",
@@ -263,12 +263,12 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'decided'",
           "target_state": "sales_listening",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'answer' && event.context.evaluation.reply != ''",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -292,7 +292,7 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'handover' && event.context.evaluation.reply != ''",
           "target_state": "with_team",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -309,7 +309,7 @@
     },
     {
       "name": "sales_relaying",
-      "description": "Sales evaluates a supervisor's message, with vars.question and the menu of decided, wait and answer_team, while the WF still waits for the supervisors' decision (waiting_for); or it has the news that no decision came, to tell the person (waiting_for is then sales). Its decided goes to the person, with the person's context.io, and ends the consultation, and so does its answer to the news (an answer carries the request's msg, CONSULT_UNANSWERED); its wait goes back to consulting, and its answer_team goes to the supervisors, in the question's thread, and back to consulting. A none to a supervisor's message decides nothing: it is noted in last_error, nobody is told, and the WF goes back to consulting. Another supervisor's message meanwhile goes to sales too, and the WF waits for the supervisors again; a message from the person goes to sales with a menu of answer, and its answer goes to the person without ending the consultation. A late invoice or handover hands the conversation over, as in sales_thinking; a second consult goes to the catch, which logs it. A payment_due meanwhile is noted. An error or no answer in 120 s ends the consultation and goes back to listening, noted in last_error.",
+      "description": "Sales evaluates a supervisor's message, with vars.question and the menu of decided, wait and answer_team, while the WF still waits for the supervisors' decision (waiting_for); or it has the news that no decision came, to tell the person (waiting_for is then sales). Its decided goes to the person, and ends the consultation, and so does its answer to the news (an answer carries the request's msg, CONSULT_UNANSWERED); its wait goes back to consulting, and its answer_team goes to the supervisors, in the question's thread, and back to consulting. A none to a supervisor's message decides nothing: it is noted in last_error, nobody is told, and the WF goes back to consulting. Another supervisor's message meanwhile goes to sales too, and the WF waits for the supervisors again; a message from the person goes to sales with a menu of answer, and its answer goes to the person without ending the consultation. A late invoice or handover hands the conversation over, as in sales_thinking; a second consult goes to the catch, which logs it. A payment_due meanwhile is noted. An error or no answer in 120 s ends the consultation and goes back to listening, noted in last_error.",
       "entry_actions": [ { "type": "schedule_timer", "timer_key": "relay_timeout", "fire_in": "120s" } ],
       "exit_actions": [ { "type": "cancel_timer", "timer_key": "relay_timeout" } ],
       "transitions": [
@@ -323,13 +323,13 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'decided'",
           "target_state": "sales_listening",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.msg == 'CONSULT_UNANSWERED' && event.context.evaluation.option == 'answer'",
           "target_state": "sales_listening",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -352,7 +352,7 @@
         {
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'answer' && event.context.evaluation.reply != ''",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -370,7 +370,7 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'handover' && event.context.evaluation.reply != ''",
           "target_state": "with_team",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -451,7 +451,7 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'handover' && event.context.evaluation.reply != ''",
           "target_state": "with_team",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.sales@worker1" },
@@ -464,7 +464,7 @@
           "guard": "event.context.evaluation.option == 'consult' && event.context.evaluation.reply != ''",
           "target_state": "consulting",
           "actions": [
-            { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } },
+            { "type": "forward", "target": "IO.api.sales@worker1" },
             { "type": "set_variable", "name": "question", "value": "event.context.evaluation.params.question" },
             {
               "type": "send_message",
@@ -503,7 +503,7 @@
         {
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option in ['answer', 'decided'] && event.context.evaluation.reply != ''",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "AI.invoice@worker1" },
@@ -681,14 +681,14 @@
     },
     {
       "name": "payments_thinking",
-      "description": "The invoice fell due: the WF writes to AI.payments, with vars.invoice, the person's context.io and its menu, and the agent decides what to tell the customer. Its answer, whatever its option, goes to the person, and control goes back to sales with nothing pending. A message from the person meanwhile goes to payments too. An error or no answer in 120 s also ends the payment check, noted in last_error.",
+      "description": "The invoice fell due: the WF writes to AI.payments, with vars.invoice and its menu, and the agent decides what to tell the customer. Its answer, whatever its option, goes to the person, and control goes back to sales with nothing pending. A message from the person meanwhile goes to payments too. An error or no answer in 120 s also ends the payment check, noted in last_error.",
       "entry_actions": [
         { "type": "set_variable", "name": "waiting_for", "value": "'AI.payments@worker1'" },
         { "type": "set_variable", "name": "payment_overdue", "value": "false" },
         {
           "type": "send_message",
           "target": "AI.payments@worker1",
-          "meta": { "msg": "PAYMENT_DUE", "context": { "io": { "$ref": "state.io" } } },
+          "meta": { "msg": "PAYMENT_DUE" },
           "vars": { "invoice": { "$ref": "state.invoice" } },
           "menu": {
             "help": "An invoice of this customer, in vars.invoice, fell due and was not paid.",
@@ -751,7 +751,7 @@
     },
     {
       "name": "with_team",
-      "description": "A person of the team holds the conversation (Case 4): entered from sales' handover, it posts sales' summary to IO.slack.supervisores@motherbee as a new subject, with the person's facts from their context.io in vars and a menu with handback, which the team sees as a Handback button. A team message, a text and no click, is forwarded to the person, with the person's context.io: the first one takes the case, cancels team_untaken (15 minutes) and starts team_quiet (30 minutes), and each later one starts team_quiet again; a team_untaken that still fires once the case is taken (its cancel never left the WF) takes nothing. A person's message is kept and goes to the team with subject same, in the post's thread, and once the case is taken it starts team_quiet again. The team's handback click ends the subject with a text and goes to sales, with its note; either timer ends the subject with a text and tells sales so. Sales hears how the case came back (came_back: handback, untaken or quiet) and since when the team had it (team_since). An agent's late answer is not delivered while the team has the conversation; a payment_due is noted.",
+      "description": "A person of the team holds the conversation (Case 4): entered from sales' handover, it posts sales' summary to IO.slack.supervisores@motherbee as a new subject, with the person's facts (the medium and their name, from their context.io) in vars and a menu with handback, which the team sees as a Handback button. A team message, a text and no click, is forwarded to the person: the first one takes the case, cancels team_untaken (15 minutes) and starts team_quiet (30 minutes), and each later one starts team_quiet again; a team_untaken that still fires once the case is taken (its cancel never left the WF) takes nothing. A person's message is kept and goes to the team with subject same, in the post's thread, and once the case is taken it starts team_quiet again. The team's handback click ends the subject with a text and goes to sales, with its note; either timer ends the subject with a text and tells sales so. Sales hears how the case came back (came_back: handback, untaken or quiet) and since when the team had it (team_since). An agent's late answer is not delivered while the team has the conversation; a payment_due is noted.",
       "entry_actions": [
         { "type": "set_variable", "name": "waiting_for", "value": "'IO.slack.supervisores@motherbee'" },
         { "type": "set_variable", "name": "team_subject", "value": "'handover'" },
@@ -764,8 +764,7 @@
           "meta": { "msg": "HANDOVER" },
           "vars": {
             "channel": { "$ref": "state.io.channel", "default": "" },
-            "person": { "$ref": "state.io.sender.id", "default": "" },
-            "conversation": { "$ref": "state.io.conversation.id", "default": "" }
+            "person": { "$ref": "state.io.sender.name", "default": "" }
           },
           "menu": {
             "help": "When you are done, hand the conversation back to sales, with a note of what was done and agreed.",
@@ -808,7 +807,7 @@
           "event_match": { "src": "IO.slack.supervisores@motherbee" },
           "guard": "!has(event.context.evaluation) && !state.team_taken",
           "actions": [
-            { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } },
+            { "type": "forward", "target": "IO.api.sales@worker1" },
             { "type": "set_variable", "name": "team_taken", "value": "true" },
             { "type": "cancel_timer", "timer_key": "team_untaken" },
             { "type": "schedule_timer", "timer_key": "team_quiet", "fire_in": "30m" }
@@ -818,7 +817,7 @@
           "event_match": { "src": "IO.slack.supervisores@motherbee" },
           "guard": "!has(event.context.evaluation)",
           "actions": [
-            { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } },
+            { "type": "forward", "target": "IO.api.sales@worker1" },
             { "type": "reschedule_timer", "timer_key": "team_quiet", "fire_in": "30m" }
           ]
         },
@@ -855,7 +854,7 @@
             {
               "type": "send_message",
               "target": "AI.sales@worker1",
-              "meta": { "msg": "HANDOVER_UNTAKEN", "context": { "io": { "$ref": "state.io" } } },
+              "meta": { "msg": "HANDOVER_UNTAKEN" },
               "vars": { "came_back": { "$ref": "state.came_back" }, "team_since": { "$ref": "state.team_since" } },
               "menu": {
                 "help": "The team had this conversation since vars.team_since, and gave it back to you: vars.came_back is handback (the team's note is in the message), untaken (nobody of the team took it) or quiet (it went quiet). Tell the person.",
@@ -884,7 +883,7 @@
             {
               "type": "send_message",
               "target": "AI.sales@worker1",
-              "meta": { "msg": "HANDOVER_QUIET", "context": { "io": { "$ref": "state.io" } } },
+              "meta": { "msg": "HANDOVER_QUIET" },
               "vars": { "came_back": { "$ref": "state.came_back" }, "team_since": { "$ref": "state.team_since" } },
               "menu": {
                 "help": "The team had this conversation since vars.team_since, and gave it back to you: vars.came_back is handback (the team's note is in the message), untaken (nobody of the team took it) or quiet (it went quiet). Tell the person.",
@@ -906,7 +905,7 @@
     },
     {
       "name": "back_from_team",
-      "description": "The team gave the conversation back: sales has the team's click, with its note, or the WF's text, with vars.came_back and vars.team_since, and tells the person. Its answer goes to the person, with the person's context.io, and sales holds the conversation. A message from the person meanwhile goes to sales, with the same vars and menu; a team message is not taken; a payment_due meanwhile is noted. An error or no answer in 120 s goes back to listening, noted in last_error; none goes to the catch.",
+      "description": "The team gave the conversation back: sales has the team's click, with its note, or the WF's text, with vars.came_back and vars.team_since, and tells the person. Its answer goes to the person, and sales holds the conversation. A message from the person meanwhile goes to sales, with the same vars and menu; a team message is not taken; a payment_due meanwhile is noted. An error or no answer in 120 s goes back to listening, noted in last_error; none goes to the catch.",
       "entry_actions": [
         { "type": "set_variable", "name": "waiting_for", "value": "'AI.sales@worker1'" },
         { "type": "schedule_timer", "timer_key": "back_timeout", "fire_in": "120s" }
@@ -923,7 +922,7 @@
           "event_match": { "src": "AI.sales@worker1" },
           "guard": "event.context.evaluation.option == 'answer'",
           "target_state": "sales_listening",
-          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1", "meta": { "context": { "io": { "$ref": "state.io" } } } } ]
+          "actions": [ { "type": "forward", "target": "IO.api.sales@worker1" } ]
         },
         {
           "event_match": { "src": "IO.api.sales@worker1" },

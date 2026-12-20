@@ -17,7 +17,10 @@ import (
 )
 
 const (
-	// wfSchemaVersion 9 (FINDINGS A-454): a result a notify sent is kept until it arrives. Version 8
+	// wfSchemaVersion 10 (docs/ich-and-identifiers-v1.md §9, §11.3): the ICH an instance keeps is the
+	// connection's, the channel of the IO node its person's message came by, under its own name
+	// (ich, not person_ich); one kept before, which named an address, is dropped. Version 9
+	// (FINDINGS A-454): a result a notify sent is kept until it arrives. Version 8
 	// (wf-orchestration-v1 §5.6): an instance of a capability's door keeps the request that started
 	// it, and whether it was answered. Version 7 (FINDINGS A-254): a timer of the index keeps why
 	// SY.timer did not take the last request about it, how many times it was sent again since, and
@@ -29,7 +32,7 @@ const (
 	// keep_message kept (§5.2.1). Version 3 (0.1.90): a definition is kept by its hash for as long as
 	// a running instance uses it, each instance records the hash it was born with, and an inbound
 	// event is journaled until its transition commits (§5.1).
-	wfSchemaVersion = 9
+	wfSchemaVersion = 10
 	maxLogEntries   = 100
 )
 
@@ -52,14 +55,14 @@ type WFInstanceRow struct {
 	CreatedAtMS    int64
 	UpdatedAtMS    int64
 	TerminatedAtMS sql.NullInt64
-	// PersonILK and PersonICH are the instance's person: the src_ilk and ich of the message that
+	// PersonILK is the instance's person and ICH the connection they wrote by: the src_ilk and ich of the message that
 	// started it, empty when it had none, or once a message from the person's IO node carried another
 	// person. A send_message to a node that is no IO node (an agent, a WF) carries them (the rest of
 	// FINDINGS A-116), and what the WF sends the person's IO node names the person as its dst_ilk and
 	// the person's channel as its ich (A-139). PersonIO is the person's IO node: the router-stamped
 	// name of the node whose message started the instance, empty for an instance of before v6.
 	PersonILK string
-	PersonICH string
+	ICH       string
 	PersonIO  string
 	// RequestJSON is the capability request that started an instance of a capability's door
 	// (capabilityRequest, wf-orchestration-v1 §5.6), with whether it was answered; empty for any other
@@ -294,7 +297,7 @@ var wfSchemaStatements = []string{
     definition_hash   TEXT NOT NULL DEFAULT '',
     thread_id         TEXT NOT NULL DEFAULT '',
     person_ilk        TEXT NOT NULL DEFAULT '',
-    person_ich        TEXT NOT NULL DEFAULT '',
+    ich               TEXT NOT NULL DEFAULT '',
     person_io         TEXT NOT NULL DEFAULT '',
     request_json      TEXT NOT NULL DEFAULT ''
 );`,
@@ -405,6 +408,11 @@ func ensureWFSchema(db *sql.DB) error {
 			return fmt.Errorf("migrate wf schema to v8: %w", err)
 		}
 	}
+	if userVersion >= 1 && userVersion < 10 {
+		if err := migrateToConnectionICH(tx); err != nil {
+			return fmt.Errorf("migrate wf schema to v10: %w", err)
+		}
+	}
 	for _, stmt := range wfSchemaStatements {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("create wf schema: %w", err)
@@ -499,6 +507,34 @@ func migrateToTimerRefusals(tx *sql.Tx) error {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// migrateToConnectionICH takes a v9 store (or an older one, once at v9) to v10
+// (docs/ich-and-identifiers-v1.md §9, §11.3): the ICH an instance keeps takes its name, ich, for it
+// is the connection's, not the person's. One kept before is dropped and not carried over: it named
+// an address (email://ana@acme.example), which is no ICH, and the person's IO node takes no message
+// by it. Such an instance goes on with no ICH, and what it sends the person's IO node is refused
+// there, as a message for no conversation of that node. A store without the instances' table has it
+// created at its v10 shape.
+func migrateToConnectionICH(tx *sql.Tx) error {
+	var tables int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'wf_instances';`).Scan(&tables); err != nil {
+		return err
+	}
+	if tables == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`ALTER TABLE wf_instances RENAME COLUMN person_ich TO ich;`); err != nil {
+		return err
+	}
+	dropped, err := tx.Exec(`UPDATE wf_instances SET ich = '' WHERE ich <> '' AND ich NOT LIKE 'ich:%';`)
+	if err != nil {
+		return err
+	}
+	if count, _ := dropped.RowsAffected(); count > 0 {
+		log.Printf("wf store: %d instance(s) kept an ICH of the shape before, an address: dropped (schema v10)", count)
 	}
 	return nil
 }
@@ -620,7 +656,7 @@ WHERE hash != ? AND hash NOT IN (
 var errInstanceNotFound = errors.New("not found")
 
 const instanceColumns = `instance_id, thread_id, workflow_type, definition_hash, status, current_state, input_json,
-       state_json, current_trace_id, created_at_ms, updated_at_ms, terminated_at_ms, person_ilk, person_ich, person_io,
+       state_json, current_trace_id, created_at_ms, updated_at_ms, terminated_at_ms, person_ilk, ich, person_io,
        request_json`
 
 // CreateInstance inserts a new workflow instance row.
@@ -635,7 +671,7 @@ func instanceValues(inst WFInstanceRow) []any {
 	return []any{
 		inst.InstanceID, inst.ThreadID, inst.WorkflowType, inst.DefinitionHash, inst.Status, inst.CurrentState,
 		inst.InputJSON, inst.StateJSON, inst.CurrentTraceID,
-		inst.CreatedAtMS, inst.UpdatedAtMS, inst.TerminatedAtMS, inst.PersonILK, inst.PersonICH, inst.PersonIO,
+		inst.CreatedAtMS, inst.UpdatedAtMS, inst.TerminatedAtMS, inst.PersonILK, inst.ICH, inst.PersonIO,
 		inst.RequestJSON,
 	}
 }
@@ -683,7 +719,7 @@ ON CONFLICT(instance_id) DO UPDATE SET
     updated_at_ms    = excluded.updated_at_ms,
     terminated_at_ms = excluded.terminated_at_ms,
     person_ilk       = excluded.person_ilk,
-    person_ich       = excluded.person_ich,
+    ich              = excluded.ich,
     person_io        = excluded.person_io,
     request_json     = excluded.request_json;`, instanceValues(inst)...); err != nil {
 		return err
@@ -857,7 +893,7 @@ func scanInstances(rows *sql.Rows) ([]WFInstanceRow, error) {
 		if err := rows.Scan(
 			&r.InstanceID, &r.ThreadID, &r.WorkflowType, &r.DefinitionHash, &r.Status, &r.CurrentState,
 			&r.InputJSON, &r.StateJSON, &r.CurrentTraceID,
-			&r.CreatedAtMS, &r.UpdatedAtMS, &r.TerminatedAtMS, &r.PersonILK, &r.PersonICH, &r.PersonIO,
+			&r.CreatedAtMS, &r.UpdatedAtMS, &r.TerminatedAtMS, &r.PersonILK, &r.ICH, &r.PersonIO,
 			&r.RequestJSON,
 		); err != nil {
 			return nil, err

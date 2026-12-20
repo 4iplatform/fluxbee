@@ -55,6 +55,16 @@ func agentAnswer(t *testing.T, agent string, request sdk.Message, payload string
 	for _, key := range []string{"thread_id", "src_ilk", "response_envelope", "wf", "evaluation"} {
 		delete(answerContext, key)
 	}
+	// As the AI SDK answers (docs/ich-and-identifiers-v1.md §6.2): of what an IO node wrote of the
+	// message, the answer names the message it answers by its id, and gives back nothing else.
+	if io, ok := answerContext["io"].(map[string]any); ok {
+		delete(answerContext, "io")
+		if message, ok := io["message"].(map[string]any); ok {
+			if id, ok := message["id"].(string); ok && strings.TrimSpace(id) != "" {
+				answerContext["io"] = map[string]any{"in_reply_to": strings.TrimSpace(id)}
+			}
+		}
+	}
 	if evaluation != nil {
 		answerContext["evaluation"] = evaluation
 	}
@@ -149,7 +159,7 @@ func TestTheRouterExampleRepliesToTheIONodeTheQuestionCameFrom(t *testing.T) {
 		t.Helper()
 		thread := "conv-" + io
 		relay := from(io, sdk.Message{Routing: sdk.Routing{TraceID: "trace-" + io}, Payload: json.RawMessage(question),
-			Meta: sdk.Meta{MsgType: "user", ThreadID: &thread, Context: json.RawMessage(`{"io":{"reply_target":{"kind":"api","address":"conv-1"}}}`)}})
+			Meta: sdk.Meta{MsgType: "user", ThreadID: &thread, Context: json.RawMessage(`{"io":{"channel":"api","conversation":{"kind":"pair"},"message":{"id":"m-1","parts":1,"takes_answer":true},"sender":{"kind":"user"}}}`)}})
 		instanceID := startInstance(t, rt, relay)
 		msg := sentTo(t, disp, "AI.host@motherbee")
 		if msg.Meta.MsgType != "user" || msg.Meta.Msg != nil || string(msg.Payload) != question || derefString(msg.Meta.ThreadID) != thread {
@@ -184,8 +194,8 @@ func TestTheRouterExampleRepliesToTheIONodeTheQuestionCameFrom(t *testing.T) {
 	dispatch(agentAnswer(t, "AI.host@motherbee", request, `{"type":"text","content":"the answer"}`, nil))
 	msg := sentTo(t, disp, "IO.api.support@motherbee")
 	if string(msg.Payload) != `{"type":"text","content":"the answer"}` ||
-		contextWithoutTrace(t, msg) != `{"io":{"reply_target":{"address":"conv-1","kind":"api"}}}` || tracePath(msg) != "[IO.api.support@motherbee WF.invoice@motherbee AI.host@motherbee WF.invoice@motherbee]" {
-		t.Fatalf("the answer goes back to IO.api as it came, with its reply context: %s %s", msg.Payload, msg.Meta.Context)
+		contextWithoutTrace(t, msg) != `{"io":{"in_reply_to":"m-1"}}` || tracePath(msg) != "[IO.api.support@motherbee WF.invoice@motherbee AI.host@motherbee WF.invoice@motherbee]" {
+		t.Fatalf("the answer goes back to IO.api as it came, naming the message it answers: %s %s", msg.Payload, msg.Meta.Context)
 	}
 	if row := mustGetInstance(t, rt, viaAPI); row.CurrentState != "answered" {
 		t.Fatalf("%+v", row)
@@ -348,18 +358,25 @@ const (
 	paymentsAgent = "AI.payments@worker1"
 	salesWFNode   = "WF.sales-invoice@worker1"
 	salesThread   = "conv-7"
-	// salesIOContext is the context.io of the person's messages, as IO.api writes it: who they are and
-	// where they write, and where an answer goes.
-	salesIOContext = `{"io":{"channel":"api","sender":{"kind":"api_subject","id":"ana@acme.example"},"conversation":{"kind":"api_conversation","id":"conv-7"},"reply_target":{"address":"conv-7","kind":"api"}}}`
-	personILK      = "ilk:00000000-0000-4000-8000-0000000000aa"
-	personICH      = "ich:api:conv-7"
+	// salesIOContext is the context.io of the person's messages, as their IO node writes it: the
+	// medium's type, the conversation's kind, the message and who wrote it by name; no address and
+	// no way back (docs/ich-and-identifiers-v1.md §6.1). personICH is the ICH of the connection
+	// the person writes by, IO.api.sales' own, and answersThePerson the context.io of an agent's
+	// answer to one of the person's messages: the message it answers, and nothing else (§6.2).
+	salesIOContext   = `{"io":{"channel":"api","conversation":{"kind":"pair"},"message":{"id":"m-7","parts":1,"takes_answer":true},"sender":{"kind":"user","name":"Ana"}}}`
+	answersThePerson = "map[in_reply_to:m-7]"
+	noIO             = "<nil>"
+	personILK        = "ilk:00000000-0000-4000-8000-0000000000aa"
+	personICH        = "ich:5d1f0c3e-7777-4c2b-9d3e-0123456789ab"
 	// supervisorsIO is the supervisors' Slack channel, supervisorsIOContext the context.io of a
 	// supervisor's answer there, and supervisorsICH the channel's ich, which io.slack puts on every
 	// message from it; supervisorILK is the supervisor who writes, and teamMemberILK the person of the
-	// team who clicks a menu's button.
+	// team who clicks a menu's button. answersTheTeam is the context.io of an agent's answer to a
+	// supervisor's message.
 	supervisorsIO        = "IO.slack.supervisores@motherbee"
-	supervisorsIOContext = `{"io":{"reply_target":{"address":"C0SUPERVISORS","kind":"slack_post","params":{"thread_ts":"1730289000.000100"}}}}`
-	supervisorsICH       = "slack://T0WORKSPACE:C0SUPERVISORS"
+	supervisorsIOContext = `{"io":{"channel":"slack","conversation":{"kind":"thread"},"message":{"id":"1730289000.000100","parts":1,"takes_answer":true},"sender":{"kind":"user","name":"Juan"}}}`
+	answersTheTeam       = "map[in_reply_to:1730289000.000100]"
+	supervisorsICH       = "ich:9b2e7c1a-3333-4c2b-9d3e-0123456789ab"
 	supervisorILK        = "ilk:00000000-0000-4000-8000-0000000000cc"
 	teamMemberILK        = "ilk:00000000-0000-4000-8000-0000000000bb"
 )
@@ -453,7 +470,7 @@ func (c *salesConversation) click(option string, params map[string]any) sdk.Mess
 		text += fmt.Sprintf("\n%s: %v", name, params[name])
 	}
 	metaContext, err := json.Marshal(map[string]any{
-		"io":         json.RawMessage(`{"reply_target":{"address":"C0SUPERVISORS","kind":"slack_post","params":{"thread_ts":"1730289000.000100"}}}`),
+		"io":         json.RawMessage(`{"channel":"slack","conversation":{"kind":"thread"},"message":{"id":"1730289000.000200","parts":1,"takes_answer":true},"sender":{"kind":"user","name":"Juan"}}`),
 		"evaluation": map[string]any{"option": option, "params": params},
 	})
 	if err != nil {
@@ -492,10 +509,16 @@ func (c *salesConversation) io(msg sdk.Message) string {
 	return fmt.Sprint(metaContext["io"])
 }
 
-// personIO is the person's context.io, as fmt prints it.
+// personIO is the person's context.io, as fmt prints it, and teamIO a supervisor's.
 func (c *salesConversation) personIO() string {
 	var metaContext map[string]any
 	_ = json.Unmarshal([]byte(salesIOContext), &metaContext)
+	return fmt.Sprint(metaContext["io"])
+}
+
+func (c *salesConversation) teamIO() string {
+	var metaContext map[string]any
+	_ = json.Unmarshal([]byte(supervisorsIOContext), &metaContext)
 	return fmt.Sprint(metaContext["io"])
 }
 
@@ -604,16 +627,37 @@ func (c *salesConversation) options(msg sdk.Message) string {
 	return strings.Join(names, " ")
 }
 
+// answered is the id of the message msg answers (meta.context.io.in_reply_to), "" when it answers
+// none. It fails when msg's context.io holds anything else: an answer gives back nothing else of
+// what an IO node wrote (docs/ich-and-identifiers-v1.md §6.2).
+func (c *salesConversation) answered(msg sdk.Message) string {
+	c.t.Helper()
+	var metaContext struct {
+		IO map[string]any `json:"io"`
+	}
+	if err := json.Unmarshal(msg.Meta.Context, &metaContext); err != nil {
+		c.t.Fatalf("meta.context %s: %v", msg.Meta.Context, err)
+	}
+	id, _ := metaContext.IO["in_reply_to"].(string)
+	if len(metaContext.IO) > 1 || (len(metaContext.IO) == 1 && id == "") {
+		c.t.Fatalf("an answer's context.io names the message it answers and nothing else: %s", msg.Meta.Context)
+	}
+	return id
+}
+
 // delivered checks the last message the person got: reply, from agent through the WF, with the
-// person's context.io, the person as its dst_ilk and the person's channel as its ich, whoever the
-// agent answered (FINDINGS A-139).
+// person as its dst_ilk, the person's connection as its ich and the conversation's thread, whoever
+// the agent answered (FINDINGS A-139). That is all the person's IO node takes it by: of a
+// context.io it carries at most the message it answers, which the WF never writes
+// (docs/ich-and-identifiers-v1.md §6.2).
 func (c *salesConversation) delivered(reply, agent string) {
 	c.t.Helper()
 	msg := c.sentTo(salesIO)
+	c.answered(msg)
 	if string(msg.Payload) != fmt.Sprintf(`{"type":"text","content":%q}`, reply) || !strings.HasSuffix(c.cyclePath(msg), " "+agent+" "+salesWFNode+"]") ||
-		c.io(msg) != c.personIO() || derefString(msg.Meta.ThreadID) != salesThread || derefString(msg.Meta.DstIlk) != personILK ||
+		derefString(msg.Meta.ThreadID) != salesThread || derefString(msg.Meta.DstIlk) != personILK ||
 		derefString(msg.Meta.Ich) != personICH {
-		c.t.Fatalf("the person gets %q from %s, at the end of its cycle %s, with context.io, dst_ilk and ich: %+v %s %s", reply, agent, c.cyclePath(msg), msg.Meta, msg.Payload, msg.Meta.Context)
+		c.t.Fatalf("the person gets %q from %s, at the end of its cycle %s, with dst_ilk, ich and its thread: %+v %s %s", reply, agent, c.cyclePath(msg), msg.Meta, msg.Payload, msg.Meta.Context)
 	}
 }
 
@@ -659,6 +703,9 @@ func TestTheSalesInvoiceExampleRunsTheOperatorsCircuit(t *testing.T) {
 	// 2. Sales answers: the answer goes to the person, and the WF listens.
 	c.choose(salesAgent, toSales, "The Pro plan costs 100 per license.", "answer", nil)
 	c.delivered("The Pro plan costs 100 per license.", salesAgent)
+	if io := c.io(c.sentTo(salesIO)); io != answersThePerson {
+		t.Fatalf("the answer names the person's message as the one it answers: %s", io)
+	}
 	c.inState("sales_listening")
 
 	// 3. A stranger on the conversation's thread drives nothing (FINDINGS A-123), and gets nothing.
@@ -743,7 +790,7 @@ func TestTheSalesInvoiceExampleRunsTheOperatorsCircuit(t *testing.T) {
 	if derefString(toPayments.Meta.Msg) != "PAYMENT_DUE" || !strings.Contains(string(toPayments.Payload), "was not paid") ||
 		c.cyclePath(toPayments) != "["+salesIO+" "+salesWFNode+" "+salesAgent+" "+salesWFNode+"]" ||
 		fmt.Sprint(wfBlock(t, toPayments)["vars"]) != "map[invoice:map[amount:1000 due_in:2m invoice_number:F-0001]]" || c.options(toPayments) != "notify" ||
-		c.io(toPayments) != c.personIO() || derefString(toPayments.Meta.SrcIlk) != personILK || derefString(toPayments.Meta.Ich) != personICH {
+		c.io(toPayments) != noIO || derefString(toPayments.Meta.SrcIlk) != personILK || derefString(toPayments.Meta.Ich) != personICH {
 		t.Fatalf("payments gets the due date: %+v %s %s", toPayments.Meta, toPayments.Payload, toPayments.Meta.Context)
 	}
 
@@ -751,6 +798,10 @@ func TestTheSalesInvoiceExampleRunsTheOperatorsCircuit(t *testing.T) {
 	// with nothing pending.
 	c.choose(paymentsAgent, toPayments, "Your invoice F-0001 is overdue and shows as unpaid.", "notify", nil)
 	c.delivered("Your invoice F-0001 is overdue and shows as unpaid.", paymentsAgent)
+	// It answers no message of the person's: their IO node goes on from the conversation's last.
+	if io := c.io(c.sentTo(salesIO)); io != noIO {
+		t.Fatalf("the notice answers no message: %s", io)
+	}
 	c.inState("sales_listening")
 	if c.state()["invoice_pending"] != false {
 		t.Fatalf("nothing pending: %v", c.state())
@@ -953,9 +1004,11 @@ func TestTheSalesInvoiceExampleConsultsTheSupervisors(t *testing.T) {
 	}
 
 	// 5. Sales tells the person: its decided, to a message from the supervisors' channel, goes to the
-	// person with the person's context.io, and sales holds the conversation. Sales answered the
-	// supervisor, and its answer names the supervisor as its dst_ilk and the supervisors' channel as
-	// its ich; the WF names the person and the person's channel, where it goes (FINDINGS A-139).
+	// person, and sales holds the conversation. Sales answered the supervisor, and its answer names
+	// the supervisor as its dst_ilk and the supervisors' channel as its ich; the WF names the person
+	// and the person's connection, where it goes (FINDINGS A-139). The message it answers is the
+	// supervisor's, which the person's IO node does not know: it goes on from the conversation's
+	// last message (docs/ich-and-identifiers-v1.md §6.2).
 	decided := agentAnswer(t, salesAgent, toSales, `{"type":"text","content":"I can give you a 15% discount."}`,
 		map[string]any{"reply": "I can give you a 15% discount.", "option": "decided", "params": map[string]any{}})
 	if derefString(decided.Meta.DstIlk) != supervisorILK || derefString(decided.Meta.Ich) != supervisorsICH {
@@ -963,6 +1016,9 @@ func TestTheSalesInvoiceExampleConsultsTheSupervisors(t *testing.T) {
 	}
 	c.dispatch(decided)
 	c.delivered("I can give you a 15% discount.", salesAgent)
+	if io := c.io(c.sentTo(salesIO)); io != answersTheTeam {
+		t.Fatalf("the decided names the supervisor's message as the one it answers: %s", io)
+	}
 	c.inState("sales_listening")
 
 	// 6. Another consult, with an empty reply, which no supervisor answers in time: the person gets
@@ -980,7 +1036,7 @@ func TestTheSalesInvoiceExampleConsultsTheSupervisors(t *testing.T) {
 	c.inState("sales_relaying")
 	toSales = c.sentTo(salesAgent)
 	if derefString(toSales.Meta.Msg) != "CONSULT_UNANSWERED" || !strings.Contains(string(toSales.Payload), "No supervisor answered") || c.options(toSales) != "answer" ||
-		fmt.Sprint(wfBlock(t, toSales)["vars"]) != "map[question:"+another+"]" || c.io(toSales) != c.personIO() {
+		fmt.Sprint(wfBlock(t, toSales)["vars"]) != "map[question:"+another+"]" || c.io(toSales) != noIO {
 		t.Fatalf("sales hears that no supervisor answered: %+v %s %s", toSales.Meta, toSales.Payload, toSales.Meta.Context)
 	}
 	c.choose(salesAgent, toSales, "They have not confirmed yet, ask me later.", "answer", nil)
@@ -1059,7 +1115,7 @@ func TestTheSalesInvoiceExampleCatchesWhatItsStatesDoNot(t *testing.T) {
 
 // handOver has sales hand the conversation over, answering request: its reply for the person, and
 // the summary for the team. It checks the post the team gets: sales' summary as a new subject, with
-// the person's facts from their context.io and a menu with handback, as the catalog writes it, on
+// the person's facts from their context.io (the medium and their name) and a menu with handback, as the catalog writes it, on
 // the conversation's thread (wf-orchestration-v1 §5.4.3). The WF wrote it, so it names no person:
 // no src_ilk, no ich and no dst_ilk (FINDINGS A-139); the person is in the facts (vars).
 func (c *salesConversation) handOver(request sdk.Message, reply, summary string) {
@@ -1070,7 +1126,7 @@ func (c *salesConversation) handOver(request sdk.Message, reply, summary string)
 	post := c.sentTo(supervisorsIO)
 	block := wfBlock(c.t, post)
 	if c.count(supervisorsIO) != posts+1 || derefString(post.Meta.Msg) != "HANDOVER" || string(post.Payload) != fmt.Sprintf(`{"content":%q,"type":"text"}`, summary) ||
-		block["subject"] != "new" || fmt.Sprint(block["vars"]) != "map[channel:api conversation:conv-7 person:ana@acme.example]" || c.options(post) != "handback" ||
+		block["subject"] != "new" || fmt.Sprint(block["vars"]) != "map[channel:api person:Ana]" || c.options(post) != "handback" ||
 		derefString(post.Meta.ThreadID) != salesThread || post.Meta.SrcIlk != nil || post.Meta.Ich != nil || post.Meta.DstIlk != nil {
 		c.t.Fatalf("the team gets the case: %+v %s %s", post.Meta, post.Payload, post.Meta.Context)
 	}
@@ -1149,11 +1205,12 @@ func TestTheSalesInvoiceExampleHandsTheConversationToTheTeam(t *testing.T) {
 		t.Fatal("quiet counts once the case is taken")
 	}
 
-	// 4. Juan answers in the post's thread: the person gets it, as Juan's, with their own context.io,
-	// as its dst_ilk and on their own channel, and the case is taken: "nobody took it" goes, and
-	// "quiet" counts.
+	// 4. Juan answers in the post's thread: the person gets it, as Juan's, as its dst_ilk and on
+	// their own connection, and the case is taken: "nobody took it" goes, and "quiet" counts. It is
+	// forwarded as it came, so it still carries what the team's IO node wrote of it, which names no
+	// message to answer: the person's IO node goes on from the conversation's last.
 	c.supervisor("Hi Ana, this is Juan. I am looking at invoice F-0001, give me a minute.")
-	if msg := c.sentTo(salesIO); !strings.Contains(string(msg.Payload), "this is Juan") || c.io(msg) != c.personIO() || c.cyclePath(msg) != "["+supervisorsIO+" "+salesWFNode+"]" ||
+	if msg := c.sentTo(salesIO); !strings.Contains(string(msg.Payload), "this is Juan") || c.io(msg) != c.teamIO() || c.cyclePath(msg) != "["+supervisorsIO+" "+salesWFNode+"]" ||
 		derefString(msg.Meta.SrcIlk) != supervisorILK || derefString(msg.Meta.DstIlk) != personILK || derefString(msg.Meta.Ich) != personICH {
 		t.Fatalf("the team's message goes to the person: %+v %s %s", msg.Meta, msg.Payload, msg.Meta.Context)
 	}
@@ -1232,7 +1289,7 @@ func TestTheSalesInvoiceExampleTakesTheCaseBackOnItsTimers(t *testing.T) {
 		c.inState("back_from_team")
 		toSales := c.sentTo(salesAgent)
 		if derefString(toSales.Meta.Msg) != msgName || !strings.Contains(string(toSales.Payload), "it is yours again") || c.options(toSales) != "answer" ||
-			fmt.Sprint(wfBlock(t, toSales)["vars"]) != "map[came_back:"+cameBack+" team_since:"+since+"]" || c.io(toSales) != c.personIO() ||
+			fmt.Sprint(wfBlock(t, toSales)["vars"]) != "map[came_back:"+cameBack+" team_since:"+since+"]" ||
 			derefString(toSales.Meta.SrcIlk) != personILK || derefString(toSales.Meta.ThreadID) != salesThread {
 			t.Fatalf("sales hears the case came back (%s): %+v %s %s", cameBack, toSales.Meta, toSales.Payload, toSales.Meta.Context)
 		}

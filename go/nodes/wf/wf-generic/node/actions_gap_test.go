@@ -137,7 +137,7 @@ func TestSendMessageCarriesTheInstancesThreadAndTheWFBlock(t *testing.T) {
 		Meta: &ActionMeta{
 			Msg: "answer",
 			Context: map[string]any{
-				"io": map[string]any{"reply_target": map[string]any{"kind": "api", "address": "conv-9"}},
+				"io": map[string]any{"in_reply_to": "conv-9"},
 			},
 		},
 		Vars: map[string]any{"order": map[string]any{"$ref": "state.order"}, "note": "<a & b>"},
@@ -157,7 +157,7 @@ func TestSendMessageCarriesTheInstancesThreadAndTheWFBlock(t *testing.T) {
 	if got := derefStringPtr(sent.Meta.ThreadID); got != "conv-9" {
 		t.Fatalf("a send carries the instance's thread, got %q", got)
 	}
-	want := `{"io":{"reply_target":{"address":"conv-9","kind":"api"}},"wf":{"menu":{"help":"Invoice the <order> & answer.","options":[{"name":"issued","description":"You issued it.","params":{"due_in":{"type":"string","enum":["1h","30d"]}}},{"name":"answer","description":"You answer."}]},"vars":{"note":"<a & b>","order":{"quantity":10,"unit_price":1.5}}}}`
+	want := `{"io":{"in_reply_to":"conv-9"},"wf":{"menu":{"help":"Invoice the <order> & answer.","options":[{"name":"issued","description":"You issued it.","params":{"due_in":{"type":"string","enum":["1h","30d"]}}},{"name":"answer","description":"You answer."}]},"vars":{"note":"<a & b>","order":{"quantity":10,"unit_price":1.5}}}}`
 	if got := contextWithoutTrace(t, sent); got != want {
 		t.Fatalf("meta.context:\n got %s\nwant %s", got, want)
 	}
@@ -296,7 +296,7 @@ func TestASendNamesThePersonAsItsTargetNeedsAndCarriesTheSubject(t *testing.T) {
 	actx := makeActx(t, disp, &mockTimerSender{})
 	inst := NewInstance(mustLoadValidDefinition(t), "wfi:inst-3", "conv-3", "invoice", map[string]any{}, fixedClock)
 	const personsIO = "IO.api.billing@motherbee" // the definition's start_from, the person's
-	inst.PersonILK, inst.PersonICH, inst.PersonIO = "ilk:person", "ich:api:conv-3", personsIO
+	inst.PersonILK, inst.ICH, inst.PersonIO = "ilk:person", "ich:api:conv-3", personsIO
 	send := func(target, subject string) sdk.Message {
 		t.Helper()
 		action := ActionDefinition{Type: "send_message", Target: target, Subject: subject, Meta: &ActionMeta{Msg: "NOTE"}, Payload: map[string]any{"type": "text", "content": "hi"}}
@@ -364,7 +364,7 @@ func TestASendNamesThePersonAsItsTargetNeedsAndCarriesTheSubject(t *testing.T) {
 
 	// A person whose message had no ich: what goes to the person's IO node names no channel, never the
 	// supervisors'.
-	inst.PersonICH = ""
+	inst.ICH = ""
 	if sent := forward(personsIO, ""); ilks(sent) != `src_ilk="ilk:agent" dst_ilk="ilk:person" ich=""` {
 		t.Fatalf("a forward to a person with no channel: %s", ilks(sent))
 	}
@@ -374,7 +374,7 @@ func TestASendNamesThePersonAsItsTargetNeedsAndCarriesTheSubject(t *testing.T) {
 
 	// Without a person (several people write on the thread): a forward to the person's IO node keeps
 	// its dst_ilk and its ich, and a send names nobody.
-	inst.PersonILK, inst.PersonICH = "", ""
+	inst.PersonILK, inst.ICH = "", ""
 	if sent := forward(personsIO, ""); ilks(sent) != asReceived {
 		t.Fatalf("a forward without a person: %s", ilks(sent))
 	}
@@ -397,7 +397,7 @@ func TestAForwardToAnotherIONodeNamesNoOne(t *testing.T) {
 	actx := makeActx(t, disp, &mockTimerSender{})
 	inst := NewInstance(mustLoadValidDefinition(t), "wfi:inst-a215", "conv-a215", "invoice", map[string]any{}, fixedClock)
 	const personsIO, team = "IO.api.billing@motherbee", "IO.slack.team@motherbee"
-	inst.PersonILK, inst.PersonICH, inst.PersonIO = "ilk:person", "ich:api:conv-a215", personsIO
+	inst.PersonILK, inst.ICH, inst.PersonIO = "ilk:person", "ich:api:conv-a215", personsIO
 	ilks := func(msg sdk.Message) string {
 		return fmt.Sprintf("src_ilk=%q dst_ilk=%q ich=%q", derefString(msg.Meta.SrcIlk), derefString(msg.Meta.DstIlk), derefString(msg.Meta.Ich))
 	}
@@ -458,7 +458,7 @@ func TestAForwardToAnotherIONodeNamesNoOne(t *testing.T) {
 
 	// With no person (several people write on the thread): to the person's IO node the message's own
 	// dst_ilk and ich, to the team's none.
-	inst.PersonILK, inst.PersonICH = "", ""
+	inst.PersonILK, inst.ICH = "", ""
 	if sent := forward(personsIO, "", toThePerson); ilks(sent) != answerAsItCame {
 		t.Fatalf("with no person, to the person's IO node: %s", ilks(sent))
 	}

@@ -52,7 +52,7 @@ type capabilityRequest struct {
 	SenderUUID string `json:"sender_uuid"`
 	TraceID    string `json:"trace_id"`
 	// Conversation is the person's conversation as the request carried it ({thread_id, person_ilk,
-	// io_node, channel, entrypoint, reply_target}), which a notify gives back as received: the
+	// io_node, ich, channel, takes_answer}), which a notify gives back as received: the
 	// engine reads its thread_id alone and never changes it.
 	Conversation json.RawMessage `json:"conversation,omitempty"`
 	// Replied is the status of the reply that answered the request, "" before one did: a request is

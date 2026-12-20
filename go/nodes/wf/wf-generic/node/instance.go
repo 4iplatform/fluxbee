@@ -86,15 +86,17 @@ type WFInstance struct {
 	CreatedAtMS    int64
 	UpdatedAtMS    int64
 	TerminatedAtMS *int64
-	// PersonILK and PersonICH are the instance's person, the src_ilk and ich of the message that
-	// started it (wf-orchestration-v1 §5.4.3): a message the WF writes (send_message) to a node that
-	// is no IO node carries them, so an agent files it under the person, as it does a forwarded one
-	// (the rest of FINDINGS A-116), and what the WF sends the person's IO node names the person as its
-	// dst_ilk and the person's channel as its ich (A-139, toPerson). Both go when a message from the
+	// PersonILK is the instance's person and ICH the connection they wrote by, the src_ilk and ich of
+	// the message that started it (wf-orchestration-v1 §5.4.3): the ICH is the channel of the IO node
+	// the message came by, never the person's (docs/ich-and-identifiers-v1.md §2, §9). A message the
+	// WF writes (send_message) to a node that is no IO node carries them, so an agent files it under
+	// the person, as it does a forwarded one (the rest of FINDINGS A-116), and what the WF sends the
+	// person's IO node names the person as its dst_ilk and that connection as its ich (A-139,
+	// toPerson): with the person, the pair an interlocutor's channel is. Both go when a message from the
 	// person's IO node carries another person (notePerson). PersonIO is the person's IO node, the
 	// router-stamped name of the node whose message started the instance (personsIO).
 	PersonILK string
-	PersonICH string
+	ICH       string
 	PersonIO  string
 	// kept holds the messages keep_message kept, by name, and keptSince names those its next commit
 	// writes: kept since the last commit that went through.
@@ -180,7 +182,7 @@ func FromRow(row WFInstanceRow, def *WorkflowDefinition, kept []KeptMessageRow) 
 		CreatedAtMS:    row.CreatedAtMS,
 		UpdatedAtMS:    row.UpdatedAtMS,
 		PersonILK:      row.PersonILK,
-		PersonICH:      row.PersonICH,
+		ICH:            row.ICH,
 		PersonIO:       row.PersonIO,
 	}
 	if row.TerminatedAtMS.Valid {
@@ -230,7 +232,7 @@ func (inst *WFInstance) ToRow(clock ClockFunc) (WFInstanceRow, error) {
 		CreatedAtMS:    inst.CreatedAtMS,
 		UpdatedAtMS:    nowMS(clock),
 		PersonILK:      inst.PersonILK,
-		PersonICH:      inst.PersonICH,
+		ICH:            inst.ICH,
 		PersonIO:       inst.PersonIO,
 	}
 	if inst.TerminatedAtMS != nil {
@@ -413,7 +415,7 @@ func (inst *WFInstance) RunTransition(ctx context.Context, event sdk.Message, ac
 // the ILK the instance kept or one identity merged with it (ActionContext.samePerson): a person who
 // registers goes on as the instance's person, under the ILK it keeps.
 func (inst *WFInstance) notePerson(event sdk.Message, actx ActionContext) {
-	if inst.PersonILK == "" && inst.PersonICH == "" {
+	if inst.PersonILK == "" && inst.ICH == "" {
 		return
 	}
 	writer := derefStringPtr(event.Meta.SrcIlk)
@@ -422,7 +424,7 @@ func (inst *WFInstance) notePerson(event sdk.Message, actx ActionContext) {
 	}
 	log.Printf("instance %s: more than one person writes on thread %s (%s, now %s): the instance has no single person, and its own messages carry none from now on",
 		inst.InstanceID, inst.ThreadID, inst.PersonILK, writer)
-	inst.PersonILK, inst.PersonICH = "", ""
+	inst.PersonILK, inst.ICH = "", ""
 }
 
 // commit writes the instance as it is now, with mutation, in one transaction: with the messages it
@@ -846,8 +848,8 @@ func (inst *WFInstance) agentCallCapEvent(event sdk.Message, actx ActionContext)
 // "timer_key" (the key the WF scheduled the timer with).
 //
 // "src" + "context" let a workflow read WHO sent an ingress message and its
-// io_context (channel/conversation/reply_target...) so it can decide routing and
-// reply back to the originating IO node. "timer_key" spares a guard SY.timer's
+// io_context (channel, conversation's kind, sender's name...) so it can decide routing and
+// reply back to the originating IO node; how an answer goes there is that node's own datum. "timer_key" spares a guard SY.timer's
 // envelope (the key is at payload.user_payload.timer_key). They are all under the
 // single "event" root, and because this one map is what both $ref resolution and
 // CEL evaluation consume, they light up in both at once. Numbers follow
