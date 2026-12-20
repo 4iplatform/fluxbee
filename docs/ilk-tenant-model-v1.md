@@ -356,8 +356,9 @@ it.
   contacts can be emptied. A temporary of an active tenant stays: its frontdesk registers it in that
   tenant's case (`INVALID_TENANT_TRANSITION`). A bulk move ("everyone from T to U") is added if it is
   needed.
-- A temporary merged into another ILK is an alias of it until the alias expires: it is not counted
-  and goes with the purge.
+- A temporary merged into another ILK has no record of its own: its id is an alias of that ILK,
+  with no end, which goes when that ILK is purged
+  ([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §8). It is not counted.
 - People marked on their own go with the purge.
 - It is still refused while the vault holds its secrets (`TENANT_HAS_SECRETS`), node identities
   remain or it sponsors tenants. Its public pages refuse nothing (FINDINGS A-242): they stay up

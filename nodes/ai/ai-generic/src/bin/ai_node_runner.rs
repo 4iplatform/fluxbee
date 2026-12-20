@@ -21,19 +21,19 @@ use fluxbee_ai_sdk::{
     AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource,
     AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
     CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
-    CaseNoteTool, CaseOpenTool, CasePassTool, CaseReadTool, CaseTellTool, CaseToolsProvider,
-    CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline, FunctionCallingConfig,
-    FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult,
-    FunctionRunInput, FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile,
-    LanceDbThreadStateStore, MenuContract, Message, MessageContract, ModelInputOptions,
-    ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool,
-    OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
-    OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
-    SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
-    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
-    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
-    TurnAnswer, TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE,
-    MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    CaseNoteTool, CaseOpenTool, CasePassTool, CasePeople, CaseReadTool, CaseTellTool,
+    CaseToolsProvider, CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline,
+    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
+    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
+    HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
+    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead,
+    OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal,
+    OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad,
+    RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool,
+    TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource, ThreadStateDeleteTool,
+    ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore, ThreadStateToolsProvider, ToolCard,
+    ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer, TurnCopies, TurnFiles, TurnOrigin,
+    UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -7162,11 +7162,15 @@ async fn run_managed_node(
         .then(|| TaskTimers::new(dispatcher.clone(), node_name.clone()))
         .flatten()
         .map(Arc::new);
-    // And its cases, `cases.db` in the same directory (docs/digital-executive-v1-cases.md §5).
-    let cases = runtime_config
-        .speaks_as
-        .is_some()
-        .then(|| Arc::new(Cases::new(instance_dir.clone())));
+    // And its cases, `cases.db` in the same directory (docs/digital-executive-v1-cases.md §5). A
+    // case keeps the ILK it was opened under: its people are found through the ILKs identity
+    // merged, read from the shared memory of the node's hive (docs/ich-and-identifiers-v1.md §8.4).
+    let cases = runtime_config.speaks_as.is_some().then(|| {
+        Arc::new(Cases::knowing(
+            instance_dir.clone(),
+            CasePeople::of_node(&node_name),
+        ))
+    });
     // And its legal entity's structure, from the people folder its hive receives
     // (docs/digital-executive-v1-layer-3.md §14, step 2).
     let org_chart = runtime_config.speaks_as.is_some().then(|| {

@@ -654,9 +654,10 @@ lookup and its copies.
 
 ### 11.2 Stage 2, one person, one ILK: what it settles
 
-Written 2026-12-20, before its code, from §8 and the code as stage 1 leaves it. Nothing of it is built yet.
+Built on the branch `coa/ich-2-one-person-one-ilk`, on top of stage 1; the two go out in one release. Written
+2026-12-20 before the code, from §8 and the code as stage 1 left it, and corrected to what the code does.
 
-**What the code does today:**
+**What the code did before it:**
 
 - **A merge leaves an alias for an hour.** `merge_temporary_ilk` (src/bin/sy_identity.rs) moves a temporary's
   identifiers to the ILK that stays and writes an alias `{old_ilk_id → canonical_ilk_id, expires_at_ms}`, for
@@ -714,6 +715,38 @@ Written 2026-12-20, before its code, from §8 and the code as stage 1 leaves it.
     - the router: follows an alias with no expiry;
     - SY.cloud: `register_human` answers the ILK that was completed.
 11. **Nobody rewrites what it kept** (§8.4): a case keeps the ILK it was opened under.
+
+**As it was built:**
+
+- **SY.identity** (src/bin/sy_identity.rs). `merge_temporary_ilk` removes the merged record and re-points the
+  aliases that named it; `check_merge` and `check_alias_room` run for every merge of a request before its first
+  change, and a merge past the room answers `ALIAS_TABLE_FULL`. A merge source that holds a channel is refused
+  (`INVALID_MERGE_SOURCE`): nothing of a merged record is kept. A registration answers `merged_from` with every
+  contact it took in, the other tenants' included. A merge is persisted in one transaction (the staying ILK's
+  rows, its aliases, then the merged row's removal) and reaches a replica as the merged ILK's delete, the
+  staying ILK's record and its aliases.
+- **The SDK** (crates/fluxbee_sdk/src/identity.rs): `canonical_ilk_from_*`, `same_person_from_*`,
+  `person_names_from_*`, and `IlkAliases` (`read_ilk_aliases_from_*`, and the directory's `aliases`) for several
+  comparisons in one read. Every read by ILK follows the alias: `find_ilk_by_id_from_*`,
+  `identifiers_of_from_*`, `ilk_exists_in_*` and the directory's `ilk`, `identifiers_of` and `identifier_of`.
+  That is how the IO skeleton's lookups by ILK follow it. The Go SDK has `CanonicalIlk` and `SamePerson`, and
+  `LookupIlk` follows the alias. The alias table's layout is in
+  go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json, read by the tests of its three copies.
+- **An ED's cases** (crates/fluxbee_ai_sdk/src/cases.rs, cases_tools.rs). The store reads who is who from the
+  shared memory of its node's hive (`CasePeople`): `of_person`, `closed_of`, `passed_cases_of` and `arrived`
+  take the person's names, and a person joining a case that holds them under another name adds nobody. The
+  tools compare a case's person with a message's by `same_person`. When the shared memory cannot be read, an
+  ILK is itself alone, with a WARN.
+- **WF** (go/nodes/wf/wf-generic/node): `notePerson` compares through identity, and what the WF writes names the
+  ILK that stays, while the instance keeps the ILK it started with.
+- **The router** follows an alias whenever it was written, and hands every alias to the policy.
+- **SY.cloud:** `register_human` answers the ILK the provision gave, which is the contact's when one wrote
+  first; `get_ilk` by a merged id answers the ILK that stays; `list_ilks` needs no alias filter.
+- **A message an ED sends into a conversation it kept** still names the ILK the conversation was kept under
+  (`dst_ilk`): the IO that takes it looks the person up by ILK, which follows the alias. What a message names is
+  stage 3's.
+- **Left as it was, a finding of its own (FINDINGS A-523):** a registration whose *phone* a contact of the
+  tenant wrote from still answers `ADDRESS_TAKEN`; §8.2 gives the phone's merge to the operator's edit alone.
 
 **On 8.x after it:** Ana writes by mail to Laura, who opens a case for her temporary ILK. Fluxbee Cloud registers
 Ana with that email: `register_human` answers that same ILK, and her next mail finds the case. A contact with the

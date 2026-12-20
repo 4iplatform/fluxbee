@@ -48,8 +48,6 @@ use json_router::router::system_policy::PRIMARY_HIVE_ID;
 
 const DEFAULT_DEFAULT_TENANT_NAME: &str = "fluxbee";
 const DEFAULT_ROOT_TENANT_ID: &str = "tnt:00000000-0000-0000-0000-000000000001";
-const DEFAULT_MERGE_ALIAS_TTL_SECS: u64 = 3600;
-const ALIAS_GC_INTERVAL_SECS: u64 = 30;
 const DEFAULT_IDENTITY_SYNC_PORT: u16 = 9100;
 const IDENTITY_DB_NAME: &str = "fluxbee_identity";
 const IDENTITY_NODE_BASE_NAME: &str = "SY.identity";
@@ -61,8 +59,9 @@ const IDENTITY_FULL_SYNC_CHUNK_ITEMS: usize = 256;
 /// (`MAX_SYNC_LINE_BYTES`); a chunk closes at this many, or at its items, whichever comes first.
 const IDENTITY_FULL_SYNC_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// The shape of what the primary and its replicas exchange. 2: a record holds its channels
-/// (what a node connects) and its identifiers apart (docs/ich-and-identifiers-v1.md §11.1).
-const IDENTITY_SYNC_VERSION: u32 = 2;
+/// (what a node connects) and its identifiers apart (docs/ich-and-identifiers-v1.md §11.1). 3: an
+/// alias has no end, and carries when its ILK merged (`merged_at_ms`, §11.2).
+const IDENTITY_SYNC_VERSION: u32 = 3;
 const SYNC_OP_FULL_SYNC_REQUEST: &str = "IDENTITY_FULL_SYNC_REQUEST";
 const SYNC_OP_FULL_SYNC: &str = "full_sync";
 const SYNC_OP_DELTA_SUBSCRIBE: &str = "IDENTITY_DELTA_SUBSCRIBE";
@@ -222,10 +221,14 @@ const MSG_ILK_UPDATE_PERSON_RESPONSE: &str = "ILK_UPDATE_PERSON_RESPONSE";
 /// What a virtual person refuses (docs/digital-executive-v1-design.md §3.1): a merge, in or out,
 /// and a registration. The detail names the action refused (`virtual_refusal`).
 const ILK_VIRTUAL: &str = "ILK_VIRTUAL";
-/// ILK_CREATE_VIRTUAL with an `ilk_id` another ILK holds, or an alias names, or a virtual person of
-/// another tenant, with other names or another email (docs/digital-executive-v1-stage-2.md §1.3,
-/// stage-4 §1.1).
+/// ILK_CREATE_VIRTUAL with an `ilk_id` another ILK holds, or a virtual person of another tenant,
+/// with other names or another email (docs/digital-executive-v1-stage-2.md §1.3, stage-4 §1.1).
+/// And any birth under the id of an ILK that merged into another, ILK_REGISTER's too: the id is
+/// one more name of the person it merged into (docs/ich-and-identifiers-v1.md §11.2).
 const ILK_ID_TAKEN: &str = "ILK_ID_TAKEN";
+/// A merge that the alias table has no room for (`identity.max_ilk_aliases`): refused before
+/// anything changes (docs/ich-and-identifiers-v1.md §11.2).
+const ALIAS_TABLE_FULL: &str = "ALIAS_TABLE_FULL";
 /// An ED's own identifier that another ILK holds, in any scope (`check_identifier_free`,
 /// docs/ich-and-identifiers-v1.md §5), at its birth, its node's add or its restore; an ED's email
 /// that a Fluxbee Cloud signup or a person's registration asks for (`check_email_not_an_eds`); and
@@ -437,8 +440,6 @@ struct GovernmentSection {
 
 #[derive(Debug, Deserialize)]
 struct IdentitySection {
-    #[serde(default)]
-    merge_alias_ttl_secs: Option<u64>,
     #[serde(default)]
     max_ilks: Option<u32>,
     #[serde(default)]
@@ -765,12 +766,32 @@ struct IlkUpdatePersonRequest {
 }
 
 /// What ILK_UPDATE_PERSON did: its answer, whether the person's record changed, and the contacts
-/// it merged into them (each a temporary ILK, now an alias of the person; FINDINGS A-503).
+/// it merged into them (each a temporary ILK whose id is now one more name of the person, an
+/// alias; FINDINGS A-503, docs/ich-and-identifiers-v1.md §11.2).
 #[derive(Debug)]
 struct PersonUpdate {
     answer: Value,
     changed: bool,
     merged: Vec<String>,
+}
+
+/// What ILK_PROVISION did: its answer, whether it wrote the ILK it answers (a new temporary, an
+/// abandoned signup charged to the tenant asking, a contact who became the signup), and that
+/// charge, for the history table. A plain hit writes nothing.
+#[derive(Debug)]
+struct Provisioned {
+    answer: Value,
+    wrote: bool,
+    change: Option<TenantChange>,
+}
+
+/// What an action's merges left besides the ILK that stays, for whoever persists and replicates
+/// them (docs/ich-and-identifiers-v1.md §11.2): the merged ILKs, whose records are gone, and
+/// every alias of the ILK that stays, theirs and the ones that pointed at them.
+#[derive(Debug, Default, Clone)]
+struct MergeChanges {
+    removed: Vec<String>,
+    aliases: Vec<AliasSnapshotRecord>,
 }
 
 /// A legal entity's document (docs/digital-executive-v1-layer-3.md §4): its name and its
@@ -1032,10 +1053,13 @@ struct IlkRecord {
     document_hash: Option<String>,
 }
 
+/// One more name of a person: the id of an ILK that merged into another, and the ILK that stays.
+/// It has no end, and goes only when the ILK it points to is purged; the merged ILK leaves no
+/// record of its own (docs/ich-and-identifiers-v1.md §8, §11.2).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AliasRecord {
     canonical_ilk_id: String,
-    expires_at_ms: u64,
+    merged_at_ms: u64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1078,7 +1102,7 @@ struct IdentityDeltaAck {
 struct AliasSnapshotRecord {
     old_ilk_id: String,
     canonical_ilk_id: String,
-    expires_at_ms: u64,
+    merged_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1251,18 +1275,7 @@ impl IdentityStore {
         }
 
         let tenant = self.tenants.get(&ilk.tenant_id).cloned();
-        let merged_aliases: Vec<Value> = self
-            .aliases
-            .iter()
-            .filter(|&(_old_ilk_id, entry)| entry.canonical_ilk_id == canonical_ilk_id)
-            .map(|(old_ilk_id, entry)| {
-                json!({
-                    "old_ilk_id": old_ilk_id,
-                    "canonical_ilk_id": entry.canonical_ilk_id,
-                    "expires_at_ms": entry.expires_at_ms,
-                })
-            })
-            .collect();
+        let merged_aliases = self.aliases_of(&canonical_ilk_id);
 
         Ok(json!({
             "status": "ok",
@@ -1273,7 +1286,7 @@ impl IdentityStore {
             "queried_alias": alias.as_ref().map(|entry| json!({
                 "old_ilk_id": requested_ilk_id,
                 "canonical_ilk_id": entry.canonical_ilk_id,
-                "expires_at_ms": entry.expires_at_ms,
+                "merged_at_ms": entry.merged_at_ms,
             })),
             "merged_aliases": merged_aliases,
             "pending_signup": ilk.deleted_at_ms.is_none() && is_pending_signup(&ilk),
@@ -1304,12 +1317,6 @@ impl IdentityStore {
             .filter_map(|ilk_id| {
                 let ilk = self.ilks.get(ilk_id)?;
                 if ilk.deleted_at_ms.is_some() && !include_deleted {
-                    return None;
-                }
-                // A temporary merged into another ILK is an alias of it, not an identity of its
-                // own, until the alias ends and the sweep marks it deleted (FINDINGS A-507); an ILK
-                // read of it answers the ILK it merged into.
-                if self.aliases.contains_key(ilk_id.as_str()) {
                     return None;
                 }
                 let pending_signup = ilk.deleted_at_ms.is_none() && is_pending_signup(ilk);
@@ -1843,7 +1850,7 @@ impl IdentityStore {
         req: IlkProvisionRequest,
         caller: Option<&str>,
         cloud_relay: &str,
-    ) -> Result<(Value, Option<TenantChange>), String> {
+    ) -> Result<Provisioned, String> {
         let id_type = req.id_type.trim().to_ascii_lowercase();
         if id_type.is_empty() || id_type.len() > IDENTIFIER_TYPE_MAX_LEN {
             return Err(lifecycle_error(
@@ -1916,7 +1923,11 @@ impl IdentityStore {
             ));
         }
         if let Some(holder) = self.who_writes(&id_type, &identifier, &tenant_id)? {
-            return Ok((self.provision_answer(&holder), None));
+            return Ok(Provisioned {
+                answer: self.provision_answer(&holder),
+                wrote: false,
+                change: None,
+            });
         }
         let ilk_id = self.insert_temporary_ilk(
             ilk_type,
@@ -1929,40 +1940,54 @@ impl IdentityStore {
                 writer,
             ),
         );
-        Ok((
-            json!({
+        Ok(Provisioned {
+            answer: json!({
                 "status": "ok",
                 "ilk_id": ilk_id,
                 "registration_status": "temporary",
                 "tenant_id": tenant_id,
                 "created": true,
             }),
-            None,
-        ))
+            wrote: true,
+            change: None,
+        })
     }
 
-    /// ILK_PROVISION of a Fluxbee Cloud signup: the ILK that holds `email` (an
-    /// `identifying_email`) in the installation's scope, or a new temporary person born with it
-    /// there (`source: registration`), which its registration completes. An ED's email is refused
-    /// before anything else (`check_email_not_an_eds`: `ADDRESS_TAKEN`, or `ILK_DELETED` for a
-    /// marked ED). A temporary found charged to another tenant, an abandoned signup, is charged
-    /// to the tenant asking, and the change is returned for the history table, so an abandoned
-    /// signup never locks an email out; a complete account keeps its tenant (reassigning it is
-    /// ILK_SET_TENANT).
+    /// ILK_PROVISION of a Fluxbee Cloud signup (docs/ich-and-identifiers-v1.md §8.1, §11.2): the
+    /// ILK its registration completes, for `email` (an `identifying_email`). In this order:
+    /// - the ILK that holds the email in the installation's scope, as it is. A temporary found
+    ///   charged to another tenant, an abandoned signup, is charged to the tenant asking, and the
+    ///   change is returned for the history table, so an abandoned signup never locks an email
+    ///   out; a complete account keeps its tenant (reassigning it is ILK_SET_TENANT);
+    /// - else the contact of the tenant asking who wrote from the email first (`is_contact`, and
+    ///   holds it in the tenant's scope): they become the signup, with the email written on them
+    ///   in the installation's scope (`source: registration`). Their ILK does not change when
+    ///   they become known, so what was kept under it is still theirs;
+    /// - else a new temporary person born with it there.
+    ///
+    /// An ED's email is refused before anything else (`check_email_not_an_eds`: `ADDRESS_TAKEN`,
+    /// or `ILK_DELETED` for a marked ED).
     ///
     /// Its phone (FINDINGS A-495) must be a phone (`phone_key`), and nobody of the tenant may
-    /// hold it but the person the email already names: the installation's holder, or the person
-    /// of the tenant whose registration's email it is, whom the registration merges into.
+    /// hold it but the person the email already names: the installation's holder, the contact
+    /// who becomes the signup, or the person of the tenant whose registration's email it is, whom
+    /// the registration merges into.
     fn provision_signup(
         &mut self,
         email: String,
         tenant_id: String,
         phone: Option<&str>,
         relay: &str,
-    ) -> Result<(Value, Option<TenantChange>), String> {
+    ) -> Result<Provisioned, String> {
         self.check_email_not_an_eds(&email)?;
         let key = identifier_key(EMAIL_TYPE, &email, INSTALLATION_SCOPE);
         let holder = self.identifier_lookup.get(&key).cloned();
+        let contact = match &holder {
+            Some(_) => None,
+            None => self
+                .identifier_holder(EMAIL_TYPE, &email, &tenant_id)
+                .filter(|held_by| self.is_contact_of(held_by, &tenant_id)),
+        };
         if let Some(raw) = phone {
             let phone = phone_key(raw).ok_or_else(|| {
                 lifecycle_error(
@@ -1973,6 +1998,7 @@ impl IdentityStore {
             let allowed: Vec<String> = holder
                 .clone()
                 .into_iter()
+                .chain(contact.clone())
                 .chain(self.registered_email_holder(&tenant_id, &email, None, false))
                 .collect();
             let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
@@ -1994,10 +2020,29 @@ impl IdentityStore {
                     ilk.tenant_id = tenant_id.clone();
                 }
             }
-            return Ok((self.provision_answer(&existing), change));
+            return Ok(Provisioned {
+                answer: self.provision_answer(&existing),
+                wrote: change.is_some(),
+                change,
+            });
         }
         if self.marked_ilk_holds(&key) {
             return Err("ILK_DELETED".to_string());
+        }
+        if let Some(contact) = contact {
+            self.put_identifier(
+                &contact,
+                EMAIL_TYPE,
+                &email,
+                INSTALLATION_SCOPE,
+                IDENTIFIER_SOURCE_REGISTRATION,
+                relay,
+            );
+            return Ok(Provisioned {
+                answer: self.provision_answer(&contact),
+                wrote: true,
+                change: None,
+            });
         }
         let ilk_id = self.insert_temporary_ilk(
             "human".to_string(),
@@ -2010,16 +2055,17 @@ impl IdentityStore {
                 relay,
             ),
         );
-        Ok((
-            json!({
+        Ok(Provisioned {
+            answer: json!({
                 "status": "ok",
                 "ilk_id": ilk_id,
                 "registration_status": "temporary",
                 "tenant_id": tenant_id,
                 "created": true,
             }),
-            None,
-        ))
+            wrote: true,
+            change: None,
+        })
     }
 
     /// A new temporary ILK charged to `tenant_id`, born with one identifier; its id.
@@ -2181,7 +2227,7 @@ impl IdentityStore {
                 if self.aliases.contains_key(ilk_id) {
                     return Err(lifecycle_error(
                         ILK_ID_TAKEN,
-                        "the ilk_id is a merged ILK's, which an alias still names",
+                        "the ilk_id is a merged ILK's: one more name of the person it merged into",
                     ));
                 }
                 ilk_id.to_string()
@@ -2247,10 +2293,19 @@ impl IdentityStore {
     ///   into them (`merge_registration`); anything else answers `DUPLICATE_EMAIL`. A marked one
     ///   keeps the email reserved (`ILK_DELETED`);
     /// - a contact of the tenant wrote from it: a temporary person holds the email in the
-    ///   tenant's scope. They merge into the ILK being registered, and their identifiers come
-    ///   along; any other holder answers `DUPLICATE_EMAIL`;
+    ///   tenant's scope (`is_contact_of`). They merge into the ILK being registered, and their
+    ///   identifiers come along; any other holder answers `DUPLICATE_EMAIL`;
     /// - nobody holds it: it is written on the ILK, unless the ILK holds it in the installation's
     ///   scope already, as a Fluxbee Cloud signup does.
+    ///
+    /// The ILK the registration lands on is a Fluxbee Cloud account when it holds the email in
+    /// the installation's scope. Then every contact who wrote from that email in another tenant
+    /// is the same person, and merges into it (`contacts_in_other_tenants`): the one merge
+    /// between tenants (docs/ich-and-identifiers-v1.md §8.2, §11.2).
+    ///
+    /// Each merge leaves an alias, with no end; one the alias table has no room for
+    /// (`max_aliases`, `check_alias_room`) refuses the registration whole. The id of an ILK that
+    /// merged is one more name of its person: nothing is registered under it (`ILK_ID_TAKEN`).
     ///
     /// Answers `{ilk_id, tenant_id, registration_status, merged}`, with `merged_from_ilk_id` when
     /// the ILK merged into the person it already was, and `merged_from` with the contacts that
@@ -2258,12 +2313,19 @@ impl IdentityStore {
     fn register_ilk(
         &mut self,
         mut req: IlkRegisterRequest,
-        merge_alias_ttl_secs: u64,
+        max_aliases: usize,
         registrar: &str,
     ) -> Result<Value, String> {
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
         let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
         validate_ilk_type(&req.ilk_type)?;
+        if self.aliases.contains_key(&req.ilk_id) {
+            return Err(lifecycle_error(
+                ILK_ID_TAKEN,
+                "ilk_id is the id of an ILK that merged into another: one more name of that \
+                 person, never an ILK again",
+            ));
+        }
         let phone = take_registration_phone(&mut req.identification, &req.ilk_type)?;
         let email = take_registration_email(&mut req.identification, &req.ilk_type)?;
         // A registration of the ILK itself replaces its identification whole, and a virtual
@@ -2332,13 +2394,7 @@ impl IdentityStore {
             if let Some(holder) =
                 self.registered_email_holder(&req.tenant_id, email, Some(&req.ilk_id), false)
             {
-                return self.merge_registration(
-                    req,
-                    holder,
-                    phone,
-                    merge_alias_ttl_secs,
-                    registrar,
-                );
+                return self.merge_registration(req, holder, email, phone, max_aliases, registrar);
             }
             // Nobody else is its person: the ILK itself may be, registered before.
             let its_own = self
@@ -2355,14 +2411,7 @@ impl IdentityStore {
             match self.identifier_lookup.get(&key) {
                 Some(holder) if *holder == req.ilk_id => {}
                 Some(holder) => {
-                    let merges = self.ilks.get(holder).is_some_and(|contact| {
-                        contact.ilk_type.trim() == "human"
-                            && contact.registration_status == "temporary"
-                            && !contact.is_virtual
-                            && !is_pending_signup(contact)
-                            && contact.tenant_id == req.tenant_id
-                    });
-                    if !merges {
+                    if !self.is_contact_of(holder, &req.tenant_id) {
                         return Err("DUPLICATE_EMAIL".to_string());
                     }
                     contact = Some(holder.clone());
@@ -2400,6 +2449,23 @@ impl IdentityStore {
                 .collect();
             self.check_phone_free(&req.tenant_id, phone, &allowed)?;
         }
+        // A Fluxbee Cloud account's email joins across tenants: the contacts who wrote from it
+        // in another tenant.
+        let across = match &email {
+            Some(email)
+                if self
+                    .identifier_holder(EMAIL_TYPE, email, INSTALLATION_SCOPE)
+                    .is_some_and(|holder| holder == canonical_ilk_id) =>
+            {
+                self.contacts_in_other_tenants(email, &req.tenant_id, &canonical_ilk_id)
+            }
+            _ => Vec::new(),
+        };
+        // Every merge is checked, and its room, before the registration changes anything.
+        for merged in contact.iter().chain(&across) {
+            self.check_merge_source(merged, &canonical_ilk_id)?;
+        }
+        self.check_alias_room(contact.iter().count() + across.len(), max_aliases)?;
 
         match self.ilks.get_mut(&canonical_ilk_id) {
             Some(existing) => {
@@ -2456,7 +2522,10 @@ impl IdentityStore {
             }
         }
         if let Some(contact) = &contact {
-            self.merge_temporary_ilk(contact, &canonical_ilk_id, merge_alias_ttl_secs)?;
+            self.merge_temporary_ilk(contact, &canonical_ilk_id, false)?;
+        }
+        for contact in &across {
+            self.merge_temporary_ilk(contact, &canonical_ilk_id, true)?;
         }
         if let Some(email) = &email {
             let in_installation = self
@@ -2502,24 +2571,29 @@ impl IdentityStore {
             "registration_status": "complete",
             "merged": false,
         });
-        if let Some(contact) = contact {
-            answer["merged_from"] = json!([contact]);
+        let merged_from: Vec<String> = contact.into_iter().chain(across).collect();
+        if !merged_from.is_empty() {
+            answer["merged_from"] = json!(merged_from);
         }
         Ok(answer)
     }
 
     /// ILK_REGISTER with an email whose person in the tenant `holder_id` already is: the person is
     /// known. The ILK being registered, a temporary person of the tenant, merges into `holder_id`
-    /// (its identifiers move, and it stays as an alias), and the registration only fills the
-    /// identification fields `holder_id` has empty: a value already there is kept. Validates
-    /// before it mutates. The holder is never a virtual person: `register_ilk` refuses an ED's
-    /// email first (`check_email_not_an_eds`), and `check_merge_source` is the net under it.
+    /// (its identifiers move, and its id stays as an alias), and the registration only fills the
+    /// identification fields `holder_id` has empty: a value already there is kept. When either
+    /// holds the email in the installation's scope, `holder_id` is the Fluxbee Cloud account, and
+    /// the contacts who wrote from the email in another tenant merge into it too
+    /// (`contacts_in_other_tenants`, answered in `merged_from`). Validates before it mutates. The
+    /// holder is never a virtual person: `register_ilk` refuses an ED's email first
+    /// (`check_email_not_an_eds`), and `check_merge` is the net under it.
     fn merge_registration(
         &mut self,
         req: IlkRegisterRequest,
         holder_id: String,
+        email: &str,
         phone: Option<String>,
-        merge_alias_ttl_secs: u64,
+        max_aliases: usize,
         registrar: &str,
     ) -> Result<Value, String> {
         let Some(source) = self.ilks.get(&req.ilk_id) else {
@@ -2552,7 +2626,26 @@ impl IdentityStore {
                 &[holder_id.as_str(), req.ilk_id.as_str()],
             )?;
         }
-        self.merge_temporary_ilk(&req.ilk_id, &holder_id, merge_alias_ttl_secs)?;
+        let account = self
+            .identifier_holder(EMAIL_TYPE, email, INSTALLATION_SCOPE)
+            .is_some_and(|held_by| held_by == holder_id || held_by == req.ilk_id);
+        let across: Vec<String> = if account {
+            self.contacts_in_other_tenants(email, &req.tenant_id, &holder_id)
+                .into_iter()
+                .filter(|contact| *contact != req.ilk_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.check_merge(&req.ilk_id, &holder_id, false)?;
+        for contact in &across {
+            self.check_merge(contact, &holder_id, true)?;
+        }
+        self.check_alias_room(1 + across.len(), max_aliases)?;
+        self.merge_temporary_ilk(&req.ilk_id, &holder_id, false)?;
+        for contact in &across {
+            self.merge_temporary_ilk(contact, &holder_id, true)?;
+        }
         if let Some(phone) = phone {
             self.put_person_phones(
                 &holder_id,
@@ -2567,17 +2660,88 @@ impl IdentityStore {
             .get_mut(&holder_id)
             .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
         fill_missing_identification(&mut holder.identification, &req.identification);
-        Ok(json!({
+        let mut answer = json!({
             "status": "ok",
             "ilk_id": holder_id,
             "tenant_id": holder.tenant_id,
             "registration_status": holder.registration_status,
             "merged": true,
             "merged_from_ilk_id": req.ilk_id,
-        }))
+        });
+        if !across.is_empty() {
+            answer["merged_from"] = json!(across);
+        }
+        Ok(answer)
     }
 
-    /// Can the temporary `old_ilk_id` merge into `canonical_ilk_id`?
+    /// Whether `ilk_id` is a contact who only wrote: an active temporary person, never an ED nor
+    /// a pending Fluxbee Cloud signup, whose account's email would come along. The one a merge
+    /// takes in (docs/ich-and-identifiers-v1.md §8.2).
+    fn is_contact(&self, ilk_id: &str) -> bool {
+        self.ilks.get(ilk_id).is_some_and(|ilk| {
+            ilk.deleted_at_ms.is_none()
+                && ilk.ilk_type.trim() == "human"
+                && ilk.registration_status == "temporary"
+                && !ilk.is_virtual
+                && !ilk.identifiers.iter().any(in_installation_scope)
+        })
+    }
+
+    /// `is_contact`, charged to `tenant_id`.
+    fn is_contact_of(&self, ilk_id: &str, tenant_id: &str) -> bool {
+        self.is_contact(ilk_id)
+            && self
+                .ilks
+                .get(ilk_id)
+                .is_some_and(|ilk| ilk.tenant_id == tenant_id)
+    }
+
+    /// The contacts (`is_contact`) who hold `email` in the scope of a tenant other than
+    /// `tenant_id`: the ones a Fluxbee Cloud account's email joins to it
+    /// (docs/ich-and-identifiers-v1.md §8.2, §11.2, *"el email solamente es el que une"*). In
+    /// the order of their ids, never `except`.
+    fn contacts_in_other_tenants(&self, email: &str, tenant_id: &str, except: &str) -> Vec<String> {
+        let (email_type, wanted, own_scope) = identifier_key(EMAIL_TYPE, email, tenant_id);
+        let installation = scope_key(INSTALLATION_SCOPE);
+        let mut contacts: Vec<String> = self
+            .identifier_lookup
+            .iter()
+            .filter(|((held_type, held, scope), holder)| {
+                *held_type == email_type
+                    && *held == wanted
+                    && *scope != own_scope
+                    && *scope != installation
+                    && holder.as_str() != except
+                    && self.is_contact(holder)
+            })
+            .map(|(_, holder)| holder.clone())
+            .collect();
+        contacts.sort_unstable();
+        contacts.dedup();
+        contacts
+    }
+
+    /// Whether the alias table holds `merges` more. The shared memory has room for `max_aliases`
+    /// (`identity.max_ilk_aliases`, the ILK limit unless hive.yaml says otherwise), and an alias
+    /// has no end, so a merge past it is refused before anything changes
+    /// (docs/ich-and-identifiers-v1.md §11.2).
+    fn check_alias_room(&self, merges: usize, max_aliases: usize) -> Result<(), String> {
+        if merges == 0 || self.aliases.len().saturating_add(merges) <= max_aliases {
+            return Ok(());
+        }
+        Err(lifecycle_error(
+            ALIAS_TABLE_FULL,
+            &format!(
+                "the alias table holds {} of {max_aliases}, and the merge leaves {merges} more: \
+                 raise identity.max_ilk_aliases in hive.yaml",
+                self.aliases.len()
+            ),
+        ))
+    }
+
+    /// Can `old_ilk_id` be the source of a merge into `canonical_ilk_id`? An active temporary,
+    /// never a virtual person, that holds no channel: a channel is its node's ILK's or an ED's,
+    /// and nothing of a merged record is left.
     fn check_merge_source(&self, old_ilk_id: &str, canonical_ilk_id: &str) -> Result<(), String> {
         let _ = parse_prefixed_uuid(old_ilk_id, "ilk")?;
         if old_ilk_id == canonical_ilk_id {
@@ -2601,14 +2765,30 @@ impl IdentityStore {
                 "a virtual person takes no merge, in or out",
             ));
         }
-        if source.deleted_at_ms.is_some() || source.registration_status != "temporary" {
+        if source.deleted_at_ms.is_some()
+            || source.registration_status != "temporary"
+            || !source.channels.is_empty()
+        {
             return Err("INVALID_MERGE_SOURCE".to_string());
         }
+        Ok(())
+    }
+
+    /// Can the temporary `old_ilk_id` merge into `canonical_ilk_id`, an active ILK
+    /// (`check_merge_source`)? Both are charged to one tenant, but for the one merge between
+    /// tenants (`across_tenants`): a contact who holds a Fluxbee Cloud account's email in
+    /// another tenant's scope (docs/ich-and-identifiers-v1.md §11.2).
+    fn check_merge(
+        &self,
+        old_ilk_id: &str,
+        canonical_ilk_id: &str,
+        across_tenants: bool,
+    ) -> Result<(), String> {
+        self.check_merge_source(old_ilk_id, canonical_ilk_id)?;
+        let source_tenant = self.ilks.get(old_ilk_id).map(|ilk| ilk.tenant_id.as_str());
         match self.ilks.get(canonical_ilk_id) {
-            // Both charged to the same tenant, as merge_registration requires: joining identities
-            // across tenants needs its own explicit step (docs/ilk-tenant-model-v1.md §2.1).
             Some(canonical) if canonical.deleted_at_ms.is_none() => {
-                if canonical.tenant_id != source.tenant_id {
+                if !across_tenants && Some(canonical.tenant_id.as_str()) != source_tenant {
                     return Err("ILK_TENANT_MISMATCH".to_string());
                 }
                 Ok(())
@@ -2617,27 +2797,29 @@ impl IdentityStore {
         }
     }
 
-    /// Merge the temporary `old_ilk_id` into `canonical_ilk_id`: its identifiers MOVE to the
-    /// canonical ilk (their lookups follow; one it holds already is kept as it is), and it stays
-    /// as an alias of it for `merge_alias_ttl_secs`, after which the alias GC marks it deleted.
-    /// Validates before it mutates.
+    /// Merge the temporary `old_ilk_id` into `canonical_ilk_id`, the ILK that stays
+    /// (docs/ich-and-identifiers-v1.md §8, §11.2). Its identifiers MOVE to it (their lookups
+    /// follow; one it holds already is kept as it is), it gives it the identification fields it
+    /// lacked, and its record goes. What is left of it is an alias, one more name of the person,
+    /// with no end. Every alias that pointed at it points at the ILK that stays from now on, so
+    /// an alias is followed in one step. Validates before it mutates (`check_merge`); its callers
+    /// checked the room (`check_alias_room`).
     fn merge_temporary_ilk(
         &mut self,
         old_ilk_id: &str,
         canonical_ilk_id: &str,
-        merge_alias_ttl_secs: u64,
+        across_tenants: bool,
     ) -> Result<(), String> {
-        self.check_merge_source(old_ilk_id, canonical_ilk_id)?;
-        let Some(source) = self.ilks.get_mut(old_ilk_id) else {
+        self.check_merge(old_ilk_id, canonical_ilk_id, across_tenants)?;
+        let Some(source) = self.ilks.remove(old_ilk_id) else {
             return Err("INVALID_MERGE_SOURCE".to_string());
         };
-        let moved = std::mem::take(&mut source.identifiers);
-        for identifier in &moved {
+        for identifier in &source.identifiers {
             self.identifier_lookup
                 .insert(record_key(identifier), canonical_ilk_id.to_string());
         }
         if let Some(canonical) = self.ilks.get_mut(canonical_ilk_id) {
-            for identifier in moved {
+            for identifier in source.identifiers {
                 let key = record_key(&identifier);
                 if !canonical
                     .identifiers
@@ -2647,29 +2829,51 @@ impl IdentityStore {
                     canonical.identifiers.push(identifier);
                 }
             }
+            fill_missing_identification(&mut canonical.identification, &source.identification);
         }
-
-        let ttl_ms = merge_alias_ttl_secs.saturating_mul(1000);
-        let expires_at_ms = now_epoch_ms().saturating_add(ttl_ms);
+        for alias in self.aliases.values_mut() {
+            if alias.canonical_ilk_id == old_ilk_id {
+                alias.canonical_ilk_id = canonical_ilk_id.to_string();
+            }
+        }
         self.aliases.insert(
             old_ilk_id.to_string(),
             AliasRecord {
                 canonical_ilk_id: canonical_ilk_id.to_string(),
-                expires_at_ms,
+                merged_at_ms: now_epoch_ms(),
             },
         );
         Ok(())
     }
 
-    /// The alias a merge left for `old_ilk_id`, as it is persisted and replicated.
-    fn alias_snapshot(&self, old_ilk_id: &str) -> Option<AliasSnapshotRecord> {
-        self.aliases
-            .get(old_ilk_id)
-            .map(|alias| AliasSnapshotRecord {
-                old_ilk_id: old_ilk_id.to_string(),
+    /// The aliases of `ilk_id`: the ids of the ILKs that merged into it, as they are persisted
+    /// and replicated, in the order of their ids.
+    fn aliases_of(&self, ilk_id: &str) -> Vec<AliasSnapshotRecord> {
+        let mut aliases: Vec<AliasSnapshotRecord> = self
+            .aliases
+            .iter()
+            .filter(|&(_old_ilk_id, alias)| alias.canonical_ilk_id == ilk_id)
+            .map(|(old_ilk_id, alias)| AliasSnapshotRecord {
+                old_ilk_id: old_ilk_id.clone(),
                 canonical_ilk_id: alias.canonical_ilk_id.clone(),
-                expires_at_ms: alias.expires_at_ms,
+                merged_at_ms: alias.merged_at_ms,
             })
+            .collect();
+        aliases.sort_by(|a, b| a.old_ilk_id.cmp(&b.old_ilk_id));
+        aliases
+    }
+
+    /// What the merges of `merged` into `ilk_id` left, for whoever persists and replicates them:
+    /// their records gone, and every alias of the ILK that stays, written again: the new ones
+    /// and the ones a merge pointed at it.
+    fn merge_changes(&self, ilk_id: &str, merged: &[String]) -> MergeChanges {
+        if merged.is_empty() {
+            return MergeChanges::default();
+        }
+        MergeChanges {
+            removed: merged.to_vec(),
+            aliases: self.aliases_of(ilk_id),
+        }
     }
 
     /// ILK_ADD_CHANNEL (docs/ich-and-identifiers-v1.md §5, §11.1): a node writes the channel it
@@ -3070,14 +3274,13 @@ impl IdentityStore {
 
     /// Whether `ilk_id` is a member a position may hold (§5): an active registered person of the
     /// tenant, a human whose registration vouched an email (`account_emails`) or an ED, never an
-    /// agent, nor an ILK merged into another. A holder that stops being one reads as nobody.
+    /// agent. A holder that stops being one reads as nobody.
     fn is_structure_member(&self, tenant_id: &str, ilk_id: &str) -> bool {
         self.ilks.get(ilk_id).is_some_and(|ilk| {
             ilk.deleted_at_ms.is_none()
                 && ilk.ilk_type == "human"
                 && ilk.tenant_id == tenant_id
                 && ilk.registration_status == "complete"
-                && !self.aliases.contains_key(ilk_id)
                 && (ilk.is_virtual || !account_emails(ilk).is_empty())
         })
     }
@@ -3486,13 +3689,15 @@ impl IdentityStore {
     /// never an ED, whose name, surname and email are born once (`PERSON_IS_AN_ED`). The account's
     /// email (the Fluxbee Cloud login, the vouched email) is never changed, nor listed among the
     /// others: it is the key of the person's account. A contact of the tenant who wrote first from
-    /// one of the other emails (a temporary person) merges into the person, as a registration
-    /// merges one. Validates everything before it changes anything. Answers the person's name,
-    /// phones and other emails as they stand, whether the record changed, and the contacts merged.
+    /// one of the other emails or from one of the phones (a temporary person) merges into the
+    /// person, as a registration merges one (docs/ich-and-identifiers-v1.md §8.2, §11.2); the
+    /// alias table has room for each (`max_aliases`, `check_alias_room`), or nothing changes.
+    /// Validates everything before it changes anything. Answers the person's name, phones and
+    /// other emails as they stand, whether the record changed, and the contacts merged.
     fn update_person(
         &mut self,
         req: &IlkUpdatePersonRequest,
-        merge_alias_ttl_secs: u64,
+        max_aliases: usize,
         editor: &str,
     ) -> Result<PersonUpdate, String> {
         let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
@@ -3567,15 +3772,17 @@ impl IdentityStore {
             }
         }
         if let Some(phones) = &phones {
-            let allowed: Vec<&str> = std::iter::once(req.ilk_id.as_str())
-                .chain(merged.iter().map(String::as_str))
-                .collect();
             for phone in phones {
-                self.check_phone_free(&req.tenant_id, phone, &allowed)?;
+                if let Some(contact) =
+                    self.check_person_phone_free(&req.tenant_id, phone, &req.ilk_id, &merged)?
+                {
+                    merged.push(contact);
+                }
             }
         }
+        self.check_alias_room(merged.len(), max_aliases)?;
         for contact in &merged {
-            self.merge_temporary_ilk(contact, &req.ilk_id, merge_alias_ttl_secs)?;
+            self.merge_temporary_ilk(contact, &req.ilk_id, false)?;
         }
         let mut changed = !merged.is_empty();
         if let Some(name) = &display_name {
@@ -3677,19 +3884,44 @@ impl IdentityStore {
             None => Ok(None),
             Some(holder) if holder == ilk_id => Ok(None),
             Some(holder) => {
-                // A contact who only wrote: a temporary person, never a pending Fluxbee Cloud
-                // signup, whose account's email would come along.
-                let contact = self.ilks.get(holder).is_some_and(|ilk| {
-                    ilk.ilk_type.trim() == "human"
-                        && !ilk.identifiers.iter().any(in_installation_scope)
-                });
-                if contact && self.check_merge_source(holder, ilk_id).is_ok() {
+                if self.is_contact(holder) && self.check_merge(holder, ilk_id, false).is_ok() {
                     Ok(Some(holder.clone()))
                 } else {
                     Err(taken())
                 }
             }
         }
+    }
+
+    /// Whether `phone` (a `phone_key`) may be a phone of the person `ilk_id`, in the scope of
+    /// `tenant_id`: `check_phone_free`, with the person and the contacts their edit already
+    /// merges (`merging`) allowed. A contact of the tenant who wrote from it first, a temporary
+    /// person who holds its key, is no refusal: answers them, to merge into the person, as an
+    /// email does (docs/ich-and-identifiers-v1.md §8.2, §11.2).
+    fn check_person_phone_free(
+        &self,
+        tenant_id: &str,
+        phone: &str,
+        ilk_id: &str,
+        merging: &[String],
+    ) -> Result<Option<String>, String> {
+        let key = identifier_key(PHONE_TYPE, phone, tenant_id);
+        let contact = self
+            .identifier_lookup
+            .get(&key)
+            .filter(|holder| {
+                holder.as_str() != ilk_id
+                    && !merging.contains(holder)
+                    && self.is_contact(holder)
+                    && self.check_merge(holder, ilk_id, false).is_ok()
+            })
+            .cloned();
+        let allowed: Vec<&str> = std::iter::once(ilk_id)
+            .chain(merging.iter().map(String::as_str))
+            .chain(contact.as_deref())
+            .collect();
+        self.check_phone_free(tenant_id, phone, &allowed)?;
+        Ok(contact)
     }
 
     /// Makes `emails` (each an `identifying_email`, checked with `check_person_email_free`) the
@@ -3906,8 +4138,8 @@ impl IdentityStore {
     /// signups alike. Nothing that happens to their tenant marks or removes them; purging it waits
     /// until they are charged elsewhere (operator, 2026-10-14: *"I don't want to delete or make
     /// humans' ILKs disappear"*).
-    /// A temporary merged into another ILK is not one: it is an alias of that ILK until the alias
-    /// expires, and it goes with a purge.
+    /// A temporary merged into another ILK is not one: it left no record, and its id is one more
+    /// name of the person it merged into (docs/ich-and-identifiers-v1.md §11.2).
     fn tenant_people(&self, tenant_id: &str) -> Vec<String> {
         let mut out: Vec<String> = self
             .ilks
@@ -3916,7 +4148,6 @@ impl IdentityStore {
                 ilk.tenant_id == tenant_id
                     && ilk.deleted_at_ms.is_none()
                     && ilk.ilk_type.trim() == "human"
-                    && !self.aliases.contains_key(&ilk.ilk_id)
             })
             .map(|ilk| ilk.ilk_id.clone())
             .collect();
@@ -4143,22 +4374,16 @@ impl IdentityStore {
         changes.ilks.push(record);
     }
 
-    /// Enumerate alias `old_ilk_id`s that reference `ilk_id` either as their
-    /// own key or as their canonical target. Purge emits explicit `AliasDelete`
-    /// deltas for them so replicas and the identity SHM converge —
-    /// `apply_identity_shm_event`'s `IlkDelete` arm only clears the ILK's own entries,
-    /// never aliases.
-    fn alias_old_ids_referencing(&self, ilk_id: &str) -> Vec<String> {
-        self.aliases
-            .iter()
-            .filter(|&(old_ilk_id, alias)| old_ilk_id == ilk_id || alias.canonical_ilk_id == ilk_id)
-            .map(|(old_ilk_id, _alias)| old_ilk_id.clone())
-            .collect()
-    }
-
-    /// Physical removal (the old delete_ilk): the ilk, its identifier lookups and its aliases.
+    /// Physical removal (the old delete_ilk): the ilk, its identifier lookups and its aliases,
+    /// which go with their person and at no other time (docs/ich-and-identifiers-v1.md §11.2).
+    /// Answers the aliases removed: a purge emits an `AliasDelete` delta for each, so the
+    /// database, the replicas and the identity SHM drop them too.
     fn remove_ilk_physically(&mut self, ilk_id: &str) -> Vec<String> {
-        let removed_aliases = self.alias_old_ids_referencing(ilk_id);
+        let removed_aliases: Vec<String> = self
+            .aliases_of(ilk_id)
+            .into_iter()
+            .map(|alias| alias.old_ilk_id)
+            .collect();
         for old_ilk_id in &removed_aliases {
             self.aliases.remove(old_ilk_id);
         }
@@ -4875,30 +5100,6 @@ impl IdentityStore {
         })
     }
 
-    fn gc_expired_aliases(&mut self, now_ms: u64) -> usize {
-        let mut expired_old_ids = Vec::new();
-        self.aliases.retain(|old_ilk_id, entry| {
-            let keep = entry.expires_at_ms > now_ms;
-            if !keep {
-                expired_old_ids.push(old_ilk_id.clone());
-            }
-            keep
-        });
-
-        for old_ilk_id in &expired_old_ids {
-            if let Some(ilk) = self.ilks.get_mut(old_ilk_id) {
-                if ilk.registration_status == "temporary" && ilk.deleted_at_ms.is_none() {
-                    ilk.deleted_at_ms = Some(now_ms);
-                }
-            }
-        }
-        if !expired_old_ids.is_empty() {
-            self.identifier_lookup
-                .retain(|_, ilk_id| !expired_old_ids.iter().any(|old| old == ilk_id));
-        }
-        expired_old_ids.len()
-    }
-
     fn build_full_sync_chunks(
         &self,
         chunk_items: usize,
@@ -4913,7 +5114,7 @@ impl IdentityStore {
             .map(|(old_ilk_id, alias)| AliasSnapshotRecord {
                 old_ilk_id: old_ilk_id.clone(),
                 canonical_ilk_id: alias.canonical_ilk_id.clone(),
-                expires_at_ms: alias.expires_at_ms,
+                merged_at_ms: alias.merged_at_ms,
             })
             .collect();
         tenants.sort_by(|a, b| a.tenant_id.cmp(&b.tenant_id));
@@ -4982,7 +5183,7 @@ impl IdentityStore {
                     alias.old_ilk_id.clone(),
                     AliasRecord {
                         canonical_ilk_id: alias.canonical_ilk_id.clone(),
-                        expires_at_ms: alias.expires_at_ms,
+                        merged_at_ms: alias.merged_at_ms,
                     },
                 );
             }
@@ -5037,9 +5238,10 @@ impl IdentityStore {
                 {
                     return;
                 }
-                self.aliases.retain(|old_ilk_id, alias| {
-                    old_ilk_id != &ilk_id && alias.canonical_ilk_id != ilk_id
-                });
+                // Its aliases go with it. A merge's own delete comes before its aliases, the
+                // ones that pointed at the merged ILK among them (`commit_ilk_changes_with_history`).
+                self.aliases
+                    .retain(|_, alias| alias.canonical_ilk_id != ilk_id);
                 self.identifier_lookup
                     .retain(|_, mapped_ilk| mapped_ilk != &ilk_id);
                 self.ilks.remove(&ilk_id);
@@ -5049,7 +5251,7 @@ impl IdentityStore {
                     alias.old_ilk_id.clone(),
                     AliasRecord {
                         canonical_ilk_id: alias.canonical_ilk_id,
-                        expires_at_ms: alias.expires_at_ms,
+                        merged_at_ms: alias.merged_at_ms,
                     },
                 );
             }
@@ -5840,7 +6042,9 @@ struct IdentityRuntime {
     hive_id: String,
     is_primary: bool,
     db_config: Option<PgConfig>,
-    merge_alias_ttl_secs: u64,
+    /// The aliases the identity region holds (`identity_region_limits`): a merge past it is
+    /// refused before anything changes (`IdentityStore::check_alias_room`).
+    max_ilk_aliases: usize,
     store: IdentityStore,
     // action -> allowed prefixes by node name
     // e.g. "ILK_PROVISION" -> ["IO."]
@@ -5962,17 +6166,11 @@ impl IdentityRuntime {
                 .insert(frontdesk_node);
         }
 
-        let merge_alias_ttl_secs = hive
-            .identity
-            .as_ref()
-            .and_then(|cfg| cfg.merge_alias_ttl_secs)
-            .unwrap_or(DEFAULT_MERGE_ALIAS_TTL_SECS);
-
         Self {
             hive_id: hive.hive_id.clone(),
             is_primary,
             db_config,
-            merge_alias_ttl_secs,
+            max_ilk_aliases: identity_region_limits(hive).max_ilk_aliases as usize,
             store: IdentityStore::with_default_tenant(),
             allowed_prefixes,
             allowed_exacts,
@@ -6041,15 +6239,13 @@ impl IdentityRuntime {
         ok
     }
 
-    /// Persist (on the primary) the ilks one action changed, with the alias a merge left, in ONE
-    /// transaction, then queue their deltas. A DB error restores `snapshot` and answers the error
-    /// instead of `ok`.
+    /// Persist (on the primary) the ilks one action changed, in ONE transaction, then queue
+    /// their deltas. A DB error restores `snapshot` and answers the error instead of `ok`.
     async fn commit_ilk_changes(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
         snapshot: Option<IdentityStore>,
         ilk_ids: &[String],
-        alias: Option<AliasSnapshotRecord>,
         context: &str,
         ok: Value,
     ) -> Value {
@@ -6057,7 +6253,7 @@ impl IdentityRuntime {
             deltas,
             snapshot,
             ilk_ids,
-            alias.into_iter().collect(),
+            MergeChanges::default(),
             None,
             context,
             ok,
@@ -6065,15 +6261,19 @@ impl IdentityRuntime {
         .await
     }
 
-    /// Persist changed ilks (plus the aliases their merges left and a tenant change's history row)
-    /// in one transaction, then queue their deltas; on a DB error the store goes back to
-    /// `snapshot`.
+    /// Persist changed ilks (plus what their merges left, `merges`, and a tenant change's history
+    /// row) in one transaction, then queue their deltas; on a DB error the store goes back to
+    /// `snapshot`. A merge's deltas go in the order a replica applies them: the merged ILKs'
+    /// deletes, the ILK that stays, then its aliases (`IdentityStore::apply_delta` drops the
+    /// aliases that point at a deleted ILK, and the merge writes them again, pointing at the ILK
+    /// that stays).
+    #[allow(clippy::too_many_arguments)]
     async fn commit_ilk_changes_with_history(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
         snapshot: Option<IdentityStore>,
         ilk_ids: &[String],
-        aliases: Vec<AliasSnapshotRecord>,
+        merges: MergeChanges,
         history: Option<&TenantChange>,
         context: &str,
         ok: Value,
@@ -6087,8 +6287,14 @@ impl IdentityRuntime {
         }
         if self.is_primary {
             if let Some(database_config) = self.db_config.as_ref() {
-                if let Err(err) =
-                    persist_ilks_state_in_db(database_config, &ilks, &aliases, history).await
+                if let Err(err) = persist_ilks_state_in_db(
+                    database_config,
+                    &ilks,
+                    &merges.aliases,
+                    &merges.removed,
+                    history,
+                )
+                .await
                 {
                     if let Some(snapshot) = snapshot {
                         self.store = snapshot;
@@ -6097,10 +6303,13 @@ impl IdentityRuntime {
                 }
             }
         }
+        for ilk_id in merges.removed {
+            deltas.push(delta_envelope(IdentityDelta::IlkDelete { ilk_id }));
+        }
         for ilk in ilks {
             deltas.push(delta_envelope(IdentityDelta::IlkUpsert { ilk }));
         }
-        for alias in aliases {
+        for alias in merges.aliases {
             deltas.push(delta_envelope(IdentityDelta::AliasUpsert { alias }));
         }
         ok
@@ -6195,7 +6404,6 @@ impl IdentityRuntime {
                 deltas,
                 snapshot,
                 std::slice::from_ref(&document.ilk_id),
-                None,
                 context,
                 ok,
             )
@@ -6444,12 +6652,17 @@ impl IdentityRuntime {
                             src_l2_name,
                             &self.cloud_relay,
                         ) {
-                            Ok((ok, change)) => {
+                            Ok(Provisioned {
+                                answer: ok,
+                                wrote,
+                                change,
+                            }) => {
                                 tracing::info!(
                                     action,
                                     trace_id = %trace_id,
                                     elapsed_us = provision_started.elapsed().as_micros() as u64,
                                     response = %ok,
+                                    wrote,
                                     recharged = change.is_some(),
                                     "identity store provision completed"
                                 );
@@ -6464,12 +6677,10 @@ impl IdentityRuntime {
                                     );
                                 }
                                 // Nothing changed on a plain hit: no write, no delta.
-                                let created =
-                                    ok.get("created").and_then(Value::as_bool) == Some(true);
                                 let changed: Vec<String> = ok
                                     .get("ilk_id")
                                     .and_then(Value::as_str)
-                                    .filter(|_| created || change.is_some())
+                                    .filter(|_| wrote)
                                     .map(str::to_string)
                                     .into_iter()
                                     .collect();
@@ -6477,7 +6688,7 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    Vec::new(),
+                                    MergeChanges::default(),
                                     change.as_ref(),
                                     "failed to persist provisioned ilk",
                                     ok,
@@ -6515,7 +6726,7 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    Vec::new(),
+                                    MergeChanges::default(),
                                     change.as_ref(),
                                     "failed to persist the tenant change",
                                     ok,
@@ -6541,12 +6752,12 @@ impl IdentityRuntime {
                         let registrar = src_l2_name.unwrap_or(IDENTITY_NODE_BASE_NAME);
                         match self
                             .store
-                            .register_ilk(req, self.merge_alias_ttl_secs, registrar)
+                            .register_ilk(req, self.max_ilk_aliases, registrar)
                         {
                             Ok(ok) => {
-                                // A merge also changed the temporary ILKs it absorbed: the one
-                                // registered, into the person it already was
-                                // (`merged_from_ilk_id`), or the contacts that merged into it
+                                // A merge also took the temporary ILKs it absorbed, whose records
+                                // are gone: the one registered, into the person it already was
+                                // (`merged_from_ilk_id`), and the contacts that merged into it
                                 // (`merged_from`).
                                 let absorbed: Vec<String> = ok
                                     .get("merged_from_ilk_id")
@@ -6567,17 +6778,16 @@ impl IdentityRuntime {
                                     .and_then(Value::as_str)
                                     .map(str::to_string)
                                     .into_iter()
-                                    .chain(absorbed.iter().cloned())
                                     .collect();
-                                let aliases: Vec<AliasSnapshotRecord> = absorbed
-                                    .iter()
-                                    .filter_map(|old_ilk_id| self.store.alias_snapshot(old_ilk_id))
-                                    .collect();
+                                let merges = changed
+                                    .first()
+                                    .map(|ilk_id| self.store.merge_changes(ilk_id, &absorbed))
+                                    .unwrap_or_default();
                                 self.commit_ilk_changes_with_history(
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    aliases,
+                                    merges,
                                     None,
                                     "failed to persist registered ilk",
                                     ok,
@@ -6610,7 +6820,6 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    None,
                                     "failed to persist the channel",
                                     ok,
                                 )
@@ -6652,7 +6861,6 @@ impl IdentityRuntime {
                                                         if let Err(err) = persist_ilk_state_in_db(
                                                             database_config,
                                                             &ilk,
-                                                            None,
                                                         )
                                                         .await
                                                         {
@@ -6714,12 +6922,9 @@ impl IdentityRuntime {
                                     if let Some(ilk) = self.store.ilks.get(ilk_id).cloned() {
                                         if self.is_primary {
                                             if let Some(database_config) = self.db_config.as_ref() {
-                                                if let Err(err) = persist_ilk_state_in_db(
-                                                    database_config,
-                                                    &ilk,
-                                                    None,
-                                                )
-                                                .await
+                                                if let Err(err) =
+                                                    persist_ilk_state_in_db(database_config, &ilk)
+                                                        .await
                                                 {
                                                     if let Some(snapshot) = snapshot {
                                                         self.store = snapshot;
@@ -6839,7 +7044,6 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    None,
                                     "failed to persist the virtual person",
                                     ok,
                                 )
@@ -6884,7 +7088,6 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    None,
                                     "failed to persist whom the ILK works for",
                                     ok,
                                 )
@@ -7100,7 +7303,7 @@ impl IdentityRuntime {
                         let editor = src_l2_name.unwrap_or(IDENTITY_NODE_BASE_NAME);
                         match self
                             .store
-                            .update_person(&req, self.merge_alias_ttl_secs, editor)
+                            .update_person(&req, self.max_ilk_aliases, editor)
                         {
                             Ok(update) => {
                                 tracing::info!(
@@ -7115,23 +7318,19 @@ impl IdentityRuntime {
                                     changed = update.changed,
                                     "identity updated a person's data"
                                 );
-                                // A merge also changed each contact it absorbed, and left an alias.
+                                // A merge also took each contact it absorbed, whose record is
+                                // gone, and left an alias.
                                 let changed: Vec<String> = update
                                     .changed
                                     .then(|| req.ilk_id.clone())
                                     .into_iter()
-                                    .chain(update.merged.iter().cloned())
                                     .collect();
-                                let aliases: Vec<AliasSnapshotRecord> = update
-                                    .merged
-                                    .iter()
-                                    .filter_map(|contact| self.store.alias_snapshot(contact))
-                                    .collect();
+                                let merges = self.store.merge_changes(&req.ilk_id, &update.merged);
                                 self.commit_ilk_changes_with_history(
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    aliases,
+                                    merges,
                                     None,
                                     "failed to persist the person's data",
                                     update.answer,
@@ -7428,78 +7627,6 @@ impl IdentityRuntime {
             "identity sending system response"
         );
         send_system_response(sender, msg, response_name(action), payload).await?;
-        Ok(deltas)
-    }
-
-    async fn run_alias_gc(&mut self) -> Result<Vec<IdentityDeltaEnvelope>, IdentityError> {
-        let now_ms = now_epoch_ms();
-        let expired_aliases: Vec<String> = self
-            .store
-            .aliases
-            .iter()
-            .filter_map(|(old_ilk_id, alias)| {
-                if alias.expires_at_ms <= now_ms {
-                    Some(old_ilk_id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        // Snapshot before mutating memory so a DB GC failure rolls back cleanly.
-        // Otherwise (G-6) memory drops the expired alias / tombstones the ilk,
-        // the DB write errors and the deltas built from `expired_aliases` are
-        // discarded, and the NEXT cycle recomputes an empty expired set from the
-        // already-mutated memory — so SHM and every replica keep the expired
-        // alias and the un-tombstoned ilk indefinitely.
-        let snapshot = if self.is_primary && self.db_config.is_some() {
-            Some(self.store.clone())
-        } else {
-            None
-        };
-        let removed_local = self.store.gc_expired_aliases(now_ms);
-        if removed_local > 0 {
-            tracing::info!(removed = removed_local, "identity alias gc applied locally");
-        }
-
-        if self.is_primary {
-            if let Some(database_config) = self.db_config.as_ref() {
-                match gc_aliases_in_db(database_config).await {
-                    Ok(removed_db) => {
-                        if removed_db > 0 {
-                            tracing::info!(
-                                removed = removed_db,
-                                "identity alias gc applied in database"
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(snapshot) = snapshot {
-                            self.store = snapshot;
-                        }
-                        tracing::warn!(
-                            error = %err,
-                            "identity alias gc DB write failed; rolled back in-memory gc, \
-                             will retry next cycle (keeps memory/SHM/replicas consistent)"
-                        );
-                        return Ok(Vec::new());
-                    }
-                }
-            }
-        }
-
-        let mut deltas = Vec::new();
-        for old_ilk_id in expired_aliases {
-            deltas.push(delta_envelope(IdentityDelta::AliasDelete {
-                old_ilk_id: old_ilk_id.clone(),
-            }));
-            if let Some(ilk) = self.store.ilks.get(&old_ilk_id) {
-                if ilk.deleted_at_ms.is_some() {
-                    deltas.push(delta_envelope(IdentityDelta::IlkUpsert {
-                        ilk: ilk.clone(),
-                    }));
-                }
-            }
-        }
         Ok(deltas)
     }
 
@@ -7801,7 +7928,7 @@ async fn main() -> Result<(), IdentityError> {
     if is_primary {
         if let Some(database_config) = runtime.db_config.clone() {
             for ilk in &changed_ilks {
-                if let Err(err) = persist_ilk_state_in_db(&database_config, ilk, None).await {
+                if let Err(err) = persist_ilk_state_in_db(&database_config, ilk).await {
                     tracing::warn!(
                         ilk_id = %ilk.ilk_id,
                         error = %err,
@@ -7887,7 +8014,6 @@ async fn main() -> Result<(), IdentityError> {
     // runs with (FINDINGS A-420).
 
     let mut heartbeat = time::interval(Duration::from_secs(5));
-    let mut alias_gc_tick = time::interval(Duration::from_secs(ALIAS_GC_INTERVAL_SECS));
     // Replica: the beat that publishes this hive's system ILKs (FINDINGS A-385). The first tick
     // fires at once, so the primary learns the seed's changes of this start as soon as the
     // replica holds a baseline.
@@ -7941,7 +8067,7 @@ async fn main() -> Result<(), IdentityError> {
                     );
                     let persisted = match runtime.db_config.as_ref() {
                         Some(cfg) if !taken.is_empty() => {
-                            persist_ilks_state_in_db(cfg, &taken, &[], None).await
+                            persist_ilks_state_in_db(cfg, &taken, &[], &[], None).await
                         }
                         _ => Ok(()),
                     };
@@ -7968,28 +8094,6 @@ async fn main() -> Result<(), IdentityError> {
                             .collect();
                         assign_delta_seqs(&mut envelopes, &mut next_delta_seq);
                         broadcast_deltas(&mut delta_subscribers, &envelopes);
-                    }
-                }
-            }
-            _ = alias_gc_tick.tick() => {
-                match runtime.run_alias_gc().await {
-                    Ok(mut deltas) => {
-                        if !deltas.is_empty() {
-                            if let Some(writer) = identity_shm.as_mut() {
-                                if let Err(err) = sync_identity_shm_mappings(writer, &runtime.store) {
-                                    tracing::warn!(error = %err, "identity shm sync failed after alias gc");
-                                }
-                            }
-                        }
-                        // A replica's GC stays local: the primary runs its own on the same expiry
-                        // and passes on what it changed.
-                        if is_primary && !deltas.is_empty() {
-                            assign_delta_seqs(&mut deltas, &mut next_delta_seq);
-                            broadcast_deltas(&mut delta_subscribers, &deltas);
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "identity alias gc failed");
                     }
                 }
             }
@@ -8348,9 +8452,11 @@ fn identification_value_is_empty(value: &Value) -> bool {
     }
 }
 
-/// The store as the identity region holds it: marked tenants and ILKs and expired aliases are left
-/// out, and with a marked ILK its channels and its identifiers. An identifier goes in for the ILK
-/// the store's lookup names for its key, so the region answers what SY.identity answers.
+/// The store as the identity region holds it: marked tenants and ILKs are left out, and with a
+/// marked ILK its channels and its identifiers. An identifier goes in for the ILK the store's
+/// lookup names for its key, so the region answers what SY.identity answers. Every alias goes in:
+/// it has no end, and it is still a name of its person while their ILK is marked
+/// (docs/ich-and-identifiers-v1.md §11.2).
 fn identity_shm_entries(store: &IdentityStore) -> Result<IdentityShmEntries, IdentityError> {
     let now_ms = now_epoch_ms();
     let mut entries = IdentityShmEntries::default();
@@ -8438,9 +8544,6 @@ fn identity_shm_entries(store: &IdentityStore) -> Result<IdentityShmEntries, Ide
         let Some(alias) = store.aliases.get(&old_ilk_id) else {
             continue;
         };
-        if alias.expires_at_ms <= now_ms {
-            continue;
-        }
         let Ok(old_uuid) = parse_prefixed_uuid(&old_ilk_id, "ilk") else {
             tracing::warn!(
                 old_ilk_id = %old_ilk_id,
@@ -8459,7 +8562,7 @@ fn identity_shm_entries(store: &IdentityStore) -> Result<IdentityShmEntries, Ide
         entries.aliases.push(IlkAliasEntry {
             old_ilk_id: *old_uuid.as_bytes(),
             canonical_ilk_id: *canonical_uuid.as_bytes(),
-            expires_at: alias.expires_at_ms,
+            merged_at: alias.merged_at_ms,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         });
@@ -8726,7 +8829,7 @@ fn alias_entry_from_record(alias: &AliasSnapshotRecord) -> Result<IlkAliasEntry,
     Ok(IlkAliasEntry {
         old_ilk_id: *old_uuid.as_bytes(),
         canonical_ilk_id: *canonical_uuid.as_bytes(),
-        expires_at: alias.expires_at_ms,
+        merged_at: alias.merged_at_ms,
         flags: FLAG_ACTIVE,
         _reserved: [0u8; 22],
     })
@@ -11096,19 +11199,22 @@ fn apply_definition_to_ilk_entry(
     Ok(())
 }
 
-/// The database's schema: version 9, `ich_and_identifiers` (docs/ich-and-identifiers-v1.md
-/// §11.1). SY.identity makes it whole in an empty database and reads no other. Nothing converts
-/// an older one: until the system is in production, what an older version stored is deleted and
-/// made again.
-const IDENTITY_SCHEMA_VERSION: i32 = 9;
-const IDENTITY_SCHEMA_NAME: &str = "ich_and_identifiers";
+/// The database's schema: version 10, `one_person_one_ilk` (docs/ich-and-identifiers-v1.md
+/// §11.2): version 9's (`ich_and_identifiers`, §11.1), with an alias that has no end
+/// (`identity_ilk_aliases.merged_at`). SY.identity makes it whole in an empty database and reads
+/// no other. Nothing converts an older one: until the system is in production, what an older
+/// version stored is deleted and made again.
+const IDENTITY_SCHEMA_VERSION: i32 = 10;
+const IDENTITY_SCHEMA_NAME: &str = "one_person_one_ilk";
 
 /// The whole schema, made in one transaction with its version's row. A channel is what a node
 /// connects and holds no address (§5); an identifier is a person's, keyed by its type, its text
 /// in lower case and its scope, with the text kept as it was written (§3.1). Both go with their
 /// ILK's row. SY.identity is the one writer and holds each text to its length
 /// (`ICH_CHANNEL_TYPE_MAX_LEN`, `ICH_NODE_MAX_LEN`, `IDENTIFIER_TYPE_MAX_LEN`,
-/// `IDENTIFIER_MAX_LEN`), so the two tables' columns state none.
+/// `IDENTIFIER_MAX_LEN`), so the two tables' columns state none. An alias is the id of an ILK
+/// that merged into another, which has no row of its own any more (§11.2); it points at an ILK
+/// that has one, and goes when that ILK is purged.
 const IDENTITY_SCHEMA_BASELINE: &str = r#"
 CREATE TABLE identity_schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -11167,15 +11273,11 @@ CREATE INDEX idx_identity_ilks_status
 CREATE TABLE identity_ilk_aliases (
     old_ilk_id UUID PRIMARY KEY,
     canonical_ilk_id UUID NOT NULL REFERENCES identity_ilks(ilk_id),
-    expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    merged_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX idx_identity_ilk_aliases_canonical
     ON identity_ilk_aliases(canonical_ilk_id);
-
-CREATE INDEX idx_identity_ilk_aliases_expires
-    ON identity_ilk_aliases(expires_at);
 
 CREATE TABLE identity_ilk_tenant_history (
     id BIGSERIAL PRIMARY KEY,
@@ -11308,45 +11410,6 @@ async fn make_or_check_schema(client: &mut tokio_postgres::Client) -> Result<boo
     Ok(true)
 }
 
-async fn gc_aliases_in_db(database_config: &PgConfig) -> Result<u64, IdentityError> {
-    let (client, connection) = database_config.connect(NoTls).await?;
-    tokio::spawn(async move {
-        if let Err(err) = connection.await {
-            tracing::warn!(error = %err, "identity alias gc postgres connection closed");
-        }
-    });
-
-    let rows = client
-        .query(
-            r#"
-WITH expired AS (
-    DELETE FROM identity_ilk_aliases
-    WHERE expires_at <= NOW()
-    RETURNING old_ilk_id
-),
-soft_deleted AS (
-    UPDATE identity_ilks i
-    SET deleted_at = NOW(), updated_at = NOW()
-    FROM expired e
-    WHERE i.ilk_id = e.old_ilk_id
-      AND i.registration_status = 'temporary'
-      AND i.deleted_at IS NULL
-    RETURNING i.ilk_id
-)
-SELECT COUNT(*)::BIGINT AS removed_count FROM expired
-"#,
-            &[],
-        )
-        .await?;
-
-    let removed = rows
-        .first()
-        .map(|row| row.get::<_, i64>(0))
-        .unwrap_or(0)
-        .max(0) as u64;
-    Ok(removed)
-}
-
 fn optional_identification_string(
     identification: &Value,
     key: &str,
@@ -11373,24 +11436,21 @@ fn definition_json_from_ilk(ilk: &IlkRecord) -> Value {
 async fn persist_ilk_state_in_db(
     database_config: &PgConfig,
     ilk: &IlkRecord,
-    alias: Option<&AliasSnapshotRecord>,
 ) -> Result<(), IdentityError> {
-    let ilks = std::slice::from_ref(ilk);
-    match alias {
-        Some(alias) => {
-            persist_ilks_state_in_db(database_config, ilks, std::slice::from_ref(alias), None).await
-        }
-        None => persist_ilks_state_in_db(database_config, ilks, &[], None).await,
-    }
+    persist_ilks_state_in_db(database_config, std::slice::from_ref(ilk), &[], &[], None).await
 }
 
-/// Upsert ILKs (their row, their channels and their identifiers) and the aliases their merges
-/// left, in ONE transaction: a merge moves a contact's identifiers to the person they are, so it
-/// lands whole or not at all.
+/// Upsert ILKs (their row, their channels and their identifiers) and what their merges left, in
+/// ONE transaction: a merge moves a contact's identifiers to the person they are, writes the
+/// aliases of that person (`aliases`: the contact's id, and the ones that pointed at the contact)
+/// and removes the contact's row (`removed`), so it lands whole or not at all. In that order: an
+/// alias points at an ILK that has a row, so the ones that pointed at a merged ILK are written
+/// again before its row goes.
 async fn persist_ilks_state_in_db(
     database_config: &PgConfig,
     ilks: &[IlkRecord],
     aliases: &[AliasSnapshotRecord],
+    removed: &[String],
     history: Option<&TenantChange>,
 ) -> Result<(), IdentityError> {
     let (mut client, connection) = database_config.connect(NoTls).await?;
@@ -11422,11 +11482,11 @@ async fn persist_ilks_state_in_db(
         let old_uuid = parse_prefixed_uuid(&alias_record.old_ilk_id, "ilk")?.to_string();
         let canonical_uuid =
             parse_prefixed_uuid(&alias_record.canonical_ilk_id, "ilk")?.to_string();
-        let expires_at_ms = i64::try_from(alias_record.expires_at_ms)
-            .map_err(|_| "alias expires_at_ms overflow")?;
+        let merged_at_ms =
+            i64::try_from(alias_record.merged_at_ms).map_err(|_| "alias merged_at_ms overflow")?;
         tx.execute(
             r#"
-INSERT INTO identity_ilk_aliases (old_ilk_id, canonical_ilk_id, expires_at)
+INSERT INTO identity_ilk_aliases (old_ilk_id, canonical_ilk_id, merged_at)
 VALUES (
     $1::text::uuid,
     $2::text::uuid,
@@ -11435,9 +11495,18 @@ VALUES (
 ON CONFLICT (old_ilk_id) DO UPDATE
 SET
     canonical_ilk_id = EXCLUDED.canonical_ilk_id,
-    expires_at = EXCLUDED.expires_at
+    merged_at = EXCLUDED.merged_at
 "#,
-            &[&old_uuid, &canonical_uuid, &expires_at_ms],
+            &[&old_uuid, &canonical_uuid, &merged_at_ms],
+        )
+        .await?;
+    }
+    // A merged ILK's row goes last: its identifiers' rows followed their keys to the ILK that
+    // stays, and nothing points at it any more. Its tenant history goes with it.
+    for ilk_id in removed {
+        tx.execute(
+            "DELETE FROM identity_ilks WHERE ilk_id = $1::text::uuid",
+            &[&parse_prefixed_uuid(ilk_id, "ilk")?.to_string()],
         )
         .await?;
     }
@@ -11663,7 +11732,7 @@ async fn persist_lifecycle_in_db(
     for ilk_id in &changes.purged_ilks {
         let ilk_uuid = parse_prefixed_uuid(ilk_id, "ilk")?.to_string();
         tx.execute(
-            "DELETE FROM identity_ilk_aliases WHERE old_ilk_id = $1::text::uuid OR canonical_ilk_id = $1::text::uuid",
+            "DELETE FROM identity_ilk_aliases WHERE canonical_ilk_id = $1::text::uuid",
             &[&ilk_uuid],
         )
         .await?;
@@ -11880,23 +11949,21 @@ ORDER BY ilk_id ASC, position ASC
 SELECT
     old_ilk_id::text AS old_ilk_id,
     canonical_ilk_id::text AS canonical_ilk_id,
-    (EXTRACT(EPOCH FROM expires_at) * 1000)::BIGINT AS expires_at_ms
+    (EXTRACT(EPOCH FROM merged_at) * 1000)::BIGINT AS merged_at_ms
 FROM identity_ilk_aliases
 "#,
             &[],
         )
         .await?;
     for row in alias_rows {
-        let expires_at_ms: i64 = row.get("expires_at_ms");
-        if let Ok(expires_at_ms) = u64::try_from(expires_at_ms) {
-            store.aliases.insert(
-                format!("ilk:{}", row.get::<_, String>("old_ilk_id")),
-                AliasRecord {
-                    canonical_ilk_id: format!("ilk:{}", row.get::<_, String>("canonical_ilk_id")),
-                    expires_at_ms,
-                },
-            );
-        }
+        let merged_at_ms: i64 = row.get("merged_at_ms");
+        store.aliases.insert(
+            format!("ilk:{}", row.get::<_, String>("old_ilk_id")),
+            AliasRecord {
+                canonical_ilk_id: format!("ilk:{}", row.get::<_, String>("canonical_ilk_id")),
+                merged_at_ms: u64::try_from(merged_at_ms).unwrap_or_default(),
+            },
+        );
     }
 
     Ok(store)
@@ -12871,7 +12938,7 @@ mod tests {
             "ilk:44444444-4444-4444-4444-444444444444".to_string(),
             AliasRecord {
                 canonical_ilk_id: "ilk:22222222-2222-2222-2222-222222222222".to_string(),
-                expires_at_ms: 4_102_444_800_000,
+                merged_at_ms: 4_102_444_800_000,
             },
         );
 
@@ -13925,24 +13992,24 @@ mod tests {
             .identifier_lookup
             .insert(identifier_key("slack", "U123", &tenant_id), ilk_id.clone());
         store.aliases.insert(
-            ilk_id.clone(),
+            "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
             AliasRecord {
-                canonical_ilk_id: "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
+                canonical_ilk_id: ilk_id.clone(),
+                merged_at_ms: now_epoch_ms(),
             },
         );
         store.aliases.insert(
             "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string(),
             AliasRecord {
                 canonical_ilk_id: ilk_id.clone(),
-                expires_at_ms: now_epoch_ms() + 60_000,
+                merged_at_ms: now_epoch_ms(),
             },
         );
         store.aliases.insert(
             "ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee".to_string(),
             AliasRecord {
                 canonical_ilk_id: "ilk:ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
+                merged_at_ms: now_epoch_ms(),
             },
         );
 
@@ -13969,9 +14036,9 @@ mod tests {
             .values()
             .any(|mapped| mapped == &ilk_id));
         assert_eq!(store.ilks[&ilk_id].identifiers.len(), 1);
-        assert!(store.aliases.contains_key(&ilk_id));
+        assert_eq!(store.aliases_of(&ilk_id).len(), 2);
 
-        // purge = physical: ilk, lookups and aliases referencing it.
+        // purge = physical: the ilk, its lookups and its aliases, which go with it.
         let (ok, changes) = store
             .purge_ilk(IlkDeleteRequest {
                 ilk_id: ilk_id.clone(),
@@ -13991,88 +14058,92 @@ mod tests {
             .identifier_lookup
             .values()
             .any(|mapped| mapped == &ilk_id));
-        assert!(!store.aliases.contains_key(&ilk_id));
-        assert!(!store
-            .aliases
-            .values()
-            .any(|alias| alias.canonical_ilk_id == ilk_id));
+        assert_eq!(
+            changes.purged_aliases,
+            vec![
+                "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
+                "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string(),
+            ]
+        );
+        assert!(store.aliases_of(&ilk_id).is_empty());
         assert!(store
             .aliases
             .contains_key("ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"));
     }
 
     #[test]
-    fn alias_old_ids_referencing_captures_both_directions() {
+    fn the_aliases_of_an_ilk_are_the_ones_that_point_at_it_in_the_order_of_their_ids() {
         let mut store = IdentityStore::default();
         let target = "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string();
-        store.aliases.insert(
-            target.clone(),
-            AliasRecord {
-                canonical_ilk_id: "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
-        store.aliases.insert(
-            "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string(),
-            AliasRecord {
-                canonical_ilk_id: target.clone(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
-        store.aliases.insert(
-            "ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee".to_string(),
-            AliasRecord {
-                canonical_ilk_id: "ilk:ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
+        for (old_ilk_id, canonical_ilk_id) in [
+            ("ilk:dddddddd-dddd-dddd-dddd-dddddddddddd", target.as_str()),
+            ("ilk:cccccccc-cccc-cccc-cccc-cccccccccccc", target.as_str()),
+            (
+                "ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                "ilk:ffffffff-ffff-ffff-ffff-ffffffffffff",
+            ),
+        ] {
+            store.aliases.insert(
+                old_ilk_id.to_string(),
+                AliasRecord {
+                    canonical_ilk_id: canonical_ilk_id.to_string(),
+                    merged_at_ms: 7,
+                },
+            );
+        }
 
-        let mut captured = store.alias_old_ids_referencing(&target);
-        captured.sort();
+        let aliases = store.aliases_of(&target);
         assert_eq!(
-            captured,
+            aliases
+                .iter()
+                .map(|alias| alias.old_ilk_id.as_str())
+                .collect::<Vec<_>>(),
             vec![
-                "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
-                "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string(),
+                "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc",
+                "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd",
             ]
         );
+        assert!(aliases
+            .iter()
+            .all(|alias| alias.canonical_ilk_id == target && alias.merged_at_ms == 7));
+        // What a merge of nobody left: nothing to write.
+        let nothing = store.merge_changes(&target, &[]);
+        assert!(nothing.removed.is_empty() && nothing.aliases.is_empty());
+        // What a merge left: the merged ILK's record gone, every alias of the ILK that stays.
+        let merged = vec!["ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string()];
+        let left = store.merge_changes(&target, &merged);
+        assert_eq!(left.removed, merged);
+        assert_eq!(left.aliases.len(), 2);
     }
 
     #[test]
-    fn apply_ilk_delete_delta_removes_aliases_for_replicas() {
+    fn apply_ilk_delete_delta_removes_the_ilks_aliases_for_replicas() {
         let mut store = IdentityStore::default();
         let ilk_id = "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string();
-        store.aliases.insert(
-            ilk_id.clone(),
-            AliasRecord {
-                canonical_ilk_id: "ilk:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
-        store.aliases.insert(
-            "ilk:dddddddd-dddd-dddd-dddd-dddddddddddd".to_string(),
-            AliasRecord {
-                canonical_ilk_id: ilk_id.clone(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
-        store.aliases.insert(
-            "ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee".to_string(),
-            AliasRecord {
-                canonical_ilk_id: "ilk:ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
-                expires_at_ms: now_epoch_ms() + 60_000,
-            },
-        );
+        for (old_ilk_id, canonical_ilk_id) in [
+            ("ilk:cccccccc-cccc-cccc-cccc-cccccccccccc", ilk_id.as_str()),
+            ("ilk:dddddddd-dddd-dddd-dddd-dddddddddddd", ilk_id.as_str()),
+            (
+                "ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                "ilk:ffffffff-ffff-ffff-ffff-ffffffffffff",
+            ),
+        ] {
+            store.aliases.insert(
+                old_ilk_id.to_string(),
+                AliasRecord {
+                    canonical_ilk_id: canonical_ilk_id.to_string(),
+                    merged_at_ms: now_epoch_ms(),
+                },
+            );
+        }
 
         store.apply_delta(IdentityDelta::IlkDelete {
             ilk_id: ilk_id.clone(),
         });
 
-        assert!(!store.aliases.contains_key(&ilk_id));
-        assert!(!store
-            .aliases
-            .values()
-            .any(|alias| alias.canonical_ilk_id == ilk_id));
+        // An alias goes with the ILK it points to, and at no other time.
+        assert!(store.aliases_of(&ilk_id).is_empty());
+        assert_eq!(store.aliases.len(), 1);
         assert!(store
             .aliases
             .contains_key("ilk:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"));
@@ -14686,7 +14757,7 @@ mod tests {
                 None,
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok)
+            .map(|done| done.answer)
             .expect_err("reserved");
         assert_eq!(err, "ILK_DELETED");
 
@@ -14763,7 +14834,7 @@ mod tests {
                     tenant_id: LC_TENANT.to_string(),
                     identification: json!({"node_name": "AI.bot@motherbee"}),
                 },
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect_err("node_name reserved");
@@ -14966,7 +15037,7 @@ mod tests {
 
     // ---- ILK_REGISTER: active tenants only, and merge by email (operator, 2026-10-02) ----
 
-    const MERGE_TTL_SECS: u64 = 3600;
+    const ALIAS_ROOM: usize = 16;
     const OTHER_TENANT: &str = "tnt:22222222-2222-2222-2222-222222222222";
 
     fn rg_store() -> IdentityStore {
@@ -15007,7 +15078,7 @@ mod tests {
                 None,
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok)
+            .map(|done| done.answer)
             .expect("provision");
         out["ilk_id"].as_str().expect("ilk_id").to_string()
     }
@@ -15025,7 +15096,7 @@ mod tests {
                 tenant_id: tenant_id.to_string(),
                 identification,
             },
-            MERGE_TTL_SECS,
+            ALIAS_ROOM,
             TEST_REGISTRAR,
         )
     }
@@ -15094,7 +15165,7 @@ mod tests {
                 None,
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok)
+            .map(|done| done.answer)
             .expect("provision without a tenant");
         let defaulted = defaulted["ilk_id"].as_str().expect("ilk_id").to_string();
         assert_eq!(store.ilks[&defaulted].tenant_id, DEFAULT_ROOT_TENANT_ID);
@@ -15154,7 +15225,7 @@ mod tests {
                         tenant_id: DEFAULT_ROOT_TENANT_ID.to_string(),
                         identification: json!({"display_name": "Root", "email": email}),
                     },
-                    MERGE_TTL_SECS,
+                    ALIAS_ROOM,
                     TEST_REGISTRAR,
                 )
                 .expect_err("refused");
@@ -15178,7 +15249,7 @@ mod tests {
             identification: json!({"display_name": "IO.api@motherbee", "node_name": "IO.api@motherbee"}),
         };
         let first = store
-            .register_ilk(request(node), MERGE_TTL_SECS, TEST_REGISTRAR)
+            .register_ilk(request(node), ALIAS_ROOM, TEST_REGISTRAR)
             .expect("base node");
         assert_eq!(first["ilk_id"], node);
         assert_eq!(first["tenant_id"], DEFAULT_ROOT_TENANT_ID);
@@ -15187,7 +15258,7 @@ mod tests {
         let again = store
             .register_ilk(
                 request("ilk:99999999-9999-4999-8999-999999999990"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("respawn");
@@ -15206,7 +15277,7 @@ mod tests {
                 None,
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok)
+            .map(|done| done.answer)
             .expect("provision an agent");
         let bot = bot["ilk_id"].as_str().expect("ilk_id").to_string();
         let registered = store
@@ -15217,7 +15288,7 @@ mod tests {
                     tenant_id: DEFAULT_ROOT_TENANT_ID.to_string(),
                     identification: json!({"display_name": "Bot"}),
                 },
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("agent");
@@ -15270,13 +15341,28 @@ mod tests {
             .identifiers
             .iter()
             .any(|held| held.id_type == "whatsapp" && held.identifier == "+5491100000001"));
-        assert!(store.ilks[&temp].identifiers.is_empty());
         let key = identifier_key("whatsapp", "+5491100000001", LC_TENANT);
         assert_eq!(store.identifier_lookup[&key], ana);
-        // The temporary ilk stays, empty, as an alias of hers until the alias GC.
-        assert_eq!(store.ilks[&temp].registration_status, "temporary");
-        assert_eq!(store.ilks[&temp].identification, json!({}));
+        // The temporary left no record: its id is one more name of hers, with no end, and an ILK
+        // read of it answers her (docs/ich-and-identifiers-v1.md §11.2).
+        assert!(!store.ilks.contains_key(&temp));
         assert_eq!(store.aliases[&temp].canonical_ilk_id, ana);
+        let read = store
+            .get_ilk_payload(&temp, None)
+            .expect("read by the alias");
+        assert_eq!(read["ilk_id"], ana.as_str());
+        assert_eq!(read["alias_resolved"], true);
+        assert_eq!(read["merged_aliases"][0]["old_ilk_id"], temp.as_str());
+        // Nothing is born with its id again.
+        let err = rg_register(
+            &mut store,
+            &temp,
+            LC_TENANT,
+            json!({"display_name": "Someone"}),
+        )
+        .expect_err("the id of an ILK that merged");
+        assert_eq!(lc_code(err), ILK_ID_TAKEN);
+        assert!(!store.ilks.contains_key(&temp));
     }
 
     #[test]
@@ -15293,23 +15379,33 @@ mod tests {
         )
         .expect("merge");
 
-        // What the ILK_REGISTER handler replicates: both ilks, then the alias.
-        for delta in [
+        // What the ILK_REGISTER handler replicates (`commit_ilk_changes_with_history`): the
+        // merged ILK's delete, the ILK that stays, then its aliases.
+        let merges = primary.merge_changes(&ana, std::slice::from_ref(&temp));
+        assert_eq!(merges.removed, vec![temp.clone()]);
+        let mut deltas = vec![
+            IdentityDelta::IlkDelete {
+                ilk_id: temp.clone(),
+            },
             IdentityDelta::IlkUpsert {
                 ilk: primary.ilks[&ana].clone(),
             },
-            IdentityDelta::IlkUpsert {
-                ilk: primary.ilks[&temp].clone(),
-            },
-            IdentityDelta::AliasUpsert {
-                alias: primary.alias_snapshot(&temp).expect("alias"),
-            },
-        ] {
+        ];
+        deltas.extend(
+            merges
+                .aliases
+                .into_iter()
+                .map(|alias| IdentityDelta::AliasUpsert { alias }),
+        );
+        assert_eq!(deltas.len(), 3);
+        for delta in deltas {
             replica.apply_delta(delta);
         }
         let key = identifier_key("slack", "U777", LC_TENANT);
         assert_eq!(replica.identifier_lookup[&key], ana);
         assert_eq!(replica.aliases[&temp].canonical_ilk_id, ana);
+        assert_eq!(replica.ilks, primary.ilks);
+        assert_eq!(replica.identifier_lookup, primary.identifier_lookup);
 
         // A cold replica rebuilds its lookup from the ilks: only Ana holds the identifier.
         let rebuilt = IdentityStore::from_full_sync_chunks(
@@ -15323,6 +15419,8 @@ mod tests {
             .filter(|ilk| ilk.identifiers.iter().any(|id| id.identifier == "U777"))
             .count();
         assert_eq!(holders, 1);
+        assert_eq!(rebuilt.ilks, primary.ilks);
+        assert_eq!(rebuilt.aliases[&temp].canonical_ilk_id, ana);
     }
 
     #[test]
@@ -15461,7 +15559,7 @@ mod tests {
             identification: json!({"display_name": "AI.bot@motherbee", "node_name": "AI.bot@motherbee"}),
         };
         let first = store
-            .register_ilk(request(node), MERGE_TTL_SECS, TEST_REGISTRAR)
+            .register_ilk(request(node), ALIAS_ROOM, TEST_REGISTRAR)
             .expect("node");
         assert_eq!(first["ilk_id"], node);
         assert_eq!(first["merged"], false);
@@ -15469,7 +15567,7 @@ mod tests {
         let again = store
             .register_ilk(
                 request("ilk:44444444-4444-4444-8444-444444444444"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("respawn");
@@ -15526,7 +15624,7 @@ mod tests {
             ),
         ] {
             let err = store
-                .merge_temporary_ilk(source, target, MERGE_TTL_SECS)
+                .merge_temporary_ilk(source, target, false)
                 .expect_err(why);
             assert_eq!(err, code, "{why}");
             assert_eq!(store.ilks, ilks, "{why}");
@@ -15534,11 +15632,13 @@ mod tests {
             assert!(store.aliases.is_empty(), "{why}");
         }
 
-        // A good one moves the temporary ilk's identifiers.
+        // A good one moves the temporary ilk's identifiers, and leaves no record of it: its id
+        // is an alias, with no end (docs/ich-and-identifiers-v1.md §11.2).
+        let before = now_epoch_ms();
         store
-            .merge_temporary_ilk(&temp, &ana, MERGE_TTL_SECS)
+            .merge_temporary_ilk(&temp, &ana, false)
             .expect("merge");
-        assert!(store.ilks[&temp].identifiers.is_empty());
+        assert!(!store.ilks.contains_key(&temp));
         assert_eq!(store.ilks[&ana].identifiers.len(), 2);
         assert_eq!(rg_identifier(&store.ilks[&ana], "slack").identifier, "U9");
         assert_eq!(
@@ -15548,6 +15648,166 @@ mod tests {
         let key = identifier_key("slack", "U9", LC_TENANT);
         assert_eq!(store.identifier_lookup[&key], ana);
         assert_eq!(store.aliases[&temp].canonical_ilk_id, ana);
+        assert!(store.aliases[&temp].merged_at_ms >= before);
+        // It is gone: it merges into nobody again.
+        let err = store
+            .merge_temporary_ilk(&temp, &ana, false)
+            .expect_err("merged already");
+        assert_eq!(err, "INVALID_MERGE_SOURCE");
+
+        // The one merge between tenants takes a temporary of another tenant, with the
+        // identifier it holds in that tenant's scope.
+        store
+            .merge_temporary_ilk(&foreign, &ana, true)
+            .expect("across tenants");
+        assert!(!store.ilks.contains_key(&foreign));
+        let key = identifier_key("slack", "UFOREIGN", OTHER_TENANT);
+        assert_eq!(store.identifier_lookup[&key], ana);
+        assert_eq!(store.ilks[&ana].tenant_id, LC_TENANT);
+        assert_eq!(
+            store
+                .aliases_of(&ana)
+                .iter()
+                .map(|alias| alias.old_ilk_id.clone())
+                .collect::<HashSet<_>>(),
+            HashSet::from([temp, foreign])
+        );
+    }
+
+    /// A merged ILK gives the ILK that stays the identification fields it lacked, never one it
+    /// has; and one that holds a channel merges into nobody: a channel is its node's ILK's or an
+    /// ED's, and nothing of a merged record is left (docs/ich-and-identifiers-v1.md §11.2).
+    #[test]
+    fn a_merge_fills_what_the_ilk_that_stays_lacked_and_takes_no_channel_holder() {
+        let mut store = rg_store();
+        let ana = rg_with_ana(&mut store);
+        let temp = rg_provision(&mut store, LC_TENANT, "slack", "U9");
+        store.ilks.get_mut(&temp).expect("temp").identification =
+            json!({"display_name": "Anita", "company_name": "Acme"});
+        store
+            .merge_temporary_ilk(&temp, &ana, false)
+            .expect("merge");
+        let filled = &store.ilks[&ana].identification;
+        assert_eq!(filled["display_name"], "Ana Perez");
+        assert_eq!(filled["company_name"], "Acme");
+        assert_eq!(filled["attributes"], json!({"crm_id": "c-1"}));
+
+        let wired = rg_provision(&mut store, LC_TENANT, "slack", "U10");
+        store
+            .ilks
+            .get_mut(&wired)
+            .expect("wired")
+            .channels
+            .push(ChannelRecord {
+                ich_id: "ich:11111111-1111-4111-8111-111111111111".to_string(),
+                channel_type: "slack".to_string(),
+                node: "IO.slack@motherbee".to_string(),
+                enabled: true,
+            });
+        let ilks = store.ilks.clone();
+        let err = store
+            .merge_temporary_ilk(&wired, &ana, false)
+            .expect_err("a channel's holder");
+        assert_eq!(err, "INVALID_MERGE_SOURCE");
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.aliases.len(), 1);
+    }
+
+    /// An alias points at an ILK that stays, in one step (docs/ich-and-identifiers-v1.md §11.2):
+    /// when the ILK it points to merges into another, it is written again to point there, and
+    /// what the merge left to persist names it.
+    #[test]
+    fn an_alias_follows_the_ilk_it_points_to_when_that_one_merges() {
+        let mut store = rg_store();
+        let ana = rg_with_ana(&mut store);
+        let first = rg_provision(&mut store, LC_TENANT, "slack", "U1");
+        let second = rg_provision(&mut store, LC_TENANT, "whatsapp", "+5491100000002");
+        store
+            .merge_temporary_ilk(&first, &second, false)
+            .expect("one temporary into another");
+        assert_eq!(store.aliases[&first].canonical_ilk_id, second);
+
+        store
+            .merge_temporary_ilk(&second, &ana, false)
+            .expect("the second into Ana");
+        assert_eq!(store.aliases[&first].canonical_ilk_id, ana);
+        assert_eq!(store.aliases[&second].canonical_ilk_id, ana);
+        assert!(!store.ilks.contains_key(&first) && !store.ilks.contains_key(&second));
+        assert_eq!(store.ilks[&ana].identifiers.len(), 3);
+        // Both aliases are written with the merge: the new one and the one it pointed again.
+        let left = store.merge_changes(&ana, std::slice::from_ref(&second));
+        assert_eq!(left.removed, vec![second.clone()]);
+        assert_eq!(
+            left.aliases
+                .iter()
+                .map(|alias| (alias.old_ilk_id.clone(), alias.canonical_ilk_id.clone()))
+                .collect::<HashSet<_>>(),
+            HashSet::from([(first.clone(), ana.clone()), (second.clone(), ana.clone())])
+        );
+        // A read by either name answers Ana.
+        for name in [&first, &second] {
+            let read = store.get_ilk_payload(name, None).expect("read by an alias");
+            assert_eq!(read["ilk_id"], ana.as_str());
+        }
+    }
+
+    /// The room (docs/ich-and-identifiers-v1.md §11.2): the alias table holds as many aliases as
+    /// the shared memory has room for, and an alias has no end. A merge past it is refused
+    /// before anything changes, by its own code, naming the key that raises it.
+    #[test]
+    fn a_merge_the_alias_table_has_no_room_for_changes_nothing() {
+        let mut store = rg_store();
+        let ana = rg_with_ana(&mut store);
+        let first = rg_provision(&mut store, LC_TENANT, "slack", "U1");
+        let second = rg_provision(&mut store, LC_TENANT, "slack", "U2");
+        let register = |store: &mut IdentityStore, ilk_id: &str, max_aliases: usize| {
+            store.register_ilk(
+                IlkRegisterRequest {
+                    ilk_id: ilk_id.to_string(),
+                    ilk_type: "human".to_string(),
+                    tenant_id: LC_TENANT.to_string(),
+                    identification: json!({"email": "ana@acme.com"}),
+                },
+                max_aliases,
+                TEST_REGISTRAR,
+            )
+        };
+        register(&mut store, &first, 1).expect("room for one");
+        assert_eq!(store.aliases.len(), 1);
+
+        let ilks = store.ilks.clone();
+        let lookup = store.identifier_lookup.clone();
+        let err = register(&mut store, &second, 1).expect_err("no room");
+        assert!(
+            err.starts_with(&format!("{ALIAS_TABLE_FULL}|")) && err.contains("max_ilk_aliases"),
+            "{err}"
+        );
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.identifier_lookup, lookup);
+        assert_eq!(store.aliases.len(), 1);
+        // An edit that merges a contact is held to the same room.
+        let contact = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "ana@gmail.com");
+        let ilks = store.ilks.clone();
+        let err = store
+            .update_person(
+                &IlkUpdatePersonRequest {
+                    tenant_id: LC_TENANT.to_string(),
+                    ilk_id: ana.clone(),
+                    display_name: None,
+                    phones: None,
+                    emails: Some(vec!["ana@gmail.com".to_string()]),
+                },
+                1,
+                TEST_REGISTRAR,
+            )
+            .expect_err("no room for the contact");
+        assert_eq!(lc_code(err), ALIAS_TABLE_FULL);
+        assert_eq!(store.ilks, ilks);
+        assert!(store.ilks.contains_key(&contact));
+        // What merges nobody needs no room.
+        assert!(store.check_alias_room(0, 0).is_ok());
+        register(&mut store, &second, 2).expect("room again");
+        assert_eq!(store.aliases_of(&ana).len(), 2);
     }
 
     /// A registration whose email a contact of the tenant wrote from
@@ -15588,9 +15848,8 @@ mod tests {
         assert_eq!(rg_identifier(person, "slack").source, IDENTIFIER_SOURCE_IO);
         let key = identifier_key(EMAIL_TYPE, "eva@acme.com", LC_TENANT);
         assert_eq!(store.identifier_lookup[&key], eva);
-        // The contact stays, empty, as an alias of hers.
-        assert!(store.ilks[&contact].identifiers.is_empty());
-        assert_eq!(store.ilks[&contact].registration_status, "temporary");
+        // The contact left no record: its id is one more name of hers.
+        assert!(!store.ilks.contains_key(&contact));
         assert_eq!(store.aliases[&contact].canonical_ilk_id, eva);
         // Whoever writes from that email is Eva from now on.
         assert_eq!(
@@ -15613,7 +15872,7 @@ mod tests {
                 None,
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok)
+            .map(|done| done.answer)
             .expect("provision an agent");
         let bot = bot["ilk_id"].as_str().expect("ilk_id").to_string();
         let leo = rg_provision(&mut store, LC_TENANT, "slack", "U_LEO");
@@ -15808,22 +16067,24 @@ mod tests {
         );
         assert_eq!(store.ilks.len(), before, "nothing created");
         // Eva's own email, with her own phone: her signup is provisioned.
-        let (ok, _) = store
+        let ok = store
             .provision_temporary_ilk(
                 signup("eva@acme.com", "+541144440001"),
                 Some(TEST_CLOUD_RELAY),
                 TEST_CLOUD_RELAY,
             )
-            .expect("her own phone");
+            .expect("her own phone")
+            .answer;
         assert_eq!(ok["status"], "ok");
         // A free phone: provisioned, and not written.
-        let (leo, _) = store
+        let leo = store
             .provision_temporary_ilk(
                 signup("leo@acme.com", "+541144440009"),
                 Some(TEST_CLOUD_RELAY),
                 TEST_CLOUD_RELAY,
             )
-            .expect("a free phone");
+            .expect("a free phone")
+            .answer;
         let leo = leo["ilk_id"].as_str().expect("ilk").to_string();
         assert!(person_phones(&store.ilks[&leo]).is_empty());
         // Only a Fluxbee Cloud signup's provision carries a phone.
@@ -15885,7 +16146,7 @@ mod tests {
             store
                 .register_ilk(
                     os_node_request(ilk_id, node_name),
-                    MERGE_TTL_SECS,
+                    ALIAS_ROOM,
                     TEST_REGISTRAR,
                 )
                 .expect("node");
@@ -15926,7 +16187,7 @@ mod tests {
         let reply = written
             .register_ilk(
                 os_node_request(OS_W2_NODE, "AI.bot@worker1"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("respawn");
@@ -15979,7 +16240,7 @@ mod tests {
         unchecked
             .register_ilk(
                 os_node_request(&ana, "AI.taken@worker1"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("the store alone takes the person's ILK");
@@ -16001,7 +16262,7 @@ mod tests {
         store
             .register_ilk(
                 os_node_request(OS_NEW_ILK, "AI.gone@worker1"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("node");
@@ -16059,7 +16320,7 @@ mod tests {
         let registered = store
             .register_ilk(
                 serde_json::from_value(register).expect("request"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 OS_WORKER1,
             )
             .expect("register");
@@ -16219,7 +16480,7 @@ mod tests {
                 let err = store
                     .register_ilk(
                         os_node_request(&spelling, "AI.x@worker1"),
-                        MERGE_TTL_SECS,
+                        ALIAS_ROOM,
                         TEST_REGISTRAR,
                     )
                     .expect_err(&spelling);
@@ -16245,7 +16506,7 @@ mod tests {
                 );
                 assert_eq!(
                     store
-                        .merge_temporary_ilk(&spelling, &ana, MERGE_TTL_SECS)
+                        .merge_temporary_ilk(&spelling, &ana, false)
                         .expect_err(&spelling),
                     "INVALID_REQUEST"
                 );
@@ -16266,7 +16527,7 @@ mod tests {
         };
         assert_eq!(
             store
-                .register_ilk(register, MERGE_TTL_SECS, TEST_REGISTRAR)
+                .register_ilk(register, ALIAS_ROOM, TEST_REGISTRAR)
                 .expect_err("tenant"),
             "INVALID_REQUEST"
         );
@@ -16410,7 +16671,7 @@ mod tests {
                     Some("IO.slack@worker1"),
                     TEST_CLOUD_RELAY,
                 )
-                .map(|(ok, _)| ok)
+                .map(|done| done.answer)
                 .expect("provision");
             assert_eq!(found["ilk_id"], ana.as_str(), "{identifier}");
             assert_eq!(found["created"], false, "{identifier}");
@@ -16431,7 +16692,7 @@ mod tests {
         // The merge of a temporary into a person: the identifier the temporary holds moves.
         let temp = rg_provision(&mut store, LC_TENANT, "whatsapp", "+5491100000003");
         store
-            .merge_temporary_ilk(&temp, &ana, MERGE_TTL_SECS)
+            .merge_temporary_ilk(&temp, &ana, false)
             .expect("merge");
         let moved = identifier_key("whatsapp", "+5491100000003", LC_TENANT);
         assert_eq!(store.identifier_lookup[&moved], ana);
@@ -16450,7 +16711,7 @@ mod tests {
             store
                 .register_ilk(
                     os_node_request(ilk_id, node_name),
-                    MERGE_TTL_SECS,
+                    ALIAS_ROOM,
                     TEST_REGISTRAR,
                 )
                 .expect("node");
@@ -16466,7 +16727,7 @@ mod tests {
         store
             .register_ilk(
                 os_node_request(respawn, "AI.relay@worker1"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("respawn");
@@ -16489,7 +16750,7 @@ mod tests {
             let mut request = os_node_request(OS_NEW_ILK, "AI.squat@worker1");
             request.identification[key] = json!("ana@acme.com");
             let err = store
-                .register_ilk(request, MERGE_TTL_SECS, TEST_REGISTRAR)
+                .register_ilk(request, ALIAS_ROOM, TEST_REGISTRAR)
                 .expect_err(key);
             assert_eq!(lc_code(err.clone()), "INVALID_IDENTIFICATION", "{key}");
             let reply = op_error_payload(&err, "failed to register ilk");
@@ -16501,7 +16762,7 @@ mod tests {
         request.identification["email"] = Value::Null;
         request.identification["claimed_email"] = json!("  ");
         store
-            .register_ilk(request, MERGE_TTL_SECS, TEST_REGISTRAR)
+            .register_ilk(request, ALIAS_ROOM, TEST_REGISTRAR)
             .expect("no email");
         let ana = rg_provision(&mut store, LC_TENANT, "slack", "U1");
         rg_register(
@@ -16746,18 +17007,20 @@ mod tests {
         tenant_id: &str,
         scope: Option<&str>,
     ) -> Result<(Value, Option<TenantChange>), String> {
-        store.provision_temporary_ilk(
-            IlkProvisionRequest {
-                id_type: id_type.to_string(),
-                identifier: identifier.to_string(),
-                tenant_id: Some(tenant_id.to_string()),
-                ilk_type: Some("human".to_string()),
-                scope: scope.map(str::to_string),
-                phone: None,
-            },
-            caller,
-            TEST_CLOUD_RELAY,
-        )
+        store
+            .provision_temporary_ilk(
+                IlkProvisionRequest {
+                    id_type: id_type.to_string(),
+                    identifier: identifier.to_string(),
+                    tenant_id: Some(tenant_id.to_string()),
+                    ilk_type: Some("human".to_string()),
+                    scope: scope.map(str::to_string),
+                    phone: None,
+                },
+                caller,
+                TEST_CLOUD_RELAY,
+            )
+            .map(|done| (done.answer, done.change))
     }
 
     /// What SY.cloud does for a Fluxbee Cloud signup: the email in the installation's scope, the
@@ -17151,11 +17414,13 @@ mod tests {
         assert_ne!(other, contact);
         assert_eq!(store.ilks[&other].tenant_id, SC_OTHER);
 
-        // A Fluxbee Cloud signup of that email: the installation answers for it in every tenant,
-        // before what a tenant knows.
+        // A Fluxbee Cloud signup of that email from her tenant: she is the signup, under the ILK
+        // she wrote with (docs/ich-and-identifiers-v1.md §8.2, §11.2). From then on the
+        // installation answers for it in every tenant, before what a tenant knows.
         let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "ana@acme.com").expect("signup");
-        assert_eq!(ok["created"], true);
-        let account = ok["ilk_id"].as_str().unwrap().to_string();
+        assert_eq!(ok["created"], false);
+        assert_eq!(ok["ilk_id"], contact.as_str());
+        let account = contact.clone();
         for tenant_id in [LC_TENANT, SC_OTHER, SC_SUSPENDED] {
             assert_eq!(
                 store.who_writes(EMAIL_TYPE, "Ana@acme.com", tenant_id),
@@ -17163,7 +17428,8 @@ mod tests {
                 "{tenant_id}"
             );
         }
-        // Each tenant's own holder keeps its key, behind the installation's.
+        // Each tenant's own holder keeps its key, behind the installation's: the other tenant's
+        // contact is joined to her when the signup registers, not before.
         assert_eq!(
             store.identifier_holder(EMAIL_TYPE, "ana@acme.com", LC_TENANT),
             Some(contact)
@@ -17219,11 +17485,14 @@ mod tests {
         store.purge_ilk(lc_ilk(&contact)).expect("purge");
         assert_eq!(store.who_writes("slack", "U30", LC_TENANT), Ok(None));
 
-        // A marked account: its email is reserved in the installation's scope, so in every
-        // tenant, the one that knows a contact by it included.
+        // A marked signup: its email is reserved in the installation's scope, so in every
+        // tenant, the one that knows a contact by it included. (A signup that registered would
+        // have taken that contact in: docs/ich-and-identifiers-v1.md §8.2.)
         let known = rg_provision(&mut store, SC_OTHER, EMAIL_TYPE, "eve@acme.com");
-        let eve = sc_account(&mut store, LC_TENANT, "eve@acme.com");
-        store.delete_ilk(lc_ilk(&eve), 3).expect("mark the account");
+        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "eve@acme.com").expect("signup");
+        let eve = ok["ilk_id"].as_str().unwrap().to_string();
+        assert_ne!(eve, known);
+        store.delete_ilk(lc_ilk(&eve), 3).expect("mark the signup");
         for tenant_id in [LC_TENANT, SC_OTHER] {
             assert_eq!(
                 store.who_writes(EMAIL_TYPE, "eve@acme.com", tenant_id),
@@ -17232,7 +17501,7 @@ mod tests {
             );
         }
         // Purged, the tenant's holder answers again.
-        store.purge_ilk(lc_ilk(&eve)).expect("purge the account");
+        store.purge_ilk(lc_ilk(&eve)).expect("purge the signup");
         assert_eq!(
             store.who_writes(EMAIL_TYPE, "eve@acme.com", SC_OTHER),
             Ok(Some(known))
@@ -17535,25 +17804,29 @@ mod tests {
         );
     }
 
-    /// A temporary merged into another ILK is an alias, not a person: it neither counts nor blocks
-    /// its tenant's purge.
+    /// A temporary merged into another ILK left no record: it neither counts nor blocks its
+    /// tenant's purge, and its id stays a name of the person it merged into, who is charged
+    /// elsewhere (docs/ich-and-identifiers-v1.md §11.2).
     #[test]
     fn a_merged_temporary_is_not_one_of_the_tenants_people() {
         let mut store = sc_store();
-        let shell = rg_provision(&mut store, LC_TENANT, "slack", "U10");
-        store.aliases.insert(
-            shell.clone(),
-            AliasRecord {
-                canonical_ilk_id: "ilk:77777777-7777-4777-8777-777777777777".to_string(),
-                expires_at_ms: u64::MAX,
-            },
-        );
+        let contact = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "uma@acme.com");
+        assert_eq!(store.tenant_people(LC_TENANT), vec![contact.clone()]);
+        // Her Fluxbee Cloud account, made in another tenant: the contact merges into it.
+        let account = sc_account(&mut store, SC_OTHER, "uma@acme.com");
+        assert_eq!(store.aliases[&contact].canonical_ilk_id, account);
         assert!(store.tenant_people(LC_TENANT).is_empty());
         store
             .delete_tenant(lc_tenant(LC_TENANT), 1)
             .expect("delete");
-        let (ok, _) = store.purge_tenant(lc_tenant(LC_TENANT)).expect("purge");
-        assert_eq!(ok["purged_ilks"], 1);
+        let (ok, changes) = store.purge_tenant(lc_tenant(LC_TENANT)).expect("purge");
+        assert_eq!(ok["purged_ilks"], 0);
+        // The identifier she held in the purged tenant's scope goes with it; her alias goes
+        // only with her.
+        assert_eq!(ok["dropped_identifiers"], 1);
+        assert!(changes.purged_aliases.is_empty());
+        assert_eq!(store.aliases[&contact].canonical_ilk_id, account);
+        assert_eq!(store.ilks[&account].identifiers.len(), 1);
     }
 
     #[test]
@@ -17588,7 +17861,7 @@ mod tests {
         assert_eq!(err, "DUPLICATE_EMAIL");
         // The net under every merge.
         let err = store
-            .merge_temporary_ilk(&temp, &ana, MERGE_TTL_SECS)
+            .merge_temporary_ilk(&temp, &ana, false)
             .expect_err("another tenant");
         assert_eq!(err, "ILK_TENANT_MISMATCH");
         // Checked before anything changed.
@@ -17906,18 +18179,228 @@ mod tests {
         assert!(!store.aliases.contains_key(&pending));
     }
 
+    /// A Fluxbee Cloud signup of an email a contact of the tenant wrote from is that contact
+    /// (docs/ich-and-identifiers-v1.md §8.1, §11.2): their ILK becomes the signup, with the email
+    /// written on it in the installation's scope, and its registration completes that same ILK.
+    /// Nothing merges, so what was kept under the ILK is still theirs.
+    #[test]
+    fn a_cloud_signup_completes_the_contact_who_wrote_from_its_email() {
+        let mut store = sc_store();
+        let contact = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "Uma@Acme.com");
+        let people = store.ilks.len();
+        let signup = |store: &mut IdentityStore| {
+            store
+                .provision_temporary_ilk(
+                    IlkProvisionRequest {
+                        id_type: EMAIL_TYPE.to_string(),
+                        identifier: "uma@acme.com".to_string(),
+                        tenant_id: Some(LC_TENANT.to_string()),
+                        ilk_type: Some("human".to_string()),
+                        scope: Some(INSTALLATION_SCOPE.to_string()),
+                        phone: None,
+                    },
+                    Some(TEST_CLOUD_RELAY),
+                    TEST_CLOUD_RELAY,
+                )
+                .expect("signup")
+        };
+        let done = signup(&mut store);
+        // The contact was written, with nobody new and no charge to record.
+        assert!(done.wrote);
+        assert!(done.change.is_none());
+        assert_eq!(done.answer["ilk_id"], contact.as_str());
+        assert_eq!(done.answer["created"], false);
+        assert_eq!(done.answer["registration_status"], "temporary");
+        assert_eq!(done.answer["tenant_id"], LC_TENANT);
+        assert_eq!(store.ilks.len(), people);
+        assert!(is_pending_signup(&store.ilks[&contact]));
+        let installation = store.ilks[&contact]
+            .identifiers
+            .iter()
+            .find(|record| in_installation_scope(record))
+            .expect("the email in the installation's scope");
+        assert_eq!(installation.source, IDENTIFIER_SOURCE_REGISTRATION);
+        assert_eq!(installation.written_by, TEST_CLOUD_RELAY);
+        // Asked again, it answers the same ILK and writes nothing.
+        let again = signup(&mut store);
+        assert!(!again.wrote);
+        assert_eq!(again.answer["ilk_id"], contact.as_str());
+
+        let reply = rg_register(
+            &mut store,
+            &contact,
+            LC_TENANT,
+            json!({"display_name": "Uma", "email": "uma@acme.com"}),
+        )
+        .expect("register the account");
+        assert_eq!(reply["ilk_id"], contact.as_str());
+        assert_eq!(reply["registration_status"], "complete");
+        assert_eq!(reply["merged"], false);
+        assert!(reply.get("merged_from").is_none());
+        assert!(store.aliases.is_empty());
+        assert_eq!(store.ilks.len(), people);
+        // The account answers for the email in the installation and in the tenant.
+        assert_eq!(
+            sc_keys_of(&store, &contact),
+            vec![
+                identifier_key(EMAIL_TYPE, "uma@acme.com", INSTALLATION_SCOPE),
+                identifier_key(EMAIL_TYPE, "uma@acme.com", LC_TENANT),
+            ]
+        );
+        let held = &store.ilks[&contact].identifiers;
+        assert_eq!(held.len(), 2);
+        assert!(held
+            .iter()
+            .all(|record| record.source == IDENTIFIER_SOURCE_REGISTRATION));
+        // What the contact's IO wrote stays as it was written, in the tenant's scope.
+        assert_eq!(
+            (held[0].identifier.as_str(), held[0].scope.as_str()),
+            ("Uma@Acme.com", LC_TENANT)
+        );
+
+        // A registered person of the tenant who holds the email is no contact: the signup is
+        // someone new, whom its registration merges into them.
+        let ana = rg_with_ana(&mut store);
+        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "ana@acme.com").expect("signup");
+        assert_eq!(ok["created"], true);
+        assert_ne!(ok["ilk_id"], ana.as_str());
+        // Nor is another tenant's contact, who holds it in that tenant's scope.
+        let elsewhere = rg_provision(&mut store, SC_OTHER, EMAIL_TYPE, "eli@acme.com");
+        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "eli@acme.com").expect("signup");
+        assert_eq!(ok["created"], true);
+        assert_ne!(ok["ilk_id"], elsewhere.as_str());
+        assert!(!is_pending_signup(&store.ilks[&elsewhere]));
+    }
+
+    /// *"El email solamente es el que une"* (docs/ich-and-identifiers-v1.md §8.2, §11.2): Ana
+    /// wrote by mail to two tenants, a temporary in each. Her Fluxbee Cloud account, made in
+    /// one, completes that tenant's temporary; the other tenant's becomes one more name of it,
+    /// when the account is registered and not before. It is the one merge between tenants, and
+    /// it takes contacts alone.
+    #[test]
+    fn a_cloud_accounts_email_joins_the_contacts_of_other_tenants() {
+        let mut store = sc_store();
+        let here = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "ana@acme.com");
+        let there = rg_provision(&mut store, SC_OTHER, EMAIL_TYPE, "Ana@Acme.com");
+        // In the other tenant she also wrote by Slack: nothing says that one is her.
+        let by_slack = rg_provision(&mut store, SC_OTHER, "slack", "U_ANA");
+        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "ana@acme.com").expect("signup");
+        assert_eq!(ok["ilk_id"], here.as_str());
+        // A signup joins nobody: its email is not verified until it is registered.
+        assert!(store.aliases.is_empty());
+        assert!(store.ilks.contains_key(&there));
+
+        let reply = rg_register(
+            &mut store,
+            &here,
+            LC_TENANT,
+            json!({"display_name": "Ana", "email": "ana@acme.com"}),
+        )
+        .expect("register the account");
+        assert_eq!(reply["ilk_id"], here.as_str());
+        assert_eq!(reply["merged"], false);
+        assert_eq!(reply["merged_from"], json!([there]));
+        assert!(!store.ilks.contains_key(&there));
+        assert_eq!(store.aliases[&there].canonical_ilk_id, here);
+        // She stays charged to her tenant, and holds what the other tenant knew her by: its IO
+        // finds her by the email, and every row of it is her registration's.
+        let account = &store.ilks[&here];
+        assert_eq!(account.tenant_id, LC_TENANT);
+        assert_eq!(account.identifiers.len(), 3);
+        assert!(account
+            .identifiers
+            .iter()
+            .all(|record| record.source == IDENTIFIER_SOURCE_REGISTRATION));
+        assert_eq!(
+            store.identifier_holder(EMAIL_TYPE, "ana@acme.com", SC_OTHER),
+            Some(here.clone())
+        );
+        assert_eq!(
+            rg_provision(&mut store, SC_OTHER, EMAIL_TYPE, "ana@acme.com"),
+            here
+        );
+        // Who held no email of hers is not joined, and the other tenant keeps that person.
+        assert!(store.ilks.contains_key(&by_slack));
+        assert_eq!(store.tenant_people(SC_OTHER), vec![by_slack]);
+    }
+
+    /// The join reaches the person a signup merges into (docs/ich-and-identifiers-v1.md §11.2):
+    /// Ana was registered in her tenant, and wrote by mail to another. Her signup's registration
+    /// merges the signup into her, she becomes the account, and the other tenant's contact
+    /// becomes one more name of hers. A registered person of another tenant is nobody's contact:
+    /// they stay.
+    #[test]
+    fn a_signup_that_merges_into_a_registered_person_joins_the_other_tenants_contacts_to_them() {
+        let mut store = sc_store();
+        let ana = rg_with_ana(&mut store);
+        let there = rg_provision(&mut store, SC_OTHER, EMAIL_TYPE, "ana@acme.com");
+        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "ana@acme.com").expect("signup");
+        assert_eq!(ok["created"], true);
+        let signup = ok["ilk_id"].as_str().unwrap().to_string();
+        let reply = rg_register(
+            &mut store,
+            &signup,
+            LC_TENANT,
+            json!({"display_name": "Ana", "email": "ana@acme.com"}),
+        )
+        .expect("the signup's registration");
+        assert_eq!(reply["merged"], true);
+        assert_eq!(reply["ilk_id"], ana.as_str());
+        assert_eq!(reply["merged_from_ilk_id"], signup.as_str());
+        assert_eq!(reply["merged_from"], json!([there]));
+        for name in [&signup, &there] {
+            assert!(!store.ilks.contains_key(name));
+            assert_eq!(store.aliases[name].canonical_ilk_id, ana);
+        }
+        assert_eq!(
+            store.identifier_holder(EMAIL_TYPE, "ana@acme.com", INSTALLATION_SCOPE),
+            Some(ana.clone())
+        );
+        assert_eq!(
+            store.identifier_holder(EMAIL_TYPE, "ana@acme.com", SC_OTHER),
+            Some(ana.clone())
+        );
+
+        // Bea is registered in the other tenant with her email: no contact. Her account's
+        // registration here leaves that person as they are.
+        let registered = rg_provision(&mut store, SC_OTHER, "slack", "U_BEA");
+        rg_register(
+            &mut store,
+            &registered,
+            SC_OTHER,
+            json!({"display_name": "Bea", "email": "bea@acme.com"}),
+        )
+        .expect("registered in the other tenant");
+        let bea = sc_account(&mut store, LC_TENANT, "bea@acme.com");
+        assert_ne!(bea, registered);
+        assert!(store.aliases_of(&bea).is_empty());
+        assert_eq!(store.ilks[&registered].registration_status, "complete");
+        assert_eq!(
+            store.identifier_holder(EMAIL_TYPE, "bea@acme.com", SC_OTHER),
+            Some(registered)
+        );
+    }
+
     /// A Fluxbee Cloud account's registration takes in the contact who wrote to its tenant from
-    /// its email: the contact merges into the account, its identifier of the tenant comes along
-    /// as the registration's, and the account's email stays the installation's.
+    /// its email, when the signup was already someone else: one a tenant made and abandoned,
+    /// which follows the tenant that asks again. The contact merges into the account, its
+    /// identifier of the tenant comes along as the registration's, and the account's email stays
+    /// the installation's.
     #[test]
     fn an_accounts_registration_takes_in_the_contact_who_wrote_from_its_email() {
         let mut store = sc_store();
         let contact = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "Uma@Acme.com");
-        // Her signup is a person of its own: the tenant's key is not the installation's.
-        let (ok, _) = sc_account_provision(&mut store, LC_TENANT, "uma@acme.com").expect("signup");
+        // Her signup, made from another tenant, is a person of its own: no contact of that
+        // tenant held the email.
+        let (ok, _) = sc_account_provision(&mut store, SC_OTHER, "uma@acme.com").expect("signup");
         assert_eq!(ok["created"], true);
         let account = ok["ilk_id"].as_str().unwrap().to_string();
         assert_ne!(account, contact);
+        // Abandoned there, it follows the tenant that asks again.
+        let (ok, change) =
+            sc_account_provision(&mut store, LC_TENANT, "uma@acme.com").expect("signup again");
+        assert_eq!(ok["ilk_id"], account.as_str());
+        assert!(change.is_some());
         let reply = rg_register(
             &mut store,
             &account,
@@ -17928,9 +18411,9 @@ mod tests {
         assert_eq!(reply["ilk_id"], account.as_str());
         assert_eq!(reply["merged"], false);
         assert_eq!(reply["merged_from"], json!([contact]));
-        // The contact is one more name of the account, and holds nothing of its own.
+        // The contact is one more name of the account, and left no record of its own.
         assert_eq!(store.aliases[&contact].canonical_ilk_id, account);
-        assert!(store.ilks[&contact].identifiers.is_empty());
+        assert!(!store.ilks.contains_key(&contact));
         // The account answers for the email in the installation and in the tenant.
         assert_eq!(
             sc_keys_of(&store, &account),
@@ -18109,7 +18592,7 @@ mod tests {
                 Some("IO.api@motherbee"),
                 TEST_CLOUD_RELAY,
             )
-            .map(|(ok, _)| ok["ilk_id"].as_str().unwrap().to_string())
+            .map(|done| done.answer["ilk_id"].as_str().unwrap().to_string())
             .expect("provision an agent");
         let register = |store: &mut IdentityStore, tenant_id: &str| {
             store.register_ilk(
@@ -18119,7 +18602,7 @@ mod tests {
                     tenant_id: tenant_id.to_string(),
                     identification: json!({"node_name": "IO.api.bot@motherbee"}),
                 },
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
         };
@@ -19854,7 +20337,7 @@ mod tests {
 
         // The merge itself refuses her, whatever path reaches it.
         let err = store
-            .merge_temporary_ilk(&stranger, &laura, MERGE_TTL_SECS)
+            .merge_temporary_ilk(&stranger, &laura, false)
             .expect_err("the net under every merge");
         let (code, _) = ed_refusal(err);
         assert_eq!(code, ILK_VIRTUAL);
@@ -19877,7 +20360,7 @@ mod tests {
                     tenant_id: LC_TENANT.to_string(),
                     identification,
                 },
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
         };
@@ -19945,7 +20428,7 @@ mod tests {
         // both.
         for (source, target) in [(&temp, &laura), (&laura, &ana)] {
             let err = store
-                .merge_temporary_ilk(source, target, MERGE_TTL_SECS)
+                .merge_temporary_ilk(source, target, false)
                 .expect_err("no merge joins her");
             ed_assert_virtual_refusal(err, "merge");
         }
@@ -20410,13 +20893,13 @@ mod tests {
             );
             assert_eq!(code, ILK_ID_TAKEN, "{holder}");
         }
-        // And an id an alias still names, a merged temporary's.
+        // And an id an alias names, a merged temporary's: one more name of a person.
         let merged = "ilk:7c7c7c7c-7c7c-47c7-87c7-7c7c7c7c7c7c";
         store.aliases.insert(
             merged.to_string(),
             AliasRecord {
                 canonical_ilk_id: ana.clone(),
-                expires_at_ms: u64::MAX,
+                merged_at_ms: u64::MAX,
             },
         );
         let (code, _) = ed_refusal(
@@ -22734,11 +23217,7 @@ mod tests {
             (PM_OTHER, PM_OTHER_NAME, "U_OPS_IO"),
         ] {
             store
-                .register_ilk(
-                    os_node_request(ilk_id, node_name),
-                    MERGE_TTL_SECS,
-                    OS_WORKER1,
-                )
+                .register_ilk(os_node_request(ilk_id, node_name), ALIAS_ROOM, OS_WORKER1)
                 .expect("the node");
             ic_own_channel(&mut store, ilk_id, node_name, name).expect("its channel");
         }
@@ -22825,11 +23304,7 @@ mod tests {
         let fresh = "ilk:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6";
         let fresh_name = "IO.fresh@worker1";
         primary
-            .register_ilk(
-                os_node_request(fresh, fresh_name),
-                MERGE_TTL_SECS,
-                OS_WORKER1,
-            )
+            .register_ilk(os_node_request(fresh, fresh_name), ALIAS_ROOM, OS_WORKER1)
             .expect("the new node");
         ic_own_channel(&mut primary, fresh, fresh_name, "U_FRESH").expect("its channel");
         let before = primary.ilks.clone();
@@ -23161,7 +23636,7 @@ mod tests {
         store
             .register_ilk(
                 os_node_request(OS_W1_NODE, "AI.bot@worker1"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 OS_WORKER1,
             )
             .expect("a node");
@@ -23200,7 +23675,7 @@ mod tests {
             },
         ] {
             let err = store
-                .register_ilk(request, MERGE_TTL_SECS, TEST_REGISTRAR)
+                .register_ilk(request, ALIAS_ROOM, TEST_REGISTRAR)
                 .expect_err("the seed's source");
             assert_eq!(lc_code(err.clone()), "INVALID_REQUEST");
             let reply = op_error_payload(&err, "failed to register ilk");
@@ -23217,7 +23692,7 @@ mod tests {
         store
             .register_ilk(
                 with_source(os_node_request(OS_NEW_ILK, "AI.new@worker1"), "crm"),
-                MERGE_TTL_SECS,
+                ALIAS_ROOM,
                 TEST_REGISTRAR,
             )
             .expect("another source");
@@ -25692,7 +26167,7 @@ mod tests {
             }
             let req: IlkUpdatePersonRequest = serde_json::from_value(req).expect("request");
             store
-                .update_person(&req, 60, TEST_ADMIN)
+                .update_person(&req, ALIAS_ROOM, TEST_ADMIN)
                 .map(|update| (update.answer, update.changed))
         };
         let juan = company.juan.clone();
@@ -25831,7 +26306,7 @@ mod tests {
             .expect("an object")
             .extend(body.as_object().expect("an object").clone());
         let req: IlkUpdatePersonRequest = serde_json::from_value(req).expect("request");
-        store.update_person(&req, 60, TEST_ADMIN)
+        store.update_person(&req, ALIAS_ROOM, TEST_ADMIN)
     }
 
     /// ILK_UPDATE_PERSON's `emails` (FINDINGS A-503).
@@ -25957,14 +26432,16 @@ mod tests {
             update.answer["emails"],
             json!(["x@gmail.com", "y@gmail.com"])
         );
-        // The contact's identifier moved to Juan as its IO wrote it; the contact is an alias, and
-        // the next mail from that address is Juan's.
+        // The contact's identifier moved to Juan as its IO wrote it; the contact left no record,
+        // its id is an alias of his, and the next mail from that address is Juan's.
         let key = identifier_key(EMAIL_TYPE, "x@gmail.com", LC_TENANT);
         assert_eq!(store.identifier_lookup.get(&key), Some(&juan));
         assert!(store.ilks[&juan].identifiers.contains(&wrote_from));
-        assert!(store.ilks[&mailer].identifiers.is_empty());
+        assert!(!store.ilks.contains_key(&mailer));
         assert_eq!(store.aliases[&mailer].canonical_ilk_id, juan);
-        assert!(store.alias_snapshot(&mailer).is_some());
+        let left = store.merge_changes(&juan, &update.merged);
+        assert_eq!(left.removed, vec![mailer.clone()]);
+        assert_eq!(left.aliases.len(), 1);
         assert_eq!(
             rg_provision(store, LC_TENANT, EMAIL_TYPE, "X@gmail.com"),
             juan
@@ -25986,9 +26463,71 @@ mod tests {
         assert_eq!(store.identifier_lookup.get(&key), None);
     }
 
-    /// FINDINGS A-507: a contact merged into a person leaves ILK_LIST at once, the marked ones
-    /// included, while its record waits for its alias to end; then it is marked, and listed only
-    /// with them.
+    /// A phone the operator adds merges its contact (docs/ich-and-identifiers-v1.md §8.2,
+    /// §11.2): whoever wrote to the tenant from that number, a temporary person, is the person,
+    /// as with an email. The contact's identifiers move as its IO wrote them, the contact leaves
+    /// no record, and the next message from that number is the person's. A number a registered
+    /// person holds is still theirs (`ADDRESS_TAKEN`).
+    #[test]
+    fn a_contact_who_wrote_from_a_phone_merges_into_the_person() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let (juan, carlos) = (company.juan.clone(), company.carlos.clone());
+        let caller = rg_provision(store, LC_TENANT, PHONE_TYPE, "+54 9 11 5555-0000");
+        sc_put(store, &caller, "slack", "U-caller", LC_TENANT);
+        let wrote_from = store.ilks[&caller].identifiers[0].clone();
+        assert_eq!(wrote_from.identifier, "+5491155550000");
+        assert_eq!(wrote_from.source, IDENTIFIER_SOURCE_IO);
+        // The same number in another tenant is that tenant's contact, and stays.
+        let elsewhere = rg_provision(store, OTHER_TENANT, PHONE_TYPE, "+5491155550000");
+        assert_ne!(elsewhere, caller);
+
+        let update = up_person(
+            store,
+            &juan,
+            json!({"phones": ["+54 9 11 5555 0000", "011 4444 5555"]}),
+        )
+        .expect("merged");
+        assert!(update.changed);
+        assert_eq!(update.merged, vec![caller.clone()]);
+        assert_eq!(update.answer["merged_from"], json!([caller]));
+        assert_eq!(
+            update.answer["phones"],
+            json!(["+5491155550000", "01144445555"])
+        );
+        let key = identifier_key(PHONE_TYPE, "+5491155550000", LC_TENANT);
+        assert_eq!(store.identifier_lookup.get(&key), Some(&juan));
+        assert!(store.ilks[&juan].identifiers.contains(&wrote_from));
+        assert_eq!(
+            up_written(store, &juan, PHONE_TYPE, "01144445555"),
+            Some((IDENTIFIER_SOURCE_EDIT, TEST_ADMIN))
+        );
+        // What else the contact held came along.
+        assert_eq!(
+            store
+                .identifier_lookup
+                .get(&identifier_key("slack", "U-caller", LC_TENANT)),
+            Some(&juan)
+        );
+        assert!(!store.ilks.contains_key(&caller));
+        assert_eq!(store.aliases[&caller].canonical_ilk_id, juan);
+        assert_eq!(
+            rg_provision(store, LC_TENANT, PHONE_TYPE, "+54 9 11 5555 0000"),
+            juan
+        );
+        assert!(store.ilks.contains_key(&elsewhere));
+
+        // A registered person's number is theirs: nothing merges, nothing changes.
+        let ilks = store.ilks.clone();
+        let taken = up_person(store, &carlos, json!({"phones": ["+5491155550000"]}));
+        assert_eq!(le_code(taken.unwrap_err()), ADDRESS_TAKEN);
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.aliases.len(), 1);
+    }
+
+    /// FINDINGS A-507, as docs/ich-and-identifiers-v1.md §11.2 leaves it: a contact merged into a
+    /// person leaves ILK_LIST at once, the marked ones included, for it left no record; an ILK
+    /// read of it answers the person.
     #[test]
     fn a_merged_contact_leaves_the_ilk_list_at_once() {
         let mut company = le_company();
@@ -26011,13 +26550,12 @@ mod tests {
             assert!(!ids.contains(&mailer), "{include_deleted}");
             assert!(ids.contains(&juan), "{include_deleted}");
         }
-        assert!(store.ilks[&mailer].deleted_at_ms.is_none());
-
-        // The alias ends: the sweep marks the contact, listed with the marked ones alone.
-        let ends = store.aliases[&mailer].expires_at_ms;
-        assert_eq!(store.gc_expired_aliases(ends + 1), 1);
-        assert!(!listed(store, false).contains(&mailer));
-        assert!(listed(store, true).contains(&mailer));
+        assert!(!store.ilks.contains_key(&mailer));
+        let read = store
+            .get_ilk_payload(&mailer, None)
+            .expect("read by the alias");
+        assert_eq!(read["ilk_id"], juan.as_str());
+        assert_eq!(read["queried_ilk_id"], mailer.as_str());
     }
 
     #[test]
@@ -26403,7 +26941,7 @@ mod tests {
                     (
                         old.clone(),
                         alias.canonical_ilk_id.clone(),
-                        alias.expires_at_ms,
+                        alias.merged_at_ms,
                     )
                 })
                 .collect();
@@ -26466,18 +27004,8 @@ mod tests {
             json!({"phones": ["+5491155550101"], "emails": ["Ana.Perez@Home.example"]}),
         )
         .expect("her phone and her other email");
-        // A contact who wrote by Slack and registers with Ana's email is Ana: the contact's
-        // identifier moves to her, and the contact stays as her alias.
+        // A contact who wrote by Slack: a temporary person of the tenant, for now.
         let contact = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0ANA");
-        let merge = rg_register(
-            &mut store,
-            &contact,
-            LC_TENANT,
-            json!({"display_name": "Ana", "email": "ana@acme.com"}),
-        )
-        .expect("the contact is Ana");
-        assert_eq!(merge["merged"], true);
-        assert_eq!(merge["ilk_id"], ana.as_str());
         // Pedro and Tomas, who only wrote: temporary people of the tenant each wrote to.
         let pedro = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0PEDRO");
         let tomas = rg_provision(&mut store, OTHER_TENANT, EMAIL_TYPE, "tomas@other.example");
@@ -26499,35 +27027,95 @@ mod tests {
                 .expect("a tenant is written");
         }
         let ilks: Vec<IlkRecord> = store.ilks.values().cloned().collect();
-        let aliases: Vec<AliasSnapshotRecord> = store
-            .aliases
-            .keys()
-            .filter_map(|old| store.alias_snapshot(old))
-            .collect();
-        assert_eq!(aliases.len(), 1, "the contact's alias");
-        persist_ilks_state_in_db(&cfg, &ilks, &aliases, None)
+        persist_ilks_state_in_db(&cfg, &ilks, &[], &[], None)
             .await
             .expect("the ILKs are written");
         db_holds(&cfg, &store, "written").await;
         // What the store was built to hold, so the comparison is of something.
         assert_eq!(store.ilks[&laura].channels.len(), 2);
         assert_eq!(store.ilks[&laura].identifiers.len(), 2);
-        assert_eq!(store.ilks[&ana].identifiers.len(), 4);
-        assert!(store.ilks[&contact].identifiers.is_empty());
+        assert_eq!(store.ilks[&ana].identifiers.len(), 3);
+        assert_eq!(store.ilks[&contact].identifiers.len(), 1);
         assert_eq!(store.ilks[&account].identifiers.len(), 1);
         assert!(store.ilks[&laura].document_hash.is_some());
 
         // Written again as it is, nothing changes: an upsert is the record, not an addition.
-        persist_ilks_state_in_db(&cfg, &ilks, &aliases, None)
+        persist_ilks_state_in_db(&cfg, &ilks, &[], &[], None)
             .await
             .expect("the ILKs are written again");
         db_holds(&cfg, &store, "written again").await;
 
+        // The contact registers with Ana's email and is Ana (docs/ich-and-identifiers-v1.md
+        // §11.2). In one write the contact's identifier's row follows its key to her, the
+        // contact's row goes, and its id is left as her alias.
+        let merge = rg_register(
+            &mut store,
+            &contact,
+            LC_TENANT,
+            json!({"display_name": "Ana", "email": "ana@acme.com"}),
+        )
+        .expect("the contact is Ana");
+        assert_eq!(merge["merged"], true);
+        assert_eq!(merge["ilk_id"], ana.as_str());
+        let left = store.merge_changes(&ana, std::slice::from_ref(&contact));
+        assert_eq!(left.aliases.len(), 1, "the contact's alias");
+        persist_ilks_state_in_db(
+            &cfg,
+            std::slice::from_ref(&store.ilks[&ana]),
+            &left.aliases,
+            &left.removed,
+            None,
+        )
+        .await
+        .expect("the merge is written");
+        db_holds(&cfg, &store, "a contact merged").await;
+        assert_eq!(store.ilks[&ana].identifiers.len(), 4);
+        assert!(!store.ilks.contains_key(&contact));
+
+        // An alias points at an ILK that has a row. When the one it points to merges into
+        // another, it is written again, pointing there, before that row goes.
+        let first = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0FIRST");
+        let second = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0SECOND");
+        let both = [store.ilks[&first].clone(), store.ilks[&second].clone()];
+        persist_ilks_state_in_db(&cfg, &both, &[], &[], None)
+            .await
+            .expect("two contacts are written");
+        store
+            .merge_temporary_ilk(&first, &second, false)
+            .expect("one contact into the other");
+        let left = store.merge_changes(&second, std::slice::from_ref(&first));
+        persist_ilks_state_in_db(
+            &cfg,
+            std::slice::from_ref(&store.ilks[&second]),
+            &left.aliases,
+            &left.removed,
+            None,
+        )
+        .await
+        .expect("the first merge is written");
+        db_holds(&cfg, &store, "a contact merged into a contact").await;
+        store
+            .merge_temporary_ilk(&second, &ana, false)
+            .expect("the other into Ana");
+        let left = store.merge_changes(&ana, std::slice::from_ref(&second));
+        assert_eq!(left.aliases.len(), 3, "hers, and the one pointed at her");
+        persist_ilks_state_in_db(
+            &cfg,
+            std::slice::from_ref(&store.ilks[&ana]),
+            &left.aliases,
+            &left.removed,
+            None,
+        )
+        .await
+        .expect("the second merge is written");
+        db_holds(&cfg, &store, "an alias pointed at the ILK that stays").await;
+        assert_eq!(store.ilks[&ana].identifiers.len(), 6);
+
         // An edit that removes identifiers removes their rows, and the ones kept keep their order.
         up_person(&mut store, &ana, json!({"phones": [], "emails": []}))
             .expect("her phone and her other email go");
-        assert_eq!(store.ilks[&ana].identifiers.len(), 2);
-        persist_ilk_state_in_db(&cfg, &store.ilks[&ana], None)
+        assert_eq!(store.ilks[&ana].identifiers.len(), 4);
+        persist_ilk_state_in_db(&cfg, &store.ilks[&ana])
             .await
             .expect("Ana is written");
         db_holds(&cfg, &store, "an edit removed identifiers").await;
@@ -26536,7 +27124,7 @@ mod tests {
         store
             .set_ich_enabled(&ed4_ich(EMAIL_TYPE, ED4_EMAIL), false)
             .expect("disabled");
-        persist_ilk_state_in_db(&cfg, &store.ilks[&laura], None)
+        persist_ilk_state_in_db(&cfg, &store.ilks[&laura])
             .await
             .expect("Laura is written");
         db_holds(&cfg, &store, "a channel disabled").await;
@@ -26551,12 +27139,13 @@ mod tests {
             &cfg,
             std::slice::from_ref(&store.ilks[&sofia]),
             &[],
+            &[],
             Some(&change),
         )
         .await
         .expect("Sofia is written with her change");
         up_person(&mut store, &sofia, json!({"phones": ["+5491155550202"]})).expect("her phone");
-        persist_ilk_state_in_db(&cfg, &store.ilks[&sofia], None)
+        persist_ilk_state_in_db(&cfg, &store.ilks[&sofia])
             .await
             .expect("Sofia is written");
         db_holds(&cfg, &store, "charged to another tenant").await;
@@ -26643,27 +27232,50 @@ mod tests {
         let held: usize = store.ilks.values().map(|ilk| ilk.identifiers.len()).sum();
         assert_eq!(rows as usize, held, "no identifier's row is left behind");
 
+        // An alias goes with its person, and at no other time: Ana marked, her aliases stay;
+        // purged, their rows go with hers.
+        let (_, marked) = store
+            .delete_ilk(lc_ilk(&ana), now_epoch_ms())
+            .expect("Ana is marked");
+        persist_lifecycle_in_db(&cfg, &marked)
+            .await
+            .expect("the mark is written");
+        db_holds(&cfg, &store, "a person with aliases marked").await;
+        assert_eq!(store.aliases.len(), 3);
+        let (_, purged) = store.purge_ilk(lc_ilk(&ana)).expect("Ana is purged");
+        assert_eq!(purged.purged_aliases.len(), 3);
+        persist_lifecycle_in_db(&cfg, &purged)
+            .await
+            .expect("the purge is written");
+        db_holds(&cfg, &store, "a person with aliases purged").await;
+        let rows: i64 = client
+            .query_one("SELECT COUNT(*) FROM identity_ilk_aliases", &[])
+            .await
+            .expect("the aliases' rows")
+            .get(0);
+        assert_eq!(rows, 0, "no alias's row is left behind");
+
         // A database of any other version is refused, and its refusal says what the operator
-        // does: nothing converts one.
+        // does: nothing converts one, the version before this one's included.
         client
-            .execute("UPDATE identity_schema_migrations SET version = 8", &[])
+            .execute("UPDATE identity_schema_migrations SET version = 9", &[])
             .await
             .expect("an older version's row");
         let older = ensure_primary_schema(&cfg)
             .await
             .expect_err("an older database is refused")
             .to_string();
-        assert!(older.contains("older schema (version 8)"), "{older}");
+        assert!(older.contains("older schema (version 9)"), "{older}");
         assert!(older.contains("drop the database"), "{older}");
         client
-            .execute("UPDATE identity_schema_migrations SET version = 10", &[])
+            .execute("UPDATE identity_schema_migrations SET version = 11", &[])
             .await
             .expect("a newer version's row");
         let newer = ensure_primary_schema(&cfg)
             .await
             .expect_err("a newer database is refused")
             .to_string();
-        assert!(newer.contains("holds schema version 10"), "{newer}");
+        assert!(newer.contains("holds schema version 11"), "{newer}");
         client
             .batch_execute("DROP TABLE identity_schema_migrations")
             .await

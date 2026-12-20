@@ -253,18 +253,44 @@ type testIlk struct {
 	tenant uuid.UUID
 }
 
+// testAlias is an ILK merged into another: old answers stays. An inactive one is a slot the region
+// counts and no reader follows.
+type testAlias struct {
+	old, stays uuid.UUID
+	inactive   bool
+}
+
 // writeIdentityRegion writes an identity region of this SDK's version with one tenant slot and
 // ilks, as SY.identity lays it out (src/shm/mod.rs).
 func writeIdentityRegion(t *testing.T, ilks []testIlk) string {
 	t.Helper()
+	return writeIdentityRegionWithAliases(t, ilks, nil)
+}
+
+// writeIdentityRegionWithAliases writes an identity region with ilks and aliases, each table where
+// SY.identity lays it out, the channels' and the identifiers' tables empty between them.
+func writeIdentityRegionWithAliases(t *testing.T, ilks []testIlk, aliases []testAlias) string {
+	t.Helper()
 	const maxTenants = 1
-	ilkOffset := identityAlignUp(identityAlignUp(identityHeaderSize, identityRegionAlign)+tenantEntrySize*maxTenants, identityRegionAlign)
-	data := make([]byte, ilkOffset+len(ilks)*ilkEntrySize)
+	layout := identityLayoutOf(maxTenants, len(ilks))
+	ilkOffset := layout.ilks
+	data := make([]byte, layout.aliases+len(aliases)*ilkAliasEntrySize)
 	binary.LittleEndian.PutUint32(data[hdrOffMagic:], identityMagic)
 	binary.LittleEndian.PutUint32(data[hdrOffVersion:], identityVersionCurrent)
 	binary.LittleEndian.PutUint32(data[hdrOffIlkCount:], uint32(len(ilks)))
 	binary.LittleEndian.PutUint32(data[hdrOffMaxIlks:], uint32(len(ilks)))
 	binary.LittleEndian.PutUint32(data[hdrOffMaxTenants:], maxTenants)
+	binary.LittleEndian.PutUint32(data[hdrOffIlkAliasCount:], uint32(len(aliases)))
+	binary.LittleEndian.PutUint32(data[hdrOffMaxIlkAliases:], uint32(len(aliases)))
+	for i, alias := range aliases {
+		entry := data[layout.aliases+i*ilkAliasEntrySize:]
+		copy(entry[aliasOffOldIlkID:], alias.old[:])
+		copy(entry[aliasOffCanonicalIlkID:], alias.stays[:])
+		binary.LittleEndian.PutUint64(entry[aliasOffMergedAt:], 1_765_700_000_000)
+		if !alias.inactive {
+			binary.LittleEndian.PutUint16(entry[aliasOffFlags:], ilkFlagActive)
+		}
+	}
 	for i, ilk := range ilks {
 		entry := data[ilkOffset+i*ilkEntrySize:]
 		copy(entry[ilkOffIlkID:], ilk.id[:])

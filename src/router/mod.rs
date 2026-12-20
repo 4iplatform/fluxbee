@@ -6625,16 +6625,14 @@ async fn resolve_target_with_identity(
     match read_identity_snapshot(hive_id) {
         Ok(snapshot) => {
             dynamic_opa_data = Some(build_dynamic_identity_opa_data(&snapshot));
-            let now_ms = now_epoch_ms();
             let registration_status = src_ilk.as_deref().and_then(|src_ilk| {
-                let (_, status) = canonicalize_src_ilk_and_status(&snapshot, src_ilk, now_ms);
+                let (_, status) = canonicalize_src_ilk_and_status(&snapshot, src_ilk);
                 status
             });
             if let Some(forced_target) = apply_identity_pre_resolve(
                 &mut msg_for_opa,
                 identity_frontdesk_node_name,
                 &snapshot,
-                now_ms,
             ) {
                 tracing::info!(
                     trace_id = %msg.routing.trace_id,
@@ -6676,11 +6674,10 @@ fn apply_identity_pre_resolve(
     msg: &mut Message,
     identity_frontdesk_node_name: &str,
     snapshot: &crate::shm::IdentitySnapshot,
-    now_ms: u64,
 ) -> Option<String> {
     let src_ilk = get_src_ilk_from_meta(&msg.meta)?;
     let (canonical_src_ilk, registration_status) =
-        canonicalize_src_ilk_and_status(snapshot, &src_ilk, now_ms);
+        canonicalize_src_ilk_and_status(snapshot, &src_ilk);
     if let Some(canonical) = canonical_src_ilk {
         if canonical != src_ilk {
             set_src_ilk_in_meta(&mut msg.meta, &canonical);
@@ -6695,10 +6692,12 @@ fn apply_identity_pre_resolve(
     None
 }
 
+/// The ILK a message's `src_ilk` answers and its registration status: an ILK merged into another
+/// is followed to the one that stays, in one step and with no end
+/// (docs/ich-and-identifiers-v1.md §8, §11.2).
 fn canonicalize_src_ilk_and_status(
     snapshot: &crate::shm::IdentitySnapshot,
     src_ilk: &str,
-    now_ms: u64,
 ) -> (Option<String>, Option<String>) {
     let Some(src_ilk_bytes) = parse_prefixed_uuid_bytes(src_ilk, "ilk") else {
         return (None, None);
@@ -6706,9 +6705,6 @@ fn canonicalize_src_ilk_and_status(
     let mut canonical = src_ilk_bytes;
     for alias in &snapshot.ilk_aliases {
         if alias.flags & FLAG_ACTIVE == 0 {
-            continue;
-        }
-        if alias.expires_at <= now_ms {
             continue;
         }
         if alias.old_ilk_id == src_ilk_bytes {
@@ -6754,7 +6750,6 @@ fn inject_identity_data(root: &mut serde_json::Value, snapshot: &crate::shm::Ide
         return;
     };
 
-    let now_ms = now_epoch_ms();
     let mut identity_obj = serde_json::Map::new();
     for ilk in &snapshot.ilks {
         if ilk.flags & FLAG_ACTIVE == 0 {
@@ -6796,9 +6791,6 @@ fn inject_identity_data(root: &mut serde_json::Value, snapshot: &crate::shm::Ide
     let mut alias_obj = serde_json::Map::new();
     for alias in &snapshot.ilk_aliases {
         if alias.flags & FLAG_ACTIVE == 0 {
-            continue;
-        }
-        if alias.expires_at <= now_ms {
             continue;
         }
         let old_ilk = format_prefixed_uuid("ilk", &alias.old_ilk_id);
@@ -10851,7 +10843,7 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: *old_ilk_id.as_bytes(),
             canonical_ilk_id: *canonical_ilk_id.as_bytes(),
-            expires_at: now + 60_000,
+            merged_at: now,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
@@ -10999,7 +10991,7 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: *old_ilk_id.as_bytes(),
             canonical_ilk_id: *canonical_ilk_id.as_bytes(),
-            expires_at: now + 60_000,
+            merged_at: now,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
@@ -11028,7 +11020,7 @@ mod tests {
         };
 
         let old_src = format!("ilk:{old_ilk_id}");
-        let (canonical, status) = canonicalize_src_ilk_and_status(&snapshot, &old_src, now);
+        let (canonical, status) = canonicalize_src_ilk_and_status(&snapshot, &old_src);
         let expected_canonical = format!("ilk:{canonical_ilk_id}");
         assert_eq!(canonical.as_deref(), Some(expected_canonical.as_str()));
         assert_eq!(status.as_deref(), Some("temporary"));
@@ -11101,8 +11093,10 @@ mod tests {
         }
     }
 
+    /// An alias has no end: one written long ago is followed as one written now
+    /// (docs/ich-and-identifiers-v1.md §11.2).
     #[test]
-    fn apply_identity_pre_resolve_keeps_alias_canonical_during_ttl() {
+    fn apply_identity_pre_resolve_follows_an_alias_however_old() {
         let now = now_epoch_ms();
         let canonical_ilk_id = Uuid::new_v4();
         let old_ilk_id = Uuid::new_v4();
@@ -11134,7 +11128,7 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: *old_ilk_id.as_bytes(),
             canonical_ilk_id: *canonical_ilk_id.as_bytes(),
-            expires_at: now + 60_000,
+            merged_at: 1,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
@@ -11166,7 +11160,7 @@ mod tests {
         let expected_canonical = format!("ilk:{canonical_ilk_id}");
         let mut msg = message_with_src_ilk(&old_src);
         let forced_target =
-            apply_identity_pre_resolve(&mut msg, "SY.frontdesk.gov@sandbox", &snapshot, now);
+            apply_identity_pre_resolve(&mut msg, "SY.frontdesk.gov@sandbox", &snapshot);
 
         assert!(forced_target.is_none());
         assert_eq!(
@@ -11175,8 +11169,9 @@ mod tests {
         );
     }
 
+    /// A slot of the alias table that is not active names nobody.
     #[test]
-    fn apply_identity_pre_resolve_ignores_alias_after_ttl() {
+    fn apply_identity_pre_resolve_ignores_an_inactive_alias_slot() {
         let now = now_epoch_ms();
         let canonical_ilk_id = Uuid::new_v4();
         let old_ilk_id = Uuid::new_v4();
@@ -11208,8 +11203,8 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: *old_ilk_id.as_bytes(),
             canonical_ilk_id: *canonical_ilk_id.as_bytes(),
-            expires_at: now.saturating_sub(1),
-            flags: FLAG_ACTIVE,
+            merged_at: now,
+            flags: 0,
             _reserved: [0u8; 22],
         };
         let snapshot = IdentitySnapshot {
@@ -11239,7 +11234,7 @@ mod tests {
         let old_src = format!("ilk:{old_ilk_id}");
         let mut msg = message_with_src_ilk(&old_src);
         let forced_target =
-            apply_identity_pre_resolve(&mut msg, "SY.frontdesk.gov@sandbox", &snapshot, now);
+            apply_identity_pre_resolve(&mut msg, "SY.frontdesk.gov@sandbox", &snapshot);
 
         assert!(forced_target.is_none());
         assert_eq!(

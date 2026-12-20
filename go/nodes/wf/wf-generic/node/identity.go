@@ -1,6 +1,8 @@
 package node
 
 import (
+	"log"
+
 	sdk "github.com/4iplatform/json-router/fluxbee-go-sdk"
 )
 
@@ -36,4 +38,43 @@ func (s shmIdentity) ilkByNode(nodeName string) (string, ilkFacts, bool, error) 
 
 func (s shmIdentity) ilk(ilk string) (ilkFacts, bool, error) {
 	return sdk.LookupIlk(s.hive, ilk)
+}
+
+// personView is how the engine compares the person an instance kept with the person a message names,
+// and names that person in what it sends (docs/ich-and-identifiers-v1.md §8.4): identity merges a
+// person's ILKs into one, the merged id answers the ILK that stays with no end, and nobody rewrites
+// the ILK it kept. The engine reads the identity SHM through the Go SDK (shmPeople); a test gives
+// its own.
+type personView interface {
+	// samePerson reports whether two ILKs are one person: the same ILK, or one merged into the other.
+	samePerson(ilk, other string) bool
+	// staying is the ILK a person's id answers now: the one a merged ILK points to, else the id itself.
+	staying(ilk string) string
+}
+
+// shmPeople reads the identity SHM of hive with the Go SDK. When it cannot be read an ILK is itself
+// alone, and the node's log says so.
+type shmPeople struct {
+	hive string
+}
+
+func (s shmPeople) samePerson(ilk, other string) bool {
+	if ilk == other {
+		return true
+	}
+	same, err := sdk.SamePerson(s.hive, ilk, other)
+	if err != nil {
+		log.Printf("wf: identity could not be read to compare %s and %s, taken as two people: %v", ilk, other, err)
+		return false
+	}
+	return same
+}
+
+func (s shmPeople) staying(ilk string) string {
+	canonical, err := sdk.CanonicalIlk(s.hive, ilk)
+	if err != nil {
+		log.Printf("wf: identity could not be read for the ILK %s answers, taken as itself: %v", ilk, err)
+		return ilk
+	}
+	return canonical
 }

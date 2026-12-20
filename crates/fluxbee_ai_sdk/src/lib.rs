@@ -49,13 +49,13 @@ pub use capabilities::{
     MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
 };
 pub use cases::{
-    AlarmKept, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId,
-    CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CaseParty, CasePerson, CaseRef,
-    CaseReference, CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases,
-    CasesSwept, ExpiredCase, NewCase, CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX,
-    CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS,
-    CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN, CASE_PEOPLE_MAX,
-    CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+    AlarmKept, AliasesRead, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation,
+    CaseId, CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CaseParty, CasePeople,
+    CasePerson, CaseRef, CaseReference, CaseRefusal, CaseRole, CaseStore, CaseStoreError,
+    CaseSummary, Cases, CasesSwept, ExpiredCase, NewCase, CASES_FILE_NAME, CASES_SHAPE,
+    CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME,
+    CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN,
+    CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
 };
 pub use cases_tools::{
     cancel_alarms, case_arrival, cases_turn_block, render_case, CaseCloseTool, CaseNoteTool,

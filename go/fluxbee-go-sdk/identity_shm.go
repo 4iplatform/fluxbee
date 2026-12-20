@@ -17,7 +17,7 @@ import (
 
 const (
 	identityMagic            uint32 = 0x4A534944 // "JSID"
-	identityVersionCurrent   uint32 = 8
+	identityVersionCurrent   uint32 = 9
 	identityRegionAlign             = 64
 	identitySeqlockTimeoutMs        = 50
 
@@ -25,11 +25,28 @@ const (
 	// structs). The Rust file has const-asserts pinning these exact bytes; keep
 	// the Go constants in lockstep or this SDK will read every entry at the
 	// wrong offset and silently miss them.
-	// This SDK reads the header and the ILK entries alone. The channels' table and the identifiers'
-	// table that follow them (version 8, docs/ich-and-identifiers-v1.md §11.1) have no reader in Go.
-	identityHeaderSize = 176
-	tenantEntrySize    = 320
-	ilkEntrySize       = 1184
+	// This SDK reads the header, the ILK entries and the alias entries. The channels' table and the
+	// identifiers' table between them (version 8, docs/ich-and-identifiers-v1.md §11.1) have no
+	// reader in Go: their sizes are here to find the aliases' table, which comes after them.
+	identityHeaderSize  = 176
+	tenantEntrySize     = 320
+	ilkEntrySize        = 1184
+	ichEntrySize        = 208
+	identifierEntrySize = 344
+	ilkAliasEntrySize   = 64
+	// The channels' table holds one entry for each ILK the region has room for, and the identifiers'
+	// table eight slots for each (src/shm/mod.rs IdentityRegionLimits; testdata/identity_layout/
+	// identifier_entry.json holds both).
+	ichsPerIlk            = 1
+	identifierSlotsPerIlk = 8
+
+	// Field offsets within IlkAliasEntry (64 bytes; testdata/identity_layout/alias_entry.json holds
+	// them for the three copies): an ILK merged into another, and the ILK that stays. An alias has
+	// no end (version 9, docs/ich-and-identifiers-v1.md §11.2).
+	aliasOffOldIlkID       = 0  // [u8; 16]
+	aliasOffCanonicalIlkID = 16 // [u8; 16]
+	aliasOffMergedAt       = 32 // u64, epoch milliseconds. This SDK does not read it.
+	aliasOffFlags          = 40 // u16: ilkFlagActive
 
 	// Field offsets within IlkEntry (1184 bytes total; testdata/identity_layout/ilk_entry.json holds
 	// them for the three copies).
@@ -60,13 +77,40 @@ const (
 	ilkWorkRoleCapability byte = 5
 
 	// Field offsets within IdentityHeader.
-	hdrOffMagic      = 0
-	hdrOffVersion    = 4
-	hdrOffSeq        = 8 // AtomicU64
-	hdrOffIlkCount   = 20
-	hdrOffMaxIlks    = 40
-	hdrOffMaxTenants = 44
+	hdrOffMagic         = 0
+	hdrOffVersion       = 4
+	hdrOffSeq           = 8 // AtomicU64
+	hdrOffIlkCount      = 20
+	hdrOffIlkAliasCount = 36
+	hdrOffMaxIlks       = 40
+	hdrOffMaxTenants    = 44
+	hdrOffMaxIlkAliases = 60
 )
+
+// identityLayout is where a region's tables start, as src/shm/mod.rs layout_identity lays them out:
+// the header, the tenants, the ILKs, the channels, the identifiers and the aliases, each at a
+// multiple of identityRegionAlign.
+type identityLayout struct {
+	ilks, ichs, identifiers, aliases int
+}
+
+func identityLayoutOf(maxTenants, maxIlks int) identityLayout {
+	tenants := identityAlignUp(identityHeaderSize, identityRegionAlign)
+	ilks := identityAlignUp(tenants+tenantEntrySize*maxTenants, identityRegionAlign)
+	ichs := identityAlignUp(ilks+ilkEntrySize*maxIlks, identityRegionAlign)
+	identifiers := identityAlignUp(ichs+ichEntrySize*ichsPerIlk*maxIlks, identityRegionAlign)
+	aliases := identityAlignUp(identifiers+identifierEntrySize*identifierSlotsPerIlk*maxIlks, identityRegionAlign)
+	return identityLayout{ilks: ilks, ichs: ichs, identifiers: identifiers, aliases: aliases}
+}
+
+// identityTables is what a read of the identity memory hands a scan: the ILK entries and the alias
+// entries the region uses.
+type identityTables struct {
+	ilks       []byte
+	ilkCount   int
+	aliases    []byte
+	aliasCount int
+}
 
 func identityAlignUp(n, align int) int {
 	return (n + align - 1) &^ (align - 1)
@@ -170,38 +214,144 @@ func isConsciousOfAt(path, nodeName, person string) (bool, error) {
 
 // LookupIlk is what the identity memory of hiveID says of the active ILK ilkID ("ilk:<uuid>"): its
 // type (human, agent or system), its display name, its tenant, and whom it works for and in what
-// role. (_, false, nil) on a miss, and when the region is absent.
+// role. The id of an ILK merged into another gives the ILK that stays (CanonicalIlk).
+// (_, false, nil) on a miss, and when the region is absent.
 func LookupIlk(hiveID, ilkID string) (IlkFacts, bool, error) {
 	name := fmt.Sprintf("/jsr-identity-%s", strings.TrimSpace(hiveID))
 	return lookupIlkAt(shmFilePath(name), ilkID)
 }
 
 func lookupIlkAt(path, ilkID string) (IlkFacts, bool, error) {
-	wanted, err := uuid.Parse(strings.TrimPrefix(strings.TrimSpace(ilkID), "ilk:"))
-	if err != nil {
+	wanted, ok := parseIlkID(ilkID)
+	if !ok {
 		return IlkFacts{}, false, nil
 	}
 	var facts IlkFacts
 	var found bool
-	read, err := readIlkEntries(path, func(entries []byte, count int) {
-		facts, found = scanIlkEntriesByID(entries, count, [16]byte(wanted))
+	var canonical [16]byte
+	read, err := readIdentityTables(path, func(tables identityTables) {
+		canonical = canonicalIlkIn(tables.aliases, tables.aliasCount, wanted)
+		facts, found = scanIlkEntriesByID(tables.ilks, tables.ilkCount, canonical)
 	})
 	if err != nil || !read || !found {
 		return IlkFacts{}, false, err
 	}
 	// A person with no name has an empty one in the identity memory (FINDINGS A-483); a name that is
 	// the ILK's own id is no name either.
-	if strings.EqualFold(facts.Name, "ilk:"+wanted.String()) {
+	if strings.EqualFold(facts.Name, "ilk:"+uuid.UUID(canonical).String()) {
 		facts.Name = ""
 	}
 	return facts, true, nil
 }
 
-// readIlkEntries maps the identity memory at path and runs scan over its ILK entries under the
-// region's seqlock: scan runs again when a writer moved the region meanwhile, for
-// identitySeqlockTimeoutMs at most. False when the region is absent, not of this SDK's version, or
-// still moving at the deadline.
+// CanonicalIlk is the ILK a person's id answers in the identity memory of hiveID
+// (docs/ich-and-identifiers-v1.md §8.4): the ILK a merged one points to, else the id itself,
+// "ilk:<uuid>" in lower case. It does not say that the ILK exists. For who kept an ILK and writes to
+// it later: the message goes to the ILK that stays. An alias has no end, and it points at an ILK
+// that stays, so it is followed in one step. The id itself when the region is absent, and for a text
+// that is no ILK id.
+func CanonicalIlk(hiveID, ilkID string) (string, error) {
+	name := fmt.Sprintf("/jsr-identity-%s", strings.TrimSpace(hiveID))
+	return canonicalIlkAt(shmFilePath(name), ilkID)
+}
+
+func canonicalIlkAt(path, ilkID string) (string, error) {
+	wanted, ok := parseIlkID(ilkID)
+	if !ok {
+		return strings.TrimSpace(ilkID), nil
+	}
+	canonical := wanted
+	read, err := readIdentityTables(path, func(tables identityTables) {
+		canonical = canonicalIlkIn(tables.aliases, tables.aliasCount, wanted)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !read {
+		canonical = wanted
+	}
+	return "ilk:" + uuid.UUID(canonical).String(), nil
+}
+
+// SamePerson reports whether two ILK ids are one person in the identity memory of hiveID
+// (docs/ich-and-identifiers-v1.md §8.4): the same ILK, or one merged into the other, or both into a
+// third. The one comparison for who kept an ILK, since nobody rewrites the ILK it kept. Two equal
+// ids are one person without a read; two different ones are not when the region is absent. False
+// for a text that is no ILK id.
+func SamePerson(hiveID, ilkID, other string) (bool, error) {
+	name := fmt.Sprintf("/jsr-identity-%s", strings.TrimSpace(hiveID))
+	return samePersonAt(shmFilePath(name), ilkID, other)
+}
+
+func samePersonAt(path, ilkID, other string) (bool, error) {
+	a, okA := parseIlkID(ilkID)
+	b, okB := parseIlkID(other)
+	if !okA || !okB {
+		return false, nil
+	}
+	if a == b {
+		return true, nil
+	}
+	same := false
+	read, err := readIdentityTables(path, func(tables identityTables) {
+		same = canonicalIlkIn(tables.aliases, tables.aliasCount, a) ==
+			canonicalIlkIn(tables.aliases, tables.aliasCount, b)
+	})
+	if err != nil || !read {
+		return false, err
+	}
+	return same, nil
+}
+
+// parseIlkID is an ILK id's 16 bytes, from "ilk:<uuid>": the prefix as written, the uuid in its
+// 36-character form in either case, as the Rust SDK reads it (parse_prefixed_uuid).
+func parseIlkID(ilkID string) ([16]byte, bool) {
+	rest, found := strings.CutPrefix(strings.TrimSpace(ilkID), "ilk:")
+	if !found || len(rest) != 36 {
+		return [16]byte{}, false
+	}
+	id, err := uuid.Parse(rest)
+	if err != nil {
+		return [16]byte{}, false
+	}
+	return [16]byte(id), true
+}
+
+// canonicalIlkIn is the ILK id answers among count alias entries: the one its active alias points
+// to, else id itself.
+func canonicalIlkIn(buf []byte, count int, id [16]byte) [16]byte {
+	for i := 0; i < count; i++ {
+		off := i * ilkAliasEntrySize
+		if off+ilkAliasEntrySize > len(buf) {
+			break
+		}
+		entry := buf[off : off+ilkAliasEntrySize]
+		if binary.LittleEndian.Uint16(entry[aliasOffFlags:])&ilkFlagActive == 0 {
+			continue
+		}
+		if !bytes.Equal(entry[aliasOffOldIlkID:aliasOffOldIlkID+16], id[:]) {
+			continue
+		}
+		var canonical [16]byte
+		copy(canonical[:], entry[aliasOffCanonicalIlkID:aliasOffCanonicalIlkID+16])
+		return canonical
+	}
+	return id
+}
+
+// readIlkEntries runs scan over the ILK entries of the identity memory at path
+// (readIdentityTables).
 func readIlkEntries(path string, scan func(entries []byte, count int)) (bool, error) {
+	return readIdentityTables(path, func(tables identityTables) {
+		scan(tables.ilks, tables.ilkCount)
+	})
+}
+
+// readIdentityTables maps the identity memory at path and runs scan over its ILK entries and its
+// alias entries under the region's seqlock: scan runs again when a writer moved the region
+// meanwhile, for identitySeqlockTimeoutMs at most. False when the region is absent, not of this
+// SDK's version, or still moving at the deadline: what scan left then is not to be used.
+func readIdentityTables(path string, scan func(tables identityTables)) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -243,11 +393,24 @@ func readIlkEntries(path string, scan func(entries []byte, count int)) (bool, er
 		ilkCount = maxIlks
 	}
 
-	ilkOffset := identityAlignUp(identityHeaderSize, identityRegionAlign)
-	ilkOffset = identityAlignUp(ilkOffset+tenantEntrySize*maxTenants, identityRegionAlign)
-	needed := ilkOffset + ilkCount*ilkEntrySize
-	if needed > size {
+	aliasCount := int(binary.LittleEndian.Uint32(data[hdrOffIlkAliasCount:]))
+	if maxAliases := int(binary.LittleEndian.Uint32(data[hdrOffMaxIlkAliases:])); aliasCount > maxAliases {
+		aliasCount = maxAliases
+	}
+
+	layout := identityLayoutOf(maxTenants, maxIlks)
+	ilksEnd := layout.ilks + ilkCount*ilkEntrySize
+	if ilksEnd > size {
 		return false, nil
+	}
+	tables := identityTables{ilks: data[layout.ilks:ilksEnd], ilkCount: ilkCount}
+	if aliasCount > 0 {
+		aliasesEnd := layout.aliases + aliasCount*ilkAliasEntrySize
+		if aliasesEnd > size {
+			return false, nil
+		}
+		tables.aliases = data[layout.aliases:aliasesEnd]
+		tables.aliasCount = aliasCount
 	}
 
 	seqPtr := (*uint64)(unsafe.Pointer(&data[hdrOffSeq]))
@@ -261,7 +424,7 @@ func readIlkEntries(path string, scan func(entries []byte, count int)) (bool, er
 			}
 			continue
 		}
-		scan(data[ilkOffset:], ilkCount)
+		scan(tables)
 		s2 := atomic.LoadUint64(seqPtr)
 		if s1 == s2 {
 			return true, nil

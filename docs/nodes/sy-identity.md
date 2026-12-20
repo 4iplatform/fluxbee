@@ -44,7 +44,7 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
 
 1. Exits on non-Linux targets; log level from `JSR_LOG_LEVEL` (default `info`).
 2. Reads `hive.yaml`: `hive_id`, `role`, `government.identity_frontdesk`, `identity.*`
-   (`merge_alias_ttl_secs`, `max_ilks`, `max_tenants`, `max_vocabulary`, `max_ilk_aliases`,
+   (`max_ilks`, `max_tenants`, `max_vocabulary`, `max_ilk_aliases`,
    `sync.port`, `sync.upstream`, `sync.auth`) and `blob.path`, the blob root under which the
    primary writes the people folder (`configured_blob_root`, `/var/lib/fluxbee/blob` when absent,
    as the orchestrator and SY.admin read it) (`HiveFile`). A `system_nodes` key still there is
@@ -141,14 +141,28 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
   around it (`parse_prefixed_uuid`). Any other answers `INVALID_REQUEST`: the store keys records
   by the string and the database by the uuid, so another spelling would name a second record in
   memory and overwrite an existing row.
-- **Aliases:** a merge moves a temporary ILK's identifiers to the ILK that is kept
-  (`merge_temporary_ilk`), and an alias points from the old id to the kept one for
-  `merge_alias_ttl_secs` (default 3600 s). When it expires, the GC marks the temporary ILK
-  deleted (`gc_expired_aliases`). Meanwhile the merged ILK is no identity of its own: `ILK_GET`
-  of its id answers the kept one, and `ILK_LIST` leaves it out, the marked ones asked for too, as
-  a tenant's people and its legal entity's members leave it out (FINDINGS A-507). The SHM carries
-  the alias region, which the SDK reads (`list_ilk_aliases_from_hive_id`), so SY.cloud's
-  `list_ilks` leaves it out as well.
+- **One person, one ILK** ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8, §11.2). A
+  merge joins a contact, a temporary person who is neither virtual nor a pending signup and holds
+  no channel, into the ILK that stays (`merge_temporary_ilk`, `check_merge`):
+  - It moves the contact's identifiers to the ILK that stays, gives that ILK the identification
+    fields it lacked, and removes the contact's record, in the same write. Nothing is left of the
+    merged ILK but its alias.
+  - **An alias has no end.** It is `{old id → the ILK that stays, merged_at_ms}`. `ILK_GET` of the
+    old id answers the ILK that stays, and nothing is born with that id (`ILK_ID_TAKEN`). It goes
+    only with its person: purging the ILK it points to removes it.
+  - **An alias points at an ILK that stays, in one step.** When the ILK an alias points to merges
+    into another, the alias is written again to point there.
+  - **The room.** The SHM holds `identity.max_ilk_aliases` aliases (the ILK limit when the key is
+    absent). A merge that would pass it answers `ALIAS_TABLE_FULL` before anything changes
+    (`check_alias_room`); the operator raises the key in `hive.yaml`.
+  - Two ILKs of one tenant merge. Between tenants only a Fluxbee Cloud account's email joins: when
+    the account is registered, every contact who holds its email in another tenant's scope merges
+    into the account's ILK (`contacts_in_other_tenants`).
+  - Whoever kept the merged id compares through the alias, in the SHM: the SDK's
+    `canonical_ilk_from_hive_id`, `same_person_from_hive_id` and `person_names_from_hive_id`, and
+    `IlkAliases` for several at once; the Go SDK's `CanonicalIlk` and `SamePerson`. A lookup by
+    ILK follows the alias (`find_ilk_by_id_from_hive_id`, `identifiers_of_from_hive_id`). Nobody
+    rewrites the ILK it kept.
 
 ### Provision, then register
 
@@ -176,6 +190,11 @@ Identity is created in two steps:
      ED, with nothing made. SY.cloud passes the code to Cloud.
    - It answers the email's holder in the installation's scope. A temporary one charged to
      another tenant, an abandoned signup, is charged to the tenant that asks.
+   - Else a contact of the tenant that asks who wrote from that email (a temporary person who
+     holds it in the tenant's scope) becomes the signup: the email is written on them in the
+     installation's scope, `source: registration`, and the answer is their ILK, `created: false`.
+     The registration then completes the ILK their cases already name
+     ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8.1).
    - Nobody holds it: it creates a temporary person born with the email in the installation's
      scope, `source: registration`.
    - `phone` goes only with a signup, which checks it and writes nothing of it: it must be a
@@ -205,12 +224,17 @@ Identity is created in two steps:
    - nobody holds it: it is written on the ILK, unless the ILK holds it in the installation's
      scope already, as a Fluxbee Cloud signup does.
 
+   When the ILK that ends up registered is a Fluxbee Cloud account's (it holds the email in the
+   installation's scope), every contact who holds that email in another tenant's scope merges
+   into it too: the one merge between tenants. Every merge of a registration is checked, and the
+   room for its aliases too (`ALIAS_TABLE_FULL`), before anything changes.
+
    The registration vouches for every record of that email the ILK holds: its `source` becomes
    `registration` (`vouch_identifier`). Its phone must be no other person's of the tenant
    (`check_phone_free`: `ADDRESS_TAKEN`, `ILK_DELETED`), and it is added beside the phones the
    person has. The answer is `{ilk_id, tenant_id, registration_status, merged}`, with
    `merged_from_ilk_id` when the ILK merged into the person it already was, and `merged_from` with
-   the contacts that merged into it. `identification.email` carries only an email the channel
+   the contacts that merged into it, the other tenants' included. `identification.email` carries only an email the channel
    vouches for. An email the person only typed travels as `identification.claimed_email`: it is
    stored and returned with the ILK, but it is no identifier, and is never looked up or merged
    on, so the registration completes whether or not someone holds that email
@@ -227,13 +251,14 @@ Identity is created in two steps:
   readers out: `write_snapshot_entries` in `src/shm/mod.rs`. Up to 0.1.193 it cleared every slot of a
   region sized for its limits, 52 MB by default. That kept the readers out for 16 ms, and from 0.2 to
   0.8 s at a start, longer than the 5 ms they wait. Measured on 8.x since: 0.12 ms at most.
-- The region is version 8 (`IDENTITY_VERSION`). Contents: tenants, ILKs (with `handler_node`, the
+- The region is version 9 (`IDENTITY_VERSION`). Contents: tenants, ILKs (with `handler_node`, the
   node an ILK belongs to; `works_for` and `work_role`, whom it works for and its role, which only
   `ILK_SET_WORKS_FOR` sets; and `document_hash`, a person's or a legal entity's document's hash
   prefix, the first 8 bytes of its SHA-256, which only `ILK_SET_DOCUMENT` and the legal entity's
   writes set, all zeros for none), the channels' table (`IchEntry`: id, ILK, type, node and
   whether it is enabled, no address), the identifiers' table (`IdentifierEntry`, found by its
-  key's hash and chained from its ILK's entry) and unexpired aliases (`identity_shm_entries`,
+  key's hash and chained from its ILK's entry) and every alias (`IlkAliasEntry`: the merged id,
+  the ILK that stays and when it merged; `identity_shm_entries`,
   `sync_identity_shm_mappings`). Marked (deleted) tenants and ILKs are left out, and with a
   marked ILK its channels and its identifiers; a disabled channel is there, with its flag. The
   vocabulary region is part of the layout and always empty: nothing fills it. The layout, with
@@ -304,10 +329,12 @@ Identity is created in two steps:
   again under its name) comes off at once and goes to the primary with its next frame. A delta's
   `IlkDelete` never removes a well-known system ILK, but one this replica holds retired: that is
   the operator's purge.
-- **The sync version is 2** (`IDENTITY_SYNC_VERSION`): a record carries its channels and its
-  identifiers apart. Each full-sync chunk and each delta states it, and a replica refuses a frame
+- **The sync version is 3** (`IDENTITY_SYNC_VERSION`): a record carries its channels and its
+  identifiers apart, and an alias when its ILK merged (`merged_at_ms`). A merge reaches a replica
+  as the merged ILK's delete, the staying ILK's record and its aliases, in that order. Each
+  full-sync chunk and each delta states it, and a replica refuses a frame
   of another version by its version, before it reads its shape (`check_sync_frame_version`): `the
-  primary speaks identity sync version <n>, this SY.identity version 2: the two hives run
+  primary speaks identity sync version <n>, this SY.identity version 3: the two hives run
   different releases`. A frame that states none, a heartbeat, passes.
 - **Replica to primary: its hive's system ILKs alone** (FINDINGS A-385, since 0.1.171). A
   replica writes no other ILK: every write answers `NOT_PRIMARY` there, so the rest of its store
@@ -320,7 +347,8 @@ Identity is created in two steps:
   (one whose node wrote its channel on the primary) stays out, as the primary holds it. The
   publish task keeps the latest set only, so a stream that was down sends the newest set, never a
   backlog.
-  The replica's alias GC stays local: the primary runs its own on the same expiry.
+  An alias is the primary's alone to write and to remove (a purge of the ILK that stays removes
+  its aliases): the replica takes both as deltas and drops none on its own.
 - **What the primary takes** (`replica_system_ilks_to_take`), on a stream of the authenticated
   hive only. It refuses a frame whole, with the warning `refused a replica's system-ILK frame
   whole`, when any record in it is not one of that hive's SY nodes' system ILKs exactly as the
@@ -474,8 +502,8 @@ sends no delta.
   that id, and the call is idempotent: an active virtual person with that id, of the same tenant
   and with the same names (trimmed, a blank company being none) and email (none being the same as
   none), answers the same; any other holder of the id (another tenant's, other names or another
-  email, a person who is not virtual, a node, a system ILK, a marked ILK, or an id an alias of a
-  merge still names) answers `ILK_ID_TAKEN`.
+  email, a person who is not virtual, a node, a system ILK, a marked ILK, or the id of an ILK
+  that merged into another, which its alias names with no end) answers `ILK_ID_TAKEN`.
   - **`email`**, the email the ED is born with
     ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §4, §5): trimmed and
     lowercased, one address of at most 256 bytes (`identifying_email`, `INVALID_REQUEST`
@@ -603,8 +631,10 @@ SY.admin, which stamps the tenant Cloud claims; the operator and Archi read it.
 - The structure is the ILK's document, at most 1 MiB, written as `legal-<uuid>_<hash16>.json` in
   the people folder like a person's; `ILK_GET` leaves it out and names its hash.
 - `ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?, emails?}` changes a registered
-  person's name, phones and other emails, each list whole; a contact who wrote first from one of the
-  emails merges into the person (FINDINGS A-503). The phones and the other emails are the person's
+  person's name, phones and other emails, each list whole; a contact of the tenant who wrote first
+  from one of the emails or of the phones merges into the person (FINDINGS A-503,
+  [ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8.2), each merge and the room for its
+  alias checked before anything changes (`ALIAS_TABLE_FULL`). The phones and the other emails are the person's
   `phone` and `email` identifiers in their tenant's scope, at most 5 of each; a new one is written
   with `source: edit`, and one the person holds keeps its record. Never the account's email, the
   key of the person's account, and never an ED's data.
@@ -683,13 +713,15 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
 
 ## State on disk
 
-- PostgreSQL `fluxbee_identity` (primary), schema version 9 (`IDENTITY_SCHEMA_VERSION`, named
-  `ich_and_identifiers`). SY.identity makes it whole in an empty database, in one transaction
+- PostgreSQL `fluxbee_identity` (primary), schema version 10 (`IDENTITY_SCHEMA_VERSION`, named
+  `one_person_one_ilk`). SY.identity makes it whole in an empty database, in one transaction
   with its version's row (`IDENTITY_SCHEMA_BASELINE`). Its tables:
   - `identity_tenants`;
   - `identity_ilks`, with `is_virtual`, `works_for`, `work_role`, `document` (JSONB) and
     `document_hash`, and no column for an email;
-  - `identity_ilk_aliases` and `identity_ilk_tenant_history`;
+  - `identity_ilk_aliases`: `old_ilk_id` (its key), `canonical_ilk_id`, `merged_at`. A merge
+    writes the staying ILK's rows, its aliases and the merged ILK's removal in one transaction;
+  - `identity_ilk_tenant_history`;
   - `identity_channels`: `ich_id` (its key), `ilk_id`, `channel_type`, `node`, `enabled`,
     `added_at`. No address;
   - `identity_identifiers`: its key is `(id_type, identifier_key, scope)`, where `identifier_key`

@@ -36,7 +36,7 @@ The release lists SY.identity and SY.cognition for the motherbee and worker role
 | Config | `0x4A534343` "JSCC" (`CONFIG_MAGIC`) | `CONFIG_VERSION` 2 | 370,944 B |
 | LSA | `0x4A534C41` "JSLA" (`LSA_MAGIC`) | `LSA_VERSION` 3 | 672,000 B |
 | OPA | `0x4A534F50` "JSOP" (`OPA_MAGIC`) | `OPA_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
-| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 8 | by limits; 35,750,080 B with SY.identity's defaults |
+| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 9 | by limits; 35,750,080 B with SY.identity's defaults |
 | Memory | `0x4A534D4D` "JSMM" (`MEMORY_MAGIC`) | `MEMORY_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
 
 Sizes follow from the `#[repr(C)]` structs and the `layout_*` functions, which start every section
@@ -298,8 +298,9 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 | aliases | `IlkAliasEntry` (64 B) | `max_ilk_aliases` | 34,275,520 |
 | vocabulary | `VocabularyEntry` (232 B) | `max_vocabulary` | 34,799,808 |
 
-The region is version 8 (`IDENTITY_VERSION`): a channel holds no address, and a person's
-identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §11.1).
+The region is version 9 (`IDENTITY_VERSION`). Since version 8 a channel holds no address, and a
+person's identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md)
+§11.1); since version 9 an alias has no end, and its entry holds when its ILK merged (§11.2).
 
 - **Limits.** SY.identity reads them from `hive.yaml` (`identity.max_ilks`, `max_tenants`,
   `max_vocabulary`, `max_ilk_aliases`); defaults 8,192, 1,024, 4,096 and `max_ilks`
@@ -374,7 +375,10 @@ identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifier
   - The chain: an ILK's entry names its first identifier and each identifier the next, so a
     reader gets an ILK's identifiers in SY.identity's order without a scan (`identifier_chain`).
     One key is in one slot, so it names one ILK.
-- `IlkAliasEntry`: `old_ilk_id` → `canonical_ilk_id` until `expires_at` (epoch ms), `flags`.
+- `IlkAliasEntry`: `old_ilk_id` → `canonical_ilk_id`, the ILK that stays, with `merged_at` (epoch
+  ms) and `flags`. An ILK merged into another has no `IlkEntry`: its alias is what is left of it,
+  with no end, and it points at an ILK that stays, so a reader follows it in one step. A reader
+  finds it by a scan of the entries in use.
 - `VocabularyEntry`: `tag`, `category`, `flags`, `description`, `created_at`, `deprecated_at`.
   SY.identity writes this section empty (`sync_identity_shm_mappings`).
 
@@ -409,7 +413,12 @@ identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifier
   - the ILKs, the channels and every ILK's identifiers in one read
     (`read_identity_directory_from_*`);
   - ILK and tenant existence and status, ILK by handler node or by id, the aliases, the region's
-    `seq`.
+    `seq`;
+  - who is who among the ILKs somebody kept: the ILK an id answers (`canonical_ilk_from_*`),
+    whether two are one person (`same_person_from_*`), a person's names (`person_names_from_*`),
+    and every alias in one read (`read_ilk_aliases_from_*`, `IlkAliases`). The reads by ILK
+    (`find_ilk_by_id_from_*`, `identifiers_of_from_*`, `ilk_exists_in_*`, the directory's) follow
+    the alias.
 
   Its users include the IO nodes, the AI node runners, SY.admin, SY.cloud, SY.cognition,
   SY.orchestrator, SY.storage and SY.vault. It refuses a region of another version. A region that
@@ -517,7 +526,10 @@ every other hive's SY.cognition write its own empty (`cognition_clear`).
   `go/fluxbee-go-sdk/testdata/identity_layout/ilk_entry.json`, which the tests of all three copies
   read. The channels' and the identifiers' tables (sizes, offsets, flags, scopes, sources, the room
   per ILK and hash values) are in `identifier_entry.json` beside it, which the tests of the two
-  Rust copies read: the Go SDK reads neither table.
+  Rust copies read: the Go SDK reads neither table, and holds their sizes to find the aliases'
+  table after them. The aliases' table (its size and offsets, where the header keeps its count and
+  its room, and one region's offsets) is in `alias_entry.json`, which the tests of all three
+  copies read.
 - OPA and router header: `go/sy-opa-rules/main.go` hard-codes `opaHeaderSize = 192`, the offsets in
   `writeHeader`, the `RouterHeader` struct and `routerVersion = 2`.
 - Keep `compute_identifier_hash` identical in `src/shm/mod.rs` and in the Rust SDK.

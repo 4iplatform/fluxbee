@@ -30,9 +30,9 @@ pub const MSG_TNT_UPDATE: &str = "TNT_UPDATE";
 pub const MSG_TNT_SET_SPONSOR: &str = "TNT_SET_SPONSOR";
 pub const MSG_IDENTITY_METRICS: &str = "IDENTITY_METRICS";
 const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// `src/shm/mod.rs` `IDENTITY_VERSION`: 8 since a channel holds no address and a person's
-/// identifiers have a table of their own (docs/ich-and-identifiers-v1.md §11.1).
-const IDENTITY_VERSION: u32 = 8;
+/// `src/shm/mod.rs` `IDENTITY_VERSION`: 9 since an alias has no end and its entry holds when its
+/// ILK merged (docs/ich-and-identifiers-v1.md §11.2).
+const IDENTITY_VERSION: u32 = 9;
 const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 const REGION_ALIGNMENT: usize = 64;
@@ -150,18 +150,87 @@ pub struct IdentityIlkSnapshot {
     pub ilks: Vec<IdentityIlkOption>,
 }
 
-/// An ILK merged into another (a registration's merge, `update_person`'s): while the alias lasts its
-/// id answers the ILK it merged into, and its own record, a nameless `temporary`, stays among the
-/// region's ILKs; when the alias ends SY.identity marks it deleted. Not one of its tenant's people
-/// meanwhile, so a listing of them leaves it out (FINDINGS A-507).
+/// An ILK merged into another (a registration's merge, `update_person`'s): from then on its id
+/// answers the ILK it merged into, with no end, and identity holds no record of its own for it
+/// (docs/ich-and-identifiers-v1.md §8). Who kept the merged id compares through the alias
+/// (`canonical_ilk_from_*`, `same_person_from_*`, `person_names_from_*`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IdentityIlkAlias {
     /// The merged ILK, `ilk:<uuid>`.
     pub old_ilk_id: String,
-    /// The ILK it merged into, `ilk:<uuid>`.
+    /// The ILK it merged into, the one that stays, `ilk:<uuid>`.
     pub canonical_ilk_id: String,
-    /// When the alias ends, in Unix milliseconds.
-    pub expires_at_ms: u64,
+    /// When it merged, in Unix milliseconds.
+    pub merged_at_ms: u64,
+}
+
+/// The ILKs merged into another, read at once: who is who among the ILKs somebody kept
+/// (docs/ich-and-identifiers-v1.md §8.4). Each merged ILK's id with the id of the ILK that stays,
+/// both `ilk:<uuid>` in lower case. The one comparison for who kept an ILK (a case's person, a
+/// conversation's): nobody rewrites the ILK it kept, and an alias has no end. With none, an ILK is
+/// itself alone.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct IlkAliases(std::collections::BTreeMap<String, String>);
+
+impl IlkAliases {
+    /// With `old` merged into `stays`.
+    pub fn insert(&mut self, old: &str, stays: &str) {
+        self.0.insert(
+            old.trim().to_ascii_lowercase(),
+            stays.trim().to_ascii_lowercase(),
+        );
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The ILK an id answers: the one a merged ILK points to, else the id itself, in lower case as
+    /// identity writes it. One step: SY.identity writes an alias again when the ILK it points to
+    /// merges.
+    pub fn canonical(&self, ilk_id: &str) -> String {
+        let wanted = ilk_id.trim().to_ascii_lowercase();
+        match self.0.get(&wanted) {
+            Some(canonical) => canonical.clone(),
+            None => wanted,
+        }
+    }
+
+    /// Whether two ILK ids are one person: the same ILK, or one merged into the other, or both
+    /// into a third.
+    pub fn same_person(&self, ilk_id: &str, other: &str) -> bool {
+        self.canonical(ilk_id) == self.canonical(other)
+    }
+
+    /// A person's names: the ILK that stays, then every ILK merged into it. For a query over what
+    /// was kept under any of them.
+    pub fn names_of(&self, ilk_id: &str) -> Vec<String> {
+        let canonical = self.canonical(ilk_id);
+        let merged: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, target)| **target == canonical)
+            .map(|(old, _)| old.clone())
+            .collect();
+        let mut names = vec![canonical];
+        names.extend(merged);
+        names
+    }
+}
+
+impl FromIterator<IdentityIlkAlias> for IlkAliases {
+    fn from_iter<T: IntoIterator<Item = IdentityIlkAlias>>(aliases: T) -> Self {
+        let mut held = Self::default();
+        for alias in aliases {
+            held.insert(&alias.old_ilk_id, &alias.canonical_ilk_id);
+        }
+        held
+    }
 }
 
 /// A channel: what a node connects (a mailbox, a Slack app, Fluxbee Cloud's door), of the ILK that
@@ -195,8 +264,9 @@ pub struct PersonIdentifier {
 }
 
 /// What identity's shared memory holds of people and channels, read at once: the ILKs, the channels
-/// nodes connect, and each ILK's identifiers. For a reader that lists them or looks several things
-/// up in one go; one lookup has its own function (`who_writes_from_*`, `identifiers_of_from_*`).
+/// nodes connect, each ILK's identifiers, and the ILKs merged into another. For a reader that lists
+/// them or looks several things up in one go; one lookup has its own function (`who_writes_from_*`,
+/// `identifiers_of_from_*`, `same_person_from_*`).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IdentityDirectory {
     #[serde(default)]
@@ -206,21 +276,41 @@ pub struct IdentityDirectory {
     /// Each ILK's identifiers, under its id (`ilk:<uuid>`, in lower case), in identity's order.
     #[serde(default)]
     pub identifiers: std::collections::BTreeMap<String, Vec<PersonIdentifier>>,
+    /// The ILKs merged into another (`IlkAliases`). An alias has no end
+    /// (docs/ich-and-identifiers-v1.md §8).
+    #[serde(default, skip_serializing_if = "IlkAliases::is_empty")]
+    pub aliases: IlkAliases,
 }
 
 impl IdentityDirectory {
-    /// One ILK, by its id.
-    pub fn ilk(&self, ilk_id: &str) -> Option<&IdentityIlkOption> {
-        let wanted = ilk_id.trim();
-        self.ilks
-            .iter()
-            .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(wanted))
+    /// The ILK an id answers (`IlkAliases::canonical`).
+    pub fn canonical(&self, ilk_id: &str) -> String {
+        self.aliases.canonical(ilk_id)
     }
 
-    /// An ILK's identifiers, in identity's order; none for an ILK that has none.
+    /// Whether two ILK ids are one person (`IlkAliases::same_person`).
+    pub fn same_person(&self, ilk_id: &str, other: &str) -> bool {
+        self.aliases.same_person(ilk_id, other)
+    }
+
+    /// A person's names (`IlkAliases::names_of`).
+    pub fn names_of(&self, ilk_id: &str) -> Vec<String> {
+        self.aliases.names_of(ilk_id)
+    }
+
+    /// One ILK, by its id or by the id of an ILK merged into it.
+    pub fn ilk(&self, ilk_id: &str) -> Option<&IdentityIlkOption> {
+        let wanted = self.canonical(ilk_id);
+        self.ilks
+            .iter()
+            .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(&wanted))
+    }
+
+    /// An ILK's identifiers, in identity's order; none for an ILK that has none. A merged ILK's id
+    /// gives the ones of the ILK that stays, which took its own.
     pub fn identifiers_of(&self, ilk_id: &str) -> &[PersonIdentifier] {
         self.identifiers
-            .get(&ilk_id.trim().to_ascii_lowercase())
+            .get(&self.canonical(ilk_id))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -555,6 +645,7 @@ struct IdentifierEntry {
 const _: () = {
     assert!(std::mem::size_of::<IchEntry>() == 208);
     assert!(std::mem::size_of::<IdentifierEntry>() == 344);
+    assert!(std::mem::size_of::<IlkAliasEntry>() == 64);
     assert!(std::mem::offset_of!(IdentifierEntry, tenant_id) == 296);
     assert!(std::mem::offset_of!(IdentifierEntry, next) == 340);
 };
@@ -622,12 +713,15 @@ impl IdentifierKey {
     }
 }
 
+/// An ILK merged into another, as `src/shm/mod.rs` `IlkAliasEntry` writes it
+/// (go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json holds it for the three copies).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct IlkAliasEntry {
     old_ilk_id: [u8; 16],
     canonical_ilk_id: [u8; 16],
-    expires_at: u64,
+    /// When it merged, in Unix milliseconds.
+    merged_at: u64,
     flags: u16,
     _reserved: [u8; 22],
 }
@@ -811,8 +905,8 @@ pub fn identifier_holder_from_hive_id(
 }
 
 /// An ILK's identifiers, in identity's order: where an IO writes to someone
-/// (`identifier_to_write_to` picks one). An empty list for an ILK the SHM does not hold, or one
-/// with none.
+/// (`identifier_to_write_to` picks one). A merged ILK's id gives the ones of the ILK that stays. An
+/// empty list for an ILK the SHM does not hold, or one with none.
 pub fn identifiers_of_from_shm_name(
     identity_shm_name: &str,
     ilk_id: &str,
@@ -924,7 +1018,8 @@ pub fn tenant_status_in_hive_config(
     tenant_status_in_hive_id(&hive_id, tenant_id)
 }
 
-/// Check whether an ILK exists in identity SHM by canonical ilk id (`ilk:<uuid>`).
+/// Check whether an ILK exists in identity SHM by its id (`ilk:<uuid>`), or by the id of an ILK
+/// merged into it.
 pub fn ilk_exists_in_shm_name(
     identity_shm_name: &str,
     ilk_id: &str,
@@ -957,7 +1052,7 @@ pub fn ilk_exists_in_hive_config(
     ilk_exists_in_hive_id(&hive_id, ilk_id)
 }
 
-/// The ILKs, the channels and every ILK's identifiers of identity SHM, in one read
+/// The ILKs, the channels, every ILK's identifiers and the merged ILKs of identity SHM, in one read
 /// (`IdentityDirectory`).
 pub fn read_identity_directory_from_shm_name(
     identity_shm_name: &str,
@@ -1021,10 +1116,8 @@ pub fn list_ilks_from_hive_config(
     list_ilks_from_hive_id(&hive_id)
 }
 
-/// The ILKs merged into another while their aliases last, from identity SHM (FINDINGS A-507): a
-/// listing of a tenant's people leaves them out, as SY.identity's own listings do. Every active
-/// entry, its end included: SY.identity drops an alias, and marks its ILK deleted, at its next
-/// sweep after the end.
+/// The ILKs merged into another, from identity SHM: every alias, each with the ILK that stays and
+/// when it merged. An alias has no end; it goes only when the ILK it points to is purged.
 pub fn list_ilk_aliases_from_shm_name(
     identity_shm_name: &str,
 ) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
@@ -1038,6 +1131,24 @@ pub fn list_ilk_aliases_from_hive_id(
 ) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
     let shm_name = identity_shm_name_for_hive(hive_id)?;
     list_ilk_aliases_from_shm_name(&shm_name)
+}
+
+/// Who is who among the ILKs somebody kept, in one read of identity SHM (`IlkAliases`): for a
+/// reader that compares several ILKs in one go, as an ED's cases do. One comparison has its own
+/// function (`same_person_from_*`).
+pub fn read_ilk_aliases_from_shm_name(
+    identity_shm_name: &str,
+) -> Result<IlkAliases, IdentityShmError> {
+    Ok(list_ilk_aliases_from_shm_name(identity_shm_name)?
+        .into_iter()
+        .collect())
+}
+
+/// Who is who among the ILKs somebody kept, in one hive's identity SHM
+/// (`read_ilk_aliases_from_shm_name`).
+pub fn read_ilk_aliases_from_hive_id(hive_id: &str) -> Result<IlkAliases, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    read_ilk_aliases_from_shm_name(&shm_name)
 }
 
 /// Resolve one active ILK by its handler node name.
@@ -1075,20 +1186,87 @@ pub fn find_ilk_by_handler_node_from_hive_config(
     find_ilk_by_handler_node_from_hive_id(&hive_id, handler_node)
 }
 
-/// Resolve one active ILK by its id (`ilk:<uuid>`): its type and display name among the rest.
+/// The ILK a person's id answers (docs/ich-and-identifiers-v1.md §8.4): the one a merged ILK
+/// points to, else the id itself, `ilk:<uuid>` in lower case. It does not say that the ILK exists.
+/// For who kept an ILK and writes to it later: the message goes to the ILK that stays.
+pub fn canonical_ilk_from_shm_name(
+    identity_shm_name: &str,
+    ilk_id: &str,
+) -> Result<String, IdentityShmError> {
+    let ilk = parse_prefixed_uuid(ilk_id, "ilk")?.into_bytes();
+    let canonical = open_identity_shm_reader(identity_shm_name)?.canonical_ilk(ilk)?;
+    Ok(prefixed_uuid_from_bytes("ilk", canonical))
+}
+
+/// The ILK a person's id answers, in one hive's identity SHM (`canonical_ilk_from_shm_name`).
+pub fn canonical_ilk_from_hive_id(hive_id: &str, ilk_id: &str) -> Result<String, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    canonical_ilk_from_shm_name(&shm_name, ilk_id)
+}
+
+/// Whether two ILK ids are one person (docs/ich-and-identifiers-v1.md §8.4): the same ILK, or one
+/// merged into the other, or both into a third. The one comparison for who kept an ILK: a case's
+/// person, a conversation's, the person a workflow waits for. Two equal ids are one person without
+/// reading the SHM.
+pub fn same_person_from_shm_name(
+    identity_shm_name: &str,
+    ilk_id: &str,
+    other: &str,
+) -> Result<bool, IdentityShmError> {
+    let ilk = parse_prefixed_uuid(ilk_id, "ilk")?.into_bytes();
+    let other = parse_prefixed_uuid(other, "ilk")?.into_bytes();
+    if ilk == other {
+        return Ok(true);
+    }
+    let reader = open_identity_shm_reader(identity_shm_name)?;
+    let (ilk, other) = reader.canonical_ilks(ilk, other)?;
+    Ok(ilk == other)
+}
+
+/// Whether two ILK ids are one person, in one hive's identity SHM (`same_person_from_shm_name`).
+pub fn same_person_from_hive_id(
+    hive_id: &str,
+    ilk_id: &str,
+    other: &str,
+) -> Result<bool, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    same_person_from_shm_name(&shm_name, ilk_id, other)
+}
+
+/// A person's names (docs/ich-and-identifiers-v1.md §8.4): the ILK that stays, then every ILK
+/// merged into it, each `ilk:<uuid>` in lower case. For a query over what was kept under any of
+/// them, since nobody rewrites the ILK it kept. An ILK nothing merged into gives itself alone.
+pub fn person_names_from_shm_name(
+    identity_shm_name: &str,
+    ilk_id: &str,
+) -> Result<Vec<String>, IdentityShmError> {
+    let ilk = parse_prefixed_uuid(ilk_id, "ilk")?.into_bytes();
+    let names = open_identity_shm_reader(identity_shm_name)?.person_names(ilk)?;
+    Ok(names
+        .into_iter()
+        .map(|name| prefixed_uuid_from_bytes("ilk", name))
+        .collect())
+}
+
+/// A person's names, in one hive's identity SHM (`person_names_from_shm_name`).
+pub fn person_names_from_hive_id(
+    hive_id: &str,
+    ilk_id: &str,
+) -> Result<Vec<String>, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    person_names_from_shm_name(&shm_name, ilk_id)
+}
+
+/// Resolve one active ILK by its id (`ilk:<uuid>`), or by the id of an ILK merged into it: its type
+/// and display name among the rest. `None` for a text that is no ILK id.
 pub fn find_ilk_by_id_from_shm_name(
     identity_shm_name: &str,
     ilk_id: &str,
 ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
-    let wanted = ilk_id.trim();
-    if wanted.is_empty() {
+    let Ok(wanted) = parse_prefixed_uuid(ilk_id, "ilk") else {
         return Ok(None);
-    }
-    let snapshot = list_ilks_from_shm_name(identity_shm_name)?;
-    Ok(snapshot
-        .ilks
-        .into_iter()
-        .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(wanted)))
+    };
+    open_identity_shm_reader(identity_shm_name)?.ilk_by_id(wanted.into_bytes())
 }
 
 /// Resolve one active ILK by its id for one hive.
@@ -1252,6 +1430,32 @@ impl IdentityShmReader {
         let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
             .ok_or(IdentityShmError::InvalidShmHeader)?;
         read_ilk_aliases_from_region(header, self.mmap.as_ref(), &self.layout)
+    }
+
+    fn canonical_ilk(&self, ilk_id: [u8; 16]) -> Result<[u8; 16], IdentityShmError> {
+        Ok(self.canonical_ilks(ilk_id, ilk_id)?.0)
+    }
+
+    fn canonical_ilks(
+        &self,
+        ilk_id: [u8; 16],
+        other: [u8; 16],
+    ) -> Result<([u8; 16], [u8; 16]), IdentityShmError> {
+        let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
+            .ok_or(IdentityShmError::InvalidShmHeader)?;
+        read_canonical_ilks(header, self.mmap.as_ref(), &self.layout, ilk_id, other)
+    }
+
+    fn person_names(&self, ilk_id: [u8; 16]) -> Result<Vec<[u8; 16]>, IdentityShmError> {
+        let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
+            .ok_or(IdentityShmError::InvalidShmHeader)?;
+        read_person_names(header, self.mmap.as_ref(), &self.layout, ilk_id)
+    }
+
+    fn ilk_by_id(&self, ilk_id: [u8; 16]) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+        let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
+            .ok_or(IdentityShmError::InvalidShmHeader)?;
+        read_ilk_by_id(header, self.mmap.as_ref(), &self.layout, ilk_id)
     }
 
     fn identifier_holder(
@@ -1440,6 +1644,82 @@ fn identifier_table<'a>(
     .ok_or(IdentityShmError::InvalidShmHeader)
 }
 
+/// The alias entries the region uses.
+fn used_aliases<'a>(
+    header: &IdentityHeader,
+    mmap: &'a [u8],
+    layout: &IdentityRegionLayout,
+) -> Result<&'a [IlkAliasEntry], IdentityShmError> {
+    let max_aliases = layout.limits.max_ilk_aliases as usize;
+    let aliases = read_slice::<IlkAliasEntry>(mmap, layout.ilk_alias_offset, max_aliases)
+        .ok_or(IdentityShmError::InvalidShmHeader)?;
+    Ok(&aliases[..usize::min(header.ilk_alias_count as usize, max_aliases)])
+}
+
+/// The ILK an id answers among `aliases`: the one its alias points to, else the id itself. One
+/// step: SY.identity writes an alias again when the ILK it points to merges.
+fn canonical_in(aliases: &[IlkAliasEntry], ilk_id: [u8; 16]) -> [u8; 16] {
+    aliases
+        .iter()
+        .find(|alias| alias.flags & FLAG_ACTIVE != 0 && alias.old_ilk_id == ilk_id)
+        .map(|alias| alias.canonical_ilk_id)
+        .unwrap_or(ilk_id)
+}
+
+/// The ILKs two ids answer, in one read.
+fn read_canonical_ilks(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+    other: [u8; 16],
+) -> Result<([u8; 16], [u8; 16]), IdentityShmError> {
+    read_unchanged(header, "an ILK's alias", || {
+        let aliases = used_aliases(header, mmap, layout)?;
+        Ok((canonical_in(aliases, ilk_id), canonical_in(aliases, other)))
+    })
+}
+
+/// A person's names: the ILK that stays, then every ILK merged into it, in the table's order.
+fn read_person_names(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+) -> Result<Vec<[u8; 16]>, IdentityShmError> {
+    read_unchanged(header, "a person's names", || {
+        let aliases = used_aliases(header, mmap, layout)?;
+        let canonical = canonical_in(aliases, ilk_id);
+        let mut names = vec![canonical];
+        names.extend(
+            aliases
+                .iter()
+                .filter(|alias| {
+                    alias.flags & FLAG_ACTIVE != 0 && alias.canonical_ilk_id == canonical
+                })
+                .map(|alias| alias.old_ilk_id),
+        );
+        Ok(names)
+    })
+}
+
+/// One active ILK, by its id or by the id of an ILK merged into it.
+fn read_ilk_by_id(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+    let found = read_unchanged(header, "an ILK", || {
+        let ilk_id = canonical_in(used_aliases(header, mmap, layout)?, ilk_id);
+        Ok(used_ilks(header, mmap, layout)?
+            .iter()
+            .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == ilk_id)
+            .copied())
+    })?;
+    Ok(found.as_ref().map(identity_ilk_option_from_entry))
+}
+
 /// The active ILK that holds one of `keys`: the first of them the table holds.
 fn read_identifier_holder(
     header: &IdentityHeader,
@@ -1463,7 +1743,8 @@ fn read_identifier_holder(
     })
 }
 
-/// An active ILK's identifiers, in the order its entry reaches them.
+/// An active ILK's identifiers, in the order its entry reaches them. A merged ILK's id gives the
+/// ones of the ILK that stays.
 fn read_identifiers_of(
     header: &IdentityHeader,
     mmap: &[u8],
@@ -1471,6 +1752,7 @@ fn read_identifiers_of(
     ilk_id: [u8; 16],
 ) -> Result<Vec<PersonIdentifier>, IdentityShmError> {
     let held = read_unchanged(header, "an ILK's identifiers", || {
+        let ilk_id = canonical_in(used_aliases(header, mmap, layout)?, ilk_id);
         let table = identifier_table(mmap, layout)?;
         Ok(used_ilks(header, mmap, layout)?
             .iter()
@@ -1481,13 +1763,13 @@ fn read_identifiers_of(
     Ok(held.iter().map(person_identifier_from_entry).collect())
 }
 
-/// The active ILKs, the active channels and each of those ILKs' identifiers.
+/// The active ILKs, the active channels, each of those ILKs' identifiers and the merged ILKs.
 fn read_directory(
     header: &IdentityHeader,
     mmap: &[u8],
     layout: &IdentityRegionLayout,
 ) -> Result<IdentityDirectory, IdentityShmError> {
-    let (ilks, ichs, identifiers) = read_unchanged(header, "the directory", || {
+    let (ilks, ichs, identifiers, aliases) = read_unchanged(header, "the directory", || {
         let table = identifier_table(mmap, layout)?;
         let ilks: Vec<IlkEntry> = used_ilks(header, mmap, layout)?
             .iter()
@@ -1503,9 +1785,14 @@ fn read_directory(
             .iter()
             .map(|ilk| identifier_chain(table, ilk))
             .collect();
-        Ok((ilks, ichs, identifiers))
+        let aliases: Vec<IlkAliasEntry> = used_aliases(header, mmap, layout)?
+            .iter()
+            .filter(|entry| entry.flags & FLAG_ACTIVE != 0)
+            .copied()
+            .collect();
+        Ok((ilks, ichs, identifiers, aliases))
     })?;
-    Ok(build_directory(&ilks, &ichs, &identifiers))
+    Ok(build_directory(&ilks, &ichs, &identifiers, &aliases))
 }
 
 fn read_ilk_options_from_region(
@@ -1562,11 +1849,7 @@ fn read_ilk_aliases_from_region(
         }
         atomic::fence(Ordering::Acquire);
 
-        let max_aliases = layout.limits.max_ilk_aliases as usize;
-        let used = usize::min(header.ilk_alias_count as usize, max_aliases);
-        let entries = read_slice::<IlkAliasEntry>(mmap, layout.ilk_alias_offset, max_aliases)
-            .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let snapshot = entries[..used]
+        let snapshot = used_aliases(header, mmap, layout)?
             .iter()
             .filter(|entry| entry.flags & FLAG_ACTIVE != 0)
             .copied()
@@ -1580,7 +1863,7 @@ fn read_ilk_aliases_from_region(
                 .map(|entry| IdentityIlkAlias {
                     old_ilk_id: prefixed_uuid_from_bytes("ilk", entry.old_ilk_id),
                     canonical_ilk_id: prefixed_uuid_from_bytes("ilk", entry.canonical_ilk_id),
-                    expires_at_ms: entry.expires_at,
+                    merged_at_ms: entry.merged_at,
                 })
                 .collect());
         }
@@ -1647,12 +1930,10 @@ fn read_ilk_exists_from_region(
         }
         atomic::fence(Ordering::Acquire);
 
-        let max_ilks = usize::min(header.ilk_count as usize, layout.limits.max_ilks as usize);
-        let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, layout.limits.max_ilks as usize)
-            .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let exists = ilks[..max_ilks]
+        let wanted = canonical_in(used_aliases(header, mmap, layout)?, ilk_id);
+        let exists = used_ilks(header, mmap, layout)?
             .iter()
-            .any(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == ilk_id);
+            .any(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == wanted);
 
         atomic::fence(Ordering::Acquire);
         let s2 = header.seq.load(Ordering::Acquire);
@@ -1899,8 +2180,15 @@ fn build_directory(
     ilks: &[IlkEntry],
     ichs: &[IchEntry],
     identifiers: &[Vec<IdentifierEntry>],
+    aliases: &[IlkAliasEntry],
 ) -> IdentityDirectory {
     let mut directory = IdentityDirectory::default();
+    for alias in aliases {
+        directory.aliases.insert(
+            &prefixed_uuid_from_bytes("ilk", alias.old_ilk_id),
+            &prefixed_uuid_from_bytes("ilk", alias.canonical_ilk_id),
+        );
+    }
     for (ilk, held) in ilks.iter().zip(identifiers) {
         let ilk = identity_ilk_option_from_entry(ilk);
         if !held.is_empty() {
@@ -2160,7 +2448,7 @@ mod tests {
                 node: "IO.mail.ed4qm7k2xa@worker1".to_string(),
                 enabled: true,
             }],
-            identifiers: std::collections::BTreeMap::new(),
+            ..IdentityDirectory::default()
         };
         directory.identifiers.insert(
             LAURA.to_string(),
@@ -2551,6 +2839,78 @@ mod tests {
             .is_none());
         // The bit is not one the node, route and hive tables use.
         assert_eq!(ILK_FLAG_VIRTUAL & 0x001f, 0);
+    }
+
+    /// The alias table as its three copies read it, and where a region's tables start
+    /// (go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json).
+    #[test]
+    fn the_alias_layout_matches_the_fixture_shared_with_src_shm_and_go() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json");
+        let raw = std::fs::read_to_string(path).expect("read the layout");
+        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("decode the layout");
+        let check = |section: &serde_json::Value, offsets: &[(&str, usize)]| {
+            assert_eq!(
+                section.as_object().expect("offsets").len(),
+                offsets.len(),
+                "{section}"
+            );
+            for (field, offset) in offsets {
+                assert_eq!(section[*field], serde_json::json!(offset), "{field}");
+            }
+        };
+        assert_eq!(fixture["version"], serde_json::json!(IDENTITY_VERSION));
+        assert_eq!(
+            fixture["alias_entry"]["size"],
+            serde_json::json!(size_of::<IlkAliasEntry>())
+        );
+        check(
+            &fixture["alias_entry"]["offsets"],
+            &[
+                (
+                    "old_ilk_id",
+                    std::mem::offset_of!(IlkAliasEntry, old_ilk_id),
+                ),
+                (
+                    "canonical_ilk_id",
+                    std::mem::offset_of!(IlkAliasEntry, canonical_ilk_id),
+                ),
+                ("merged_at", std::mem::offset_of!(IlkAliasEntry, merged_at)),
+                ("flags", std::mem::offset_of!(IlkAliasEntry, flags)),
+            ],
+        );
+        check(
+            &fixture["header"],
+            &[
+                (
+                    "ilk_alias_count",
+                    std::mem::offset_of!(IdentityHeader, ilk_alias_count),
+                ),
+                (
+                    "max_ilk_aliases",
+                    std::mem::offset_of!(IdentityHeader, max_ilk_aliases),
+                ),
+            ],
+        );
+        let limit = |name: &str| fixture["layout"][name].as_u64().expect("a limit") as usize;
+        let layout = layout_identity(IdentityRegionLimits {
+            max_ilks: limit("max_ilks") as u32,
+            max_tenants: limit("max_tenants") as u32,
+            max_vocabulary: 0,
+            max_ilk_aliases: limit("max_ilk_aliases") as u32,
+        });
+        check(
+            &fixture["layout"],
+            &[
+                ("max_tenants", limit("max_tenants")),
+                ("max_ilks", limit("max_ilks")),
+                ("max_ilk_aliases", limit("max_ilk_aliases")),
+                ("ilk_offset", layout.ilk_offset),
+                ("ich_offset", layout.ich_offset),
+                ("identifier_offset", layout.identifier_offset),
+                ("ilk_alias_offset", layout.ilk_alias_offset),
+            ],
+        );
     }
 
     /// The layout shared with `src/shm` (go/fluxbee-go-sdk/testdata/identity_layout): the channels'
@@ -3237,7 +3597,7 @@ mod tests {
         let merged = IlkAliasEntry {
             old_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440031"),
             canonical_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440030"),
-            expires_at: 1_765_700_000_000,
+            merged_at: 1_765_700_000_000,
             flags: FLAG_ACTIVE,
             _reserved: [0; 22],
         };
@@ -3273,9 +3633,157 @@ mod tests {
             vec![IdentityIlkAlias {
                 old_ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440031".to_string(),
                 canonical_ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440030".to_string(),
-                expires_at_ms: 1_765_700_000_000,
+                merged_at_ms: 1_765_700_000_000,
             }]
         );
+
+        // The comparison reads the same entries: a merged id answers the ILK that stays, and an
+        // inactive slot or one past the count is no alias.
+        let stays = uuid("550e8400-e29b-41d4-a716-446655440030");
+        let stranger = uuid("550e8400-e29b-41d4-a716-446655440099");
+        assert_eq!(
+            read_canonical_ilks(&header, &mmap, &layout, merged.old_ilk_id, stays).unwrap(),
+            (stays, stays)
+        );
+        assert_eq!(
+            read_canonical_ilks(
+                &header,
+                &mmap,
+                &layout,
+                inactive.old_ilk_id,
+                past_the_count.old_ilk_id
+            )
+            .unwrap(),
+            (inactive.old_ilk_id, past_the_count.old_ilk_id)
+        );
+        // A person's names, from either of them; an ILK nothing merged into is itself alone.
+        for name in [stays, merged.old_ilk_id] {
+            assert_eq!(
+                read_person_names(&header, &mmap, &layout, name).unwrap(),
+                vec![stays, merged.old_ilk_id]
+            );
+        }
+        assert_eq!(
+            read_person_names(&header, &mmap, &layout, stranger).unwrap(),
+            vec![stranger]
+        );
+    }
+
+    /// A merged ILK's id reads as the ILK that stays: by id, its identifiers, whether it exists,
+    /// and in the directory (docs/ich-and-identifiers-v1.md §8.4, §11.2 points 9 and 10).
+    #[test]
+    fn a_merged_ilks_id_reads_as_the_ilk_that_stays() {
+        const WROTE_FIRST: &str = "ilk:550e8400-e29b-41d4-a716-446655440041";
+        const WROTE_LATER: &str = "ilk:550e8400-e29b-41d4-a716-446655440042";
+        let limits = IdentityRegionLimits {
+            max_ilks: 2,
+            max_tenants: 1,
+            max_vocabulary: 0,
+            max_ilk_aliases: 2,
+        };
+        let layout = layout_identity(limits);
+        let tenant_a = parse_prefixed_uuid(TENANT_A, "tnt").unwrap().into_bytes();
+        let bytes = |ilk: &str| parse_prefixed_uuid(ilk, "ilk").unwrap().into_bytes();
+        let mut table = vec![free_slot(); limits.identifier_slots() as usize];
+        let mut pedro = ilk_entry(
+            PEDRO_IN_A,
+            TENANT_A,
+            "Pedro",
+            FLAG_ACTIVE,
+            SHM_REG_STATUS_COMPLETE,
+        );
+        put_identifier(
+            &mut table,
+            &mut pedro,
+            "email",
+            "pedro@acme.example",
+            IdentifierScope::Tenant(tenant_a),
+            SHM_IDENTIFIER_SOURCE_IO,
+            30,
+        );
+        let alias = |old: &str| IlkAliasEntry {
+            old_ilk_id: bytes(old),
+            canonical_ilk_id: pedro.ilk_id,
+            merged_at: 1_765_700_000_000,
+            flags: FLAG_ACTIVE,
+            _reserved: [0; 22],
+        };
+        let mut header = region_header(limits, 1, 0, 1);
+        header.ilk_alias_count = 2;
+        let mut mmap = vec![0u8; layout.total_len];
+        write_struct(&mut mmap, layout.header_offset, &header);
+        write_struct(&mut mmap, layout.ilk_offset, &pedro);
+        for (slot, entry) in table.iter().enumerate() {
+            write_struct(
+                &mut mmap,
+                layout.identifier_offset + slot * size_of::<IdentifierEntry>(),
+                entry,
+            );
+        }
+        for (index, old) in [WROTE_FIRST, WROTE_LATER].iter().enumerate() {
+            write_struct(
+                &mut mmap,
+                layout.ilk_alias_offset + index * size_of::<IlkAliasEntry>(),
+                &alias(old),
+            );
+        }
+
+        let pedros = vec![identifier(
+            "email",
+            "pedro@acme.example",
+            TENANT_A,
+            "io",
+            30,
+        )];
+        for name in [PEDRO_IN_A, WROTE_FIRST, WROTE_LATER] {
+            let found = read_ilk_by_id(&header, &mmap, &layout, bytes(name)).expect("a read");
+            assert_eq!(
+                found.map(|ilk| ilk.ilk_id).as_deref(),
+                Some(PEDRO_IN_A),
+                "{name}"
+            );
+            assert_eq!(
+                read_identifiers_of(&header, &mmap, &layout, bytes(name)).expect("a read"),
+                pedros,
+                "{name}"
+            );
+            assert!(read_ilk_exists_from_region(&header, &mmap, &layout, bytes(name)).unwrap());
+        }
+        assert!(read_ilk_by_id(&header, &mmap, &layout, bytes(LAURA))
+            .expect("a read")
+            .is_none());
+        assert!(!read_ilk_exists_from_region(&header, &mmap, &layout, bytes(LAURA)).unwrap());
+
+        let directory = read_directory(&header, &mmap, &layout).expect("a read");
+        assert_eq!(directory.ilks.len(), 1);
+        assert_eq!(directory.aliases.len(), 2);
+        assert_eq!(
+            directory.canonical(&WROTE_FIRST.to_ascii_uppercase()),
+            PEDRO_IN_A
+        );
+        assert_eq!(directory.canonical(LAURA), LAURA);
+        assert!(directory.same_person(WROTE_FIRST, WROTE_LATER));
+        assert!(directory.same_person(PEDRO_IN_A, WROTE_LATER));
+        assert!(!directory.same_person(LAURA, WROTE_LATER));
+        for name in [PEDRO_IN_A, WROTE_FIRST, WROTE_LATER] {
+            assert_eq!(
+                directory.names_of(name),
+                vec![PEDRO_IN_A, WROTE_FIRST, WROTE_LATER],
+                "{name}"
+            );
+            assert_eq!(
+                directory.ilk(name).map(|ilk| ilk.ilk_id.as_str()),
+                Some(PEDRO_IN_A),
+                "{name}"
+            );
+            assert_eq!(directory.identifiers_of(name), pedros.as_slice(), "{name}");
+            assert_eq!(
+                directory.identifier_of(name, "email", TENANT_A),
+                Some("pedro@acme.example"),
+                "{name}"
+            );
+        }
+        assert_eq!(directory.names_of(LAURA), vec![LAURA]);
     }
 
     fn encode_fixed<const N: usize>(value: &str) -> [u8; N] {

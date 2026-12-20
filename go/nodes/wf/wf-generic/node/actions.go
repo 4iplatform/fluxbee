@@ -63,10 +63,30 @@ type ActionContext struct {
 	// SelfILK is the WF node's own ILK (FLUXBEE_NODE_ILK_ID): with the node's name, the writer its
 	// own messages name (docs/cognition-hands-v1.md §5).
 	SelfILK string
+	// People is how an instance's person is compared and named once identity merged their ILKs
+	// (personView); nil takes each ILK as itself alone.
+	People personView
 	// TransitionActions are the kinds of action the step a send belongs to runs, in order: a
 	// transition's exit, own and entry actions (RunTransition), else the actions run together
 	// (runActions). The WF's entry in the message's trace names them (traceNote).
 	TransitionActions []string
+}
+
+// samePerson reports whether two ILKs are one person, through People; by their text with none.
+func (actx ActionContext) samePerson(ilk, other string) bool {
+	if actx.People == nil {
+		return ilk == other
+	}
+	return actx.People.samePerson(ilk, other)
+}
+
+// staying is the ILK the person an instance kept answers now, through People: what the WF's own
+// messages name, while the instance keeps the ILK it started with.
+func (actx ActionContext) staying(ilk string) string {
+	if actx.People == nil || ilk == "" {
+		return ilk
+	}
+	return actx.People.staying(ilk)
 }
 
 // executeAction executes a single action definition. Its error goes to the caller (runActions),
@@ -214,9 +234,9 @@ func execSendMessage(ctx context.Context, action ActionDefinition, inst *WFInsta
 	}
 	switch {
 	case inst.personsIO(action.Target):
-		inst.toPerson(&msg.Meta)
+		inst.toPerson(&msg.Meta, actx)
 	case !wfcel.IsIO(action.Target):
-		if person := inst.PersonILK; person != "" {
+		if person := actx.staying(inst.PersonILK); person != "" {
 			msg.Meta.SrcIlk = &person
 		}
 		if ich := inst.PersonICH; ich != "" {
@@ -237,9 +257,10 @@ func (inst *WFInstance) personsIO(target string) bool {
 // toPerson names the instance's person on meta, a message to the person's IO node (FINDINGS A-139):
 // the person as its dst_ilk, and the person's channel as its ich, none when the person's message had
 // none. A forwarded message loses those of whoever it answered: an agent answers whoever spoke, on the
-// channel they spoke from. Without a person it changes nothing.
-func (inst *WFInstance) toPerson(meta *sdk.Meta) {
-	person, ich := inst.PersonILK, inst.PersonICH
+// channel they spoke from. Without a person it changes nothing. The person is named by the ILK that
+// stays, when identity merged the one the instance kept (ActionContext.staying).
+func (inst *WFInstance) toPerson(meta *sdk.Meta, actx ActionContext) {
+	person, ich := actx.staying(inst.PersonILK), inst.PersonICH
 	if person == "" {
 		return
 	}
@@ -297,7 +318,7 @@ func execForward(ctx context.Context, action ActionDefinition, inst *WFInstance,
 	meta.Context = contextRaw
 	switch {
 	case inst.personsIO(action.Target):
-		inst.toPerson(&meta)
+		inst.toPerson(&meta, actx)
 	case wfcel.IsIO(action.Target):
 		meta.DstIlk, meta.Ich = nil, nil
 	}

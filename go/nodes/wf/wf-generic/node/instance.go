@@ -269,7 +269,7 @@ func (inst *WFInstance) RunTransition(ctx context.Context, event sdk.Message, ac
 	if startsATrigger(event, actx.Dispatcher.NodeL2Name()) {
 		inst.calls = agentCalls{}
 	}
-	inst.notePerson(event)
+	inst.notePerson(event, actx)
 
 	// Find the current state definition
 	stateDef := inst.findState(inst.CurrentState)
@@ -409,13 +409,15 @@ func (inst *WFInstance) RunTransition(ctx context.Context, event sdk.Message, ac
 // single person, and its person goes, the node's log says so once, and the event's commit writes it.
 // The WF's own messages carry none from then on: an agent binds per-person state to a message's
 // src_ilk, and the first writer's would mix with the others'. A message from any other node never
-// counts: an agent, or the team's IO node, even when start_from names it too.
-func (inst *WFInstance) notePerson(event sdk.Message) {
+// counts: an agent, or the team's IO node, even when start_from names it too. The same person is
+// the ILK the instance kept or one identity merged with it (ActionContext.samePerson): a person who
+// registers goes on as the instance's person, under the ILK it keeps.
+func (inst *WFInstance) notePerson(event sdk.Message, actx ActionContext) {
 	if inst.PersonILK == "" && inst.PersonICH == "" {
 		return
 	}
 	writer := derefStringPtr(event.Meta.SrcIlk)
-	if writer == "" || writer == inst.PersonILK || event.SourceL2Name() != inst.PersonIO {
+	if writer == "" || event.SourceL2Name() != inst.PersonIO || actx.samePerson(writer, inst.PersonILK) {
 		return
 	}
 	log.Printf("instance %s: more than one person writes on thread %s (%s, now %s): the instance has no single person, and its own messages carry none from now on",

@@ -894,6 +894,67 @@ func TestAThreadSeveralPeopleWriteOnLeavesTheInstanceNoPerson(t *testing.T) {
 	}
 }
 
+// mergedPeople is who is who once identity merged ILKs: each merged ILK with the one that stays.
+type mergedPeople map[string]string
+
+func (m mergedPeople) staying(ilk string) string {
+	if stays, ok := m[ilk]; ok {
+		return stays
+	}
+	return ilk
+}
+
+func (m mergedPeople) samePerson(ilk, other string) bool {
+	return m.staying(ilk) == m.staying(other)
+}
+
+// A person who registers goes on as the instance's person (docs/ich-and-identifiers-v1.md §8.4,
+// §11.2): identity merges the ILK they wrote first from into their account's, their next message
+// comes with the ILK that stays, and the instance, which keeps the ILK it started with, takes them as
+// the same person. What the WF writes names the ILK that stays. Someone else's message still leaves
+// the instance no single person.
+func TestAPersonWhoRegistersGoesOnAsTheInstancesPerson(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wf.db")
+	rt, disp := newTestRuntime(t, path, personWorkflowJSON, nil)
+	const contact, account, ich, bruno = "ilk:00000000-0000-4000-8000-0000000000a1", "ilk:00000000-0000-4000-8000-0000000000a2", "ich:slack:ana", "ilk:00000000-0000-4000-8000-0000000000b2"
+	say := func(ilk string) {
+		t.Helper()
+		thread, channel := "conv-ana", ich
+		msg := from("IO.channel@motherbee", sdk.Message{Routing: sdk.Routing{Src: "x-uuid", TraceID: "trace-" + ilk}, Meta: sdk.Meta{MsgType: "user", ThreadID: &thread, SrcIlk: &ilk, Ich: &channel}, Payload: json.RawMessage(`{"text":"hi"}`)})
+		if err := Dispatch(context.Background(), msg, rt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	carries := func() string {
+		t.Helper()
+		return derefString(sentTo(t, disp, "AI.host@motherbee").Meta.SrcIlk)
+	}
+
+	// Ana writes as a contact: the instance keeps that ILK.
+	say(contact)
+	if carries() != contact {
+		t.Fatalf("before the merge the WF's message carries %q", carries())
+	}
+	// She registers: identity merges the contact into her account, and her next message brings it.
+	rt.ActCtx.People = mergedPeople{contact: account}
+	logged := nodeLog(t, func() { say(account) })
+	if strings.Contains(logged, "more than one person") {
+		t.Fatalf("one person under two ILKs is one person: %s", logged)
+	}
+	if carries() != account {
+		t.Fatalf("after the merge the WF's message carries %q, want the ILK that stays", carries())
+	}
+	inst, _ := rt.Registry.GetByThread("conv-ana")
+	if row := mustGetInstance(t, rt, inst.InstanceID); row.PersonILK != contact {
+		t.Fatalf("the instance keeps the ILK it started with: %+v", row)
+	}
+	// Bruno is someone else.
+	say(bruno)
+	if carries() != "" {
+		t.Fatalf("with two people, the WF's message carries %q", carries())
+	}
+}
+
 // The registry never puts a second running instance on a thread: it refuses it, and recovery fails
 // it (thread_taken), keeping the one that started first.
 func TestASecondInstanceOnAThreadIsRefused(t *testing.T) {

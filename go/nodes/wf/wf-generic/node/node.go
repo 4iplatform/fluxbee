@@ -99,7 +99,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 	rt := &NodeRuntime{
 		ActCtx: ActionContext{Dispatcher: NewSDKDispatcher(sender), Clock: clock, SelfILK: sdk.ReadSelfIlkFromEnv(),
-			Requests: newTimerRequests(), Results: &sentResults{}},
+			Requests: newTimerRequests(), Results: &sentResults{}, People: shmPeople{hive: nodeHive(sender.FullName())}},
 		NodeUUID: sender.UUID(),
 		NodeName: sender.FullName(),
 		Plane:    plane,

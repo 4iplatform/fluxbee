@@ -377,7 +377,8 @@ The system step comes first; when it names a target, the user policy is not cons
 1. **No `meta.src_ilk`** (absent or blank): the target is the hive's identity frontdesk. This is
    decided before anything is read (`route_to_frontdesk(None, false)`).
 2. **Otherwise** the router reads `/jsr-identity-<hive>`. When it can:
-   - an `src_ilk` with an active, unexpired alias is replaced by its canonical ILK in the copy the
+   - an `src_ilk` with an alias (an ILK merged into another; an alias has no end) is replaced by
+     its canonical ILK in the copy the
      policy sees (`canonicalize_src_ilk_and_status`); the delivered message keeps the original;
    - an ILK whose `registration_status` is `temporary` goes to the frontdesk
      (`apply_identity_pre_resolve`).
@@ -544,7 +545,7 @@ Each Resolve reads the identity region and passes it as `data` (`build_dynamic_i
 }
 ```
 
-- Only active ILKs are listed, and aliases only until they expire.
+- Only active ILKs are listed, and every alias: an alias has no end.
 - `handler_node` is the node that serves the ILK (its `node_name`), `""` when none.
 - An `ilk_type` byte out of range reads `"unknown"`, never `system`.
 - **`tenant_id` is the tenant the ILK is charged to: a cost center, not a permission.** Do not allow

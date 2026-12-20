@@ -561,6 +561,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            ..IdentityDirectory::default()
         }
     }
 

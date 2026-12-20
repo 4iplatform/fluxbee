@@ -342,8 +342,9 @@ the person is already registered and the registration does not fail: `SY.identit
 inside the same `ILK_REGISTER` (details in `10-identity-v2.md` 6.5):
 
 - the existing ILK keeps its id, its tenant and its `complete` state;
-- the temporary ILK's identifiers move to that ILK, and the temporary one stays as its alias until
-  `merge_alias_ttl_secs` expires (after that, the alias GC marks it deleted);
+- the temporary ILK's identifiers move to that ILK, and the temporary one's record is removed:
+  its id stays as an alias of that ILK, with no end
+  ([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §8);
 - the `identification` fields that are empty in the existing ILK are filled with those of the
   registration; the ones that already have a value are not touched;
 - `SY.identity` responds `merged: true`, the existing ILK's `ilk_id` and the temporary ILK's
@@ -352,7 +353,7 @@ inside the same `ILK_REGISTER` (details in `10-identity-v2.md` 6.5):
 
 If the one who has the vouched email in the tenant is a contact, a temporary person who wrote from
 it and never registered, the merge goes the other way: the contact merges into the ILK being
-registered, its identifiers with it, and stays as its alias the same way. `SY.identity` responds
+registered, its identifiers with it, and its id stays as an alias the same way. `SY.identity` responds
 `merged: false` and names the contact in `merged_from`; frontdesk responds `REGISTERED`.
 
 `SY.identity` takes the vouched email out of the `identification` and keeps it as the person's

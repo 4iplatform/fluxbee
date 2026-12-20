@@ -350,8 +350,12 @@ runs the same steps without a conversation:
      phone (`INVALID_REQUEST`), and nobody of the tenant may hold it but the person the email
      already names (`ADDRESS_TAKEN`, or `ILK_DELETED` while a marked ILK keeps it).
    - The ILK that holds the email in the installation's scope is answered as it is. A key a
-     marked ILK keeps answers `ILK_DELETED`. Otherwise a new temporary person is born with the
-     email there (`source: registration`, written by the relay).
+     marked ILK keeps answers `ILK_DELETED`. Else a contact of the requesting tenant who wrote
+     from that email, a temporary person who holds it in the tenant's scope, becomes the signup:
+     the email is written on them in the installation's scope and their ILK is answered, so the
+     registration completes the ILK their cases already name
+     ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8.1). Otherwise a new temporary
+     person is born with the email there (`source: registration`, written by the relay).
 2. A complete account that already holds the email answers `existing: true`, and nothing is
    created (`existing_account_reply`).
 3. A temporary from an abandoned signup in another tenant is charged to the requesting tenant,
@@ -359,11 +363,12 @@ runs the same steps without a conversation:
 4. SY.cloud unicasts the handoff to `SY.frontdesk.gov@motherbee` (`DEFAULT_FRONTDESK_TARGET` in
    `nodes/sy/common/src/frontdesk_contract.rs`) and relays its structured verdict.
 
-### 2.7 Merge by email
+### 2.7 Merge: one person, one ILK
 
-Two ILKs join only by an email a registration vouches for, or one Fluxbee Cloud writes as a
-person's other email (§2.11), and only within one tenant
-([control-path hardening](../control-path-hardening-v1.md) §7, A-42).
+Two ILKs join only by an email a registration vouches for, or by an email or a phone Fluxbee
+Cloud writes as a person's own (§2.11). They join within one tenant; between tenants only a
+Fluxbee Cloud account's email joins ([control-path hardening](../control-path-hardening-v1.md)
+§7, A-42; [ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8, §11.2).
 
 - **Vouched or claimed.** A vouched email is the `email` a registration carries: the handoff's,
   whose sender answers for it (an IO node, or SY.cloud for the login Fluxbee Cloud
@@ -389,23 +394,42 @@ person's other email (§2.11), and only within one tenant
   `merged: false` and `merged_from`, the contacts that merged. Any other holder of that key
   answers `DUPLICATE_EMAIL`, and so does a registration that lands on another ILK by its
   `node_name`.
-- **`ILK_UPDATE_PERSON` with an email a contact wrote from** merges that contact into the person
-  the same way (§2.11).
-- **What a merge does** (`merge_temporary_ilk`):
+- **`ILK_UPDATE_PERSON` with an email or a phone a contact wrote from** merges that contact into
+  the person the same way (§2.11).
+- **A Fluxbee Cloud account's email joins across tenants.** When the ILK a registration leaves
+  registered holds its email in the installation's scope, every contact who holds that email in
+  another tenant's scope merges into it (`contacts_in_other_tenants`): the answer names them in
+  `merged_from`. It is the one merge between tenants; any other source and target charged to
+  different tenants answer `ILK_TENANT_MISMATCH` (`check_merge`).
+- **What merges** (`check_merge_source`): a contact, a `temporary` `human` that is neither
+  virtual nor a pending signup, into an active ILK. A source that holds a channel is refused
+  (`INVALID_MERGE_SOURCE`): nothing of a merged record is kept.
+- **What a merge does** (`merge_temporary_ilk`), in one write:
   - The source's identifiers move to the target, and their lookups follow. One the target holds
     already is kept as it is.
-  - The source stays as an alias of the target for `identity.merge_alias_ttl_secs` (default
-    3600 s, `DEFAULT_MERGE_ALIAS_TTL_SECS`).
-  - Every 30 s the alias GC (`run_alias_gc`) drops expired aliases and marks their source
-    deleted, if it is still temporary (`gc_expired_aliases`).
-- `check_merge_source` refuses a source and a target charged to different tenants
-  (`ILK_TENANT_MISMATCH`). Across tenants nothing joins: the same person in two tenants stays two
-  ILKs.
-- An alias resolves in reads (`get_ilk_payload` answers `alias_resolved`) and in the router,
-  which rewrites a message's `src_ilk` to the canonical ILK (`apply_identity_pre_resolve`).
-- A source is no identity of its own while its alias lasts: `ILK_LIST` leaves it out, the marked
-  ones asked for too, and so does SY.cloud's `list_ilks`, which reads the SHM's alias region
-  (`list_ilk_aliases_from_hive_id`; FINDINGS A-507).
+  - The target gains the identification fields it had empty (`fill_missing_identification`).
+  - The source's record is removed. What is left of it is its alias, `{old id → target,
+    merged_at_ms}`, which has no end: it goes only when the target is purged.
+  - Every alias that pointed at the source is written again to point at the target, so an alias
+    is followed in one step.
+- **The room.** The SHM holds `identity.max_ilk_aliases` aliases (`max_ilks` when the key is
+  absent). A merge that would pass it answers `ALIAS_TABLE_FULL`, with how many it holds, how many
+  it has room for and the key to raise, and changes nothing (`check_alias_room`). Every merge of
+  one request, and the room for all of them, is checked before the first change.
+- An alias resolves in reads (`get_ilk_payload` answers `alias_resolved`, and the target's
+  `merged_aliases`), and in the router, which rewrites a message's `src_ilk` to the canonical ILK
+  whenever the alias was written (`apply_identity_pre_resolve`). Nothing is born with a merged id
+  (`ILK_ID_TAKEN`).
+- A merged ILK is in no listing: it has no record. SY.cloud's `get_ilk` by its id answers the
+  target.
+- **Who kept the merged id** compares through the alias and never rewrites what it kept
+  ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §8.4). The SDK reads the SHM: the ILK
+  an id answers (`canonical_ilk_from_hive_id`), whether two are one person
+  (`same_person_from_hive_id`), a person's names (`person_names_from_hive_id`), and all of them
+  in one read (`IlkAliases`, `read_ilk_aliases_from_hive_id`); a lookup by ILK follows the alias.
+  The Go SDK has `CanonicalIlk` and `SamePerson`. An ED's cases find a person by any of their
+  names and compare by `same_person` (`CasePeople` in `fluxbee_ai_sdk`), and a WF instance takes
+  a merged writer as its person (`notePerson`).
 
 ### 2.8 Delete, restore, purge
 
@@ -927,15 +951,16 @@ workers, so an agent with a definition runs on a worker too.
   (`resolve_database_url`, which waits for the vault up to `VAULT_BOOT_WAIT`, 60 s).
   The secret carries host and credentials. SY.identity adds the database name
   `fluxbee_identity` (`IDENTITY_DB_NAME`) and creates the database if it is missing.
-- **The schema** (`ensure_primary_schema`, `make_or_check_schema`): version 9,
-  `ich_and_identifiers` (`IDENTITY_SCHEMA_VERSION`, `IDENTITY_SCHEMA_NAME`). SY.identity makes it
+- **The schema** (`ensure_primary_schema`, `make_or_check_schema`): version 10,
+  `one_person_one_ilk` (`IDENTITY_SCHEMA_VERSION`, `IDENTITY_SCHEMA_NAME`). SY.identity makes it
   whole in an empty database, in one transaction with its row in `identity_schema_migrations`
   (`IDENTITY_SCHEMA_BASELINE`), under a PostgreSQL advisory lock. Its tables:
   - `identity_tenants`;
   - `identity_ilks`: the record, with its lifecycle mark (`deleted_at`, `deleted_reason`), the
     `is_virtual` flag, `works_for` and `work_role`, and `document` (JSONB) and `document_hash`
     (§2.10);
-  - `identity_ilk_aliases` and `identity_ilk_tenant_history`;
+  - `identity_ilk_aliases` (`old_ilk_id`, `canonical_ilk_id`, `merged_at`) and
+    `identity_ilk_tenant_history`;
   - `identity_channels`: a channel by its `ich_id`, with its ILK, `channel_type`, `node` and
     `enabled`;
   - `identity_identifiers`: an identifier, with its ILK, `source`, `written_by`, `written_at_ms`
@@ -1002,8 +1027,9 @@ TCP, one JSON line per frame, port `identity.sync.port` (default 9100,
     (`read_delta_stream`).
   - The primary registers every waiting subscriber before it builds a snapshot, so no delta falls
     between the snapshot and the stream.
-- **The version:** every full-sync chunk and every delta carries `version: 2`
-  (`IDENTITY_SYNC_VERSION`). A replica refuses a frame of another version by its version
+- **The version:** every full-sync chunk and every delta carries `version: 3`
+  (`IDENTITY_SYNC_VERSION`; 3 since an alias carries `merged_at_ms`). A merge travels as the
+  merged ILK's delete, the staying ILK's record and its aliases, in that order. A replica refuses a frame of another version by its version
   (`check_sync_frame_version`) and applies nothing of it: the two hives run different releases.
   A refused chunk fails the full sync, and a refused delta ends the subscription. A frame that
   states no version, as a heartbeat, passes.
@@ -1111,7 +1137,7 @@ of it could only be as new or older. So that is all it sends, and all the primar
 
 ## 6. The identity SHM
 
-- **Name:** `/jsr-identity-<hive>` (`identity_shm_name`); magic `JSID`, version 8
+- **Name:** `/jsr-identity-<hive>` (`identity_shm_name`); magic `JSID`, version 9
   (`IDENTITY_MAGIC`, `IDENTITY_VERSION` in `src/shm/mod.rs`). A reader refuses a region of
   another version, and the writer makes one again, empty.
 - **One writer:** the SY.identity of that hive (`IdentityRegionWriter`). The primary writes the
@@ -1129,7 +1155,7 @@ of it could only be as new or older. So that is all it sends, and all the primar
   - the identifiers (`IdentifierEntry`), which are the lookup: each with its type, its text, its
     scope (the installation's or a tenant's), its source and its ILK. The rows of one ILK are
     chained from the ILK's entry (`first_identifier`, `identifier_count`);
-  - aliases;
+  - every alias (`IlkAliasEntry`): the merged id, the ILK that stays and when it merged;
   - the vocabulary region, which nothing fills: it is always empty, and the layout keeps it.
 - **Sizes** (`identity_region_limits`), from `hive.yaml` `identity`:
   - `max_ilks` 8192 (`DEFAULT_IDENTITY_SHM_MAX_ILKS`), `max_tenants` 1024, `max_vocabulary` 4096;
@@ -1310,7 +1336,8 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `SYSTEM_ILK_PROTECTED` | A system ILK: never deleted or restored, and purged only once retired, by SY.admin (§2.9). |
 | `HIVE_NOT_REMOVED` | `ILK_RETIRE_HIVE` of the primary's own hive; from SY.admin's `retire_hive_ilks`, the motherbee or a hive the registry still lists (§2.9). |
 | `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, or a relation that names no person (§4, §2.10). |
-| `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10). |
+| `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10); `ILK_REGISTER` of an id an alias names: the ILK merged into another (§2.7). |
+| `ALIAS_TABLE_FULL` | A merge would leave more aliases than `identity.max_ilk_aliases` has room for (§2.7): a registration's, or `ILK_UPDATE_PERSON`'s. Nothing changes; the operator raises the key in `hive.yaml`. |
 | `ADDRESS_TAKEN` | An identifier another ILK holds. A Digital Executive's (its email at `ILK_CREATE_VIRTUAL`, one its node adds, or one of its identifiers at `ILK_RESTORE`) that another ILK holds in any scope; an ED's email that a Fluxbee Cloud signup, a person's `ILK_REGISTER` or `ILK_UPDATE_PERSON`, in any tenant, asks for: the detail names the scope, never the identifier. A phone or another email of a person that another ILK of the tenant holds (§2.6, §2.8, §2.10, §2.11). |
 | `NOT_ITS_CHANNEL` | `ILK_ADD_CHANNEL` on an ILK that is neither the caller's own nor the person the caller's ILK works for as its `channel` (§2.5, §2.10). |
 | `PERSON_NOT_FOUND`, `TENANT_MISMATCH` | `ILK_SET_WORKS_FOR` naming no active person, or one of another tenant than the ILK's (§2.10). |

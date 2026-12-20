@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fluxbee_sdk::identity::IdentityDirectory;
+use fluxbee_sdk::identity::{IdentityDirectory, IlkAliases};
 use fluxbee_sdk::payload::TextV1Payload;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -611,13 +611,14 @@ pub(crate) fn turn_case(
 }
 
 /// Whether `conversation` is with the person `ilk` on a channel: an IO's, not the internal path
-/// between EDs.
-fn is_with(conversation: &CapabilityConversation, ilk: &str) -> bool {
+/// between EDs. The same person by `people`: a case keeps the ILK it was opened under
+/// (docs/ich-and-identifiers-v1.md §8.4).
+fn is_with(conversation: &CapabilityConversation, ilk: &str, people: &IlkAliases) -> bool {
     !is_internal(conversation)
         && conversation
             .person_ilk
             .as_deref()
-            .is_some_and(|person| person.eq_ignore_ascii_case(ilk))
+            .is_some_and(|person| people.same_person(person, ilk))
 }
 
 /// How a tool's answer says it opened a case.
@@ -645,7 +646,12 @@ fn channel_of(conversation: &CapabilityConversation) -> &str {
 
 /// Where a case's person is talked with, as its block says it: in the turn's conversation `here`,
 /// in theirs, in several, or in none.
-fn where_person(case: &Case, person: &CasePerson, here: Option<&str>) -> String {
+fn where_person(
+    case: &Case,
+    person: &CasePerson,
+    here: Option<&str>,
+    people: &IlkAliases,
+) -> String {
     let theirs = case
         .conversations
         .iter()
@@ -654,7 +660,7 @@ fn where_person(case: &Case, person: &CasePerson, here: Option<&str>) -> String 
                 .conversation
                 .person_ilk
                 .as_deref()
-                .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
+                .is_some_and(|ilk| people.same_person(ilk, &person.ilk))
         })
         .collect::<Vec<_>>();
     if theirs
@@ -690,7 +696,7 @@ fn where_person(case: &Case, person: &CasePerson, here: Option<&str>) -> String 
 /// - Thu 2026-12-10 10:31 · You wrote to Carlos Medina (carlos@proveedor.example), in a new conversation (email).
 /// - Thu 2026-12-10 10:31 · The alarm t7k2qm was set, due Fri 2026-12-11 10:30: tell Juan.
 /// ```
-pub fn render_case(case: &Case, zone: EdZone, here: Option<&str>) -> String {
+pub fn render_case(case: &Case, zone: EdZone, here: Option<&str>, people: &IlkAliases) -> String {
     let mut lines = Vec::new();
     lines.push(match &case.closed {
         None => format!(
@@ -737,7 +743,7 @@ pub fn render_case(case: &Case, zone: EdZone, here: Option<&str>) -> String {
         lines.push(format!(
             "{role}: {}{}",
             person.label,
-            where_person(case, person, here)
+            where_person(case, person, here, people)
         ));
     }
     if !for_anyone {
@@ -927,6 +933,8 @@ pub fn cases_turn_block(
     origin: &TurnOrigin,
 ) -> std::result::Result<TurnCases, CaseStoreError> {
     let swept = store.sweep(now.timestamp_millis())?;
+    // Who is who among the ILKs the cases keep, read once for the block.
+    let who = store.people();
     let here = origin
         .conversation
         .as_ref()
@@ -1034,7 +1042,7 @@ pub fn cases_turn_block(
         .find_map(|(_, case)| {
             case.people
                 .iter()
-                .find(|held| person.is_some_and(|ilk| held.ilk.eq_ignore_ascii_case(ilk)))
+                .find(|held| person.is_some_and(|ilk| who.same_person(&held.ilk, ilk)))
                 .map(|held| held.label.clone())
         });
     let headings = [
@@ -1061,7 +1069,7 @@ pub fn cases_turn_block(
             Shown::Here => 1,
             Shown::Person => 2,
         };
-        let text = render_case(case, zone, here);
+        let text = render_case(case, zone, here, &who);
         let heading = if sections[section].is_empty() {
             headings[section].len() + 1
         } else {
@@ -1144,6 +1152,10 @@ pub fn case_arrival(
     else {
         return Ok(renewed);
     };
+    if renewed.is_empty() {
+        return Ok(renewed);
+    }
+    let who = store.people();
     for id in &renewed {
         let Some(case) = store.case(id, 0)?.filter(|case| case.closed.is_none()) else {
             continue;
@@ -1151,7 +1163,7 @@ pub fn case_arrival(
         let Some(asked) = case
             .people
             .iter()
-            .find(|held| held.role == CaseRole::Asked && held.ilk.eq_ignore_ascii_case(person))
+            .find(|held| held.role == CaseRole::Asked && who.same_person(&held.ilk, person))
         else {
             continue;
         };
@@ -2051,7 +2063,7 @@ impl AgentTool for CaseWriteTool {
             let held = person.as_deref().is_some_and(|person| {
                 case.people
                     .iter()
-                    .any(|held| held.ilk.eq_ignore_ascii_case(person))
+                    .any(|held| directory.same_person(&held.ilk, person))
             });
             if !held && case.people.len() >= CASE_PEOPLE_MAX {
                 let refusal = CaseRefusal::CaseFull {
@@ -2303,11 +2315,12 @@ fn people_where(people: &[CasePerson], fits: impl Fn(&CasePerson) -> bool) -> Ve
     people.iter().filter(|person| fits(person)).collect()
 }
 
-/// The people of `people` that `whom` names (§3.2): by their ILK, by their label whole, by an
-/// address, or by name, each of whose words starts a word of their name.
-fn named_people<'a>(people: &'a [CasePerson], whom: &str) -> Vec<&'a CasePerson> {
+/// The people of `people` that `whom` names (§3.2): by their ILK or the ILK of anyone merged with
+/// them (`who`), by their label whole, by an address, or by name, each of whose words starts a word
+/// of their name.
+fn named_people<'a>(people: &'a [CasePerson], whom: &str, who: &IlkAliases) -> Vec<&'a CasePerson> {
     let whom = whom.trim();
-    let by_ilk = people_where(people, |person| person.ilk.eq_ignore_ascii_case(whom));
+    let by_ilk = people_where(people, |person| who.same_person(&person.ilk, whom));
     if !by_ilk.is_empty() {
         return by_ilk;
     }
@@ -2430,7 +2443,8 @@ impl AgentTool for CaseTellTool {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
-        let people = named_people(&case.people, &whom);
+        let who = store.people();
+        let people = named_people(&case.people, &whom, &who);
         let person = match people.as_slice() {
             [] => {
                 return Ok(refused(tool_error(
@@ -2478,7 +2492,7 @@ impl AgentTool for CaseTellTool {
                     .conversation
                     .person_ilk
                     .as_deref()
-                    .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
+                    .is_some_and(|ilk| who.same_person(ilk, &person.ilk))
             })
             .collect::<Vec<_>>();
         // The turn's answer goes to its conversation's person, an IO's or another ED's.
@@ -2743,7 +2757,7 @@ impl AgentTool for CaseReadTool {
                 Ok(json!({
                     "status": "ok",
                     "case": case.id.as_str(),
-                    "text": render_case(&case, access.zone, access.here()),
+                    "text": render_case(&case, access.zone, access.here(), &store.people()),
                 }))
             }
             Ok(None) => Ok(refused(refusal_error(tool, &CaseRefusal::NoSuchCase))),
@@ -2971,11 +2985,12 @@ impl AgentTool for CasePassTool {
         // The turn's conversation is theirs whenever its person is the contact, one the case holds
         // or a new one, which joins the case with the pass (FINDINGS A-498); else the last the case
         // holds with them.
+        let who = store.people();
         let turns = access
             .origin
             .conversation
             .as_ref()
-            .filter(|conversation| is_with(conversation, &contact.ilk))
+            .filter(|conversation| is_with(conversation, &contact.ilk, &who))
             .cloned();
         let joins = turns
             .as_ref()
@@ -2994,7 +3009,7 @@ impl AgentTool for CasePassTool {
                 .iter()
                 .rev()
                 .map(|entry| &entry.conversation)
-                .find(|conversation| is_with(conversation, &contact.ilk))
+                .find(|conversation| is_with(conversation, &contact.ilk, &who))
                 .cloned()
         });
         let in_its_conversation = contact_conversation
@@ -5020,7 +5035,7 @@ mod tests {
             },
         ];
         let found = |whom: &str| {
-            named_people(&people, whom)
+            named_people(&people, whom, &IlkAliases::default())
                 .iter()
                 .map(|person| person.ilk.clone())
                 .collect::<Vec<_>>()
@@ -5124,7 +5139,12 @@ mod tests {
             .unwrap();
         let case = store.case(&id, CASE_LOG_SHOWN).unwrap().expect("the case");
         assert_eq!(
-            render_case(&case, zone(), Some("thread:sha256:cotizacion")),
+            render_case(
+                &case,
+                zone(),
+                Some("thread:sha256:cotizacion"),
+                &IlkAliases::default()
+            ),
             format!(
                 "Case {id} · open since Mon 2026-11-30 12:26 (America/Argentina/Buenos_Aires)\n\
                  What: whether Ana can deliver on the 15th\n\
@@ -5138,7 +5158,12 @@ mod tests {
             )
         );
         // In Ana's conversation, Pedro's is his.
-        let there = render_case(&case, zone(), Some("thread:sha256:nueva"));
+        let there = render_case(
+            &case,
+            zone(),
+            Some("thread:sha256:nueva"),
+            &IlkAliases::default(),
+        );
         assert!(
             there.contains("\nFor: Pedro Ruiz (pedro@client.example), in their conversation (email)\nAsked: Ana López (ana@papelera.example), in this conversation\n"),
             "{there}"

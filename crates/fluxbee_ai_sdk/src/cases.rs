@@ -8,6 +8,10 @@
 //! the file and its sidecars 0600 from their creation. Each call is one transaction, short and
 //! local, made where it is called: an ED runs up to four turns at once, and each write stays whole.
 //! A call that is refused comes back as a `CaseRefusal`, and nothing of it is written.
+//!
+//! A case keeps the ILK it was opened under, and nobody rewrites it
+//! (docs/ich-and-identifiers-v1.md §8.4): when identity merges that ILK into another, the person is
+//! found by any of their names (`CasePeople`), the ILK that stays and every ILK merged into it.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -17,8 +21,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fluxbee_sdk::blob::BlobRef;
+use fluxbee_sdk::{read_ilk_aliases_from_hive_id, IlkAliases};
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{
-    params, Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior,
+    params, params_from_iter, Connection, OptionalExtension, Params, Row, Transaction,
+    TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -660,6 +667,82 @@ macro_rules! or_refuse {
     };
 }
 
+/// Reads the ILKs merged into another (`IlkAliases`), or why not.
+pub type AliasesRead = Arc<dyn Fn() -> std::result::Result<IlkAliases, String> + Send + Sync>;
+
+/// Who is who among the ILKs an ED's cases keep (docs/ich-and-identifiers-v1.md §8.4): the ILKs
+/// identity merged into another, read from its shared memory at each use. A case keeps the ILK it
+/// was opened under, so its people are found and compared through it. With no reader, as the tests
+/// of what needs none have it, an ILK is itself alone.
+#[derive(Clone, Default)]
+pub struct CasePeople(Option<AliasesRead>);
+
+impl CasePeople {
+    /// Read from the identity shared memory of the hive of the node named `node_name`
+    /// (`AI.ed4qm7k2xa@worker1`). With no reader for a name without a hive.
+    pub fn of_node(node_name: &str) -> Self {
+        let Some(hive) = node_name
+            .rsplit_once('@')
+            .map(|(_, hive)| hive.trim().to_string())
+            .filter(|hive| !hive.is_empty())
+        else {
+            return Self::default();
+        };
+        Self(Some(Arc::new(move || {
+            read_ilk_aliases_from_hive_id(&hive).map_err(|err| err.to_string())
+        })))
+    }
+
+    /// Read by `read`: the tests' own.
+    pub fn read_by(read: AliasesRead) -> Self {
+        Self(Some(read))
+    }
+
+    /// Who is who now. When it cannot be read an ILK is itself alone, with a WARN: until it can, a
+    /// case kept under a merged ILK is not found by the ILK that stays.
+    pub fn now(&self) -> IlkAliases {
+        let Some(read) = &self.0 else {
+            return IlkAliases::default();
+        };
+        read().unwrap_or_else(|err| {
+            tracing::warn!(
+                error = %err,
+                "identity's merged ILKs could not be read: an ED's cases compare each ILK as \
+                 itself alone"
+            );
+            IlkAliases::default()
+        })
+    }
+}
+
+impl fmt::Debug for CasePeople {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.0 {
+            Some(_) => "CasePeople(identity)",
+            None => "CasePeople(none)",
+        })
+    }
+}
+
+/// A person's names for a query over what the cases keep: `ilk` as it was given, then the ILK that
+/// stays and every ILK merged into it.
+fn names_of(people: &IlkAliases, ilk: &str) -> Vec<String> {
+    let given = ilk.trim().to_string();
+    let mut names = people.names_of(&given);
+    if !names.contains(&given) {
+        names.insert(0, given);
+    }
+    names
+}
+
+/// `?first, ?first+1, …`: the placeholders of `count` values of a query.
+fn placeholders(first: usize, count: usize) -> String {
+    (first..first + count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// An ED's cases, in their file, and the one connection to it. Its calls are short and never wait
 /// on the network, so they run where they are made. The node keeps one and shares it with its
 /// tools.
@@ -667,11 +750,18 @@ macro_rules! or_refuse {
 pub struct CaseStore {
     path: PathBuf,
     conn: Mutex<Connection>,
+    people: CasePeople,
 }
 
 impl CaseStore {
-    /// Opens the file in `dir`, the conscious's own directory, making both what they must be first.
+    /// Opens the file in `dir`, the conscious's own directory, making both what they must be
+    /// first. Its people are each their ILK alone (`open_knowing` reads who is who).
     pub fn open(dir: &Path) -> Result<Self, CaseStoreError> {
+        Self::open_knowing(dir, CasePeople::default())
+    }
+
+    /// `open`, with who is who among the ILKs its cases keep.
+    pub fn open_knowing(dir: &Path, people: CasePeople) -> Result<Self, CaseStoreError> {
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         let path = dir.join(CASES_FILE_NAME);
@@ -713,11 +803,19 @@ impl CaseStore {
         Ok(Self {
             path,
             conn: Mutex::new(conn),
+            people,
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Who is who among the ILKs the cases keep, read now (`CasePeople::now`): what a tool compares
+    /// a case's person with the person of a message by, since the case keeps the ILK it was opened
+    /// under.
+    pub fn people(&self) -> IlkAliases {
+        self.people.now()
     }
 
     /// Opens a case with all `new` holds, in one write (§2.3, §5). Its parent and root are the
@@ -742,6 +840,10 @@ impl CaseStore {
             .iter()
             .filter_map(|line| software_line(line))
             .collect::<Vec<_>>();
+        let people = match new.people.is_empty() {
+            true => IlkAliases::default(),
+            false => self.people(),
+        };
         self.write(|tx| {
             if open_cases(tx)? >= OPEN_CASES_MAX {
                 return Ok(Err(CaseRefusal::TooManyCases));
@@ -773,7 +875,7 @@ impl CaseStore {
                 closed: None,
             };
             for person in &new.people {
-                or_refuse!(add_person(tx, &case, person)?);
+                or_refuse!(add_person(tx, &case, person, &people)?);
             }
             for entry in &new.conversations {
                 or_refuse!(add_conversation(tx, &case, entry)?);
@@ -818,6 +920,10 @@ impl CaseStore {
     /// bounds, and for a closed one past `OPEN_CASES_MAX`: then nothing of it is written.
     pub fn join(&self, id: &CaseId, joining: &CaseJoining, now_ms: i64) -> Refusable<CaseJoined> {
         let line = joining.line.as_deref().and_then(software_line);
+        let people = match joining.person {
+            Some(_) => self.people(),
+            None => IlkAliases::default(),
+        };
         self.write(|tx| {
             let (case, reopened) = or_refuse!(working_case_row(tx, id, now_ms)?);
             let mut joined = CaseJoined {
@@ -825,7 +931,7 @@ impl CaseStore {
                 ..CaseJoined::default()
             };
             if let Some(person) = &joining.person {
-                joined.person = or_refuse!(add_person(tx, &case, person)?);
+                joined.person = or_refuse!(add_person(tx, &case, person, &people)?);
             }
             if let Some(entry) = &joining.conversation {
                 joined.conversation = or_refuse!(add_conversation(tx, &case, entry)?);
@@ -1073,15 +1179,19 @@ impl CaseStore {
     }
 
     /// The open cases another ED passed to this one whose contact is the person `ilk` (the person
-    /// they are `for`), the last moved first.
+    /// they are `for`), by any of their names, the last moved first.
     pub fn passed_cases_of(&self, ilk: &str) -> Result<Vec<CaseId>, CaseStoreError> {
+        let names = names_of(&self.people(), ilk);
         let conn = self.connection();
         case_ids(
             &conn,
-            "SELECT c.id FROM cases c JOIN case_people p ON p.case_id = c.id \
-             WHERE p.ilk = ?1 AND p.role = 'for' AND c.passed_by IS NOT NULL \
-             AND c.closed_at_ms IS NULL ORDER BY c.moved_at_ms DESC, c.id",
-            params![ilk.trim()],
+            &format!(
+                "SELECT c.id FROM cases c WHERE c.passed_by IS NOT NULL AND c.closed_at_ms IS NULL \
+                 AND EXISTS (SELECT 1 FROM case_people p WHERE p.case_id = c.id \
+                 AND p.role = 'for' AND p.ilk IN ({})) ORDER BY c.moved_at_ms DESC, c.id",
+                placeholders(1, names.len())
+            ),
+            params_from_iter(names.iter()),
         )
     }
 
@@ -1108,36 +1218,54 @@ impl CaseStore {
         )
     }
 
-    /// The open cases a person is in, by their ILK, the last moved first (§3.1).
+    /// The open cases a person is in, by their ILK or the ILK of anyone merged into them, the last
+    /// moved first (§3.1).
     pub fn of_person(&self, ilk: &str) -> Result<Vec<CaseId>, CaseStoreError> {
+        let names = names_of(&self.people(), ilk);
         let conn = self.connection();
         case_ids(
             &conn,
-            "SELECT c.id FROM cases c JOIN case_people p ON p.case_id = c.id \
-             WHERE p.ilk = ?1 AND c.closed_at_ms IS NULL ORDER BY c.moved_at_ms DESC, c.id",
-            params![ilk.trim()],
+            &format!(
+                "SELECT c.id FROM cases c WHERE c.closed_at_ms IS NULL \
+                 AND EXISTS (SELECT 1 FROM case_people p WHERE p.case_id = c.id \
+                 AND p.ilk IN ({})) ORDER BY c.moved_at_ms DESC, c.id",
+                placeholders(1, names.len())
+            ),
+            params_from_iter(names.iter()),
         )
     }
 
     /// The closed cases a message may go on with (§3.1), up to `limit`: the ones its conversation is
-    /// in, by its thread, then the ones its person is in, by their ILK; in each, the last closed
-    /// first.
+    /// in, by its thread, then the ones its person is in, by any of their names; in each, the last
+    /// closed first.
     pub fn closed_of(
         &self,
         thread_id: Option<&str>,
         ilk: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CaseId>, CaseStoreError> {
+        let names = ilk
+            .map(|ilk| names_of(&self.people(), ilk))
+            .unwrap_or_default();
+        let mut values = vec![
+            thread_id.map_or(SqlValue::Null, |thread| SqlValue::Text(thread.to_string())),
+            SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ];
+        values.extend(names.iter().cloned().map(SqlValue::Text));
         let conn = self.connection();
         case_ids(
             &conn,
-            "SELECT id FROM (SELECT c.id AS id, c.closed_at_ms AS closed_at_ms, \
-             EXISTS (SELECT 1 FROM case_conversations v \
-             WHERE v.case_id = c.id AND v.thread_id = ?1) AS here, \
-             EXISTS (SELECT 1 FROM case_people p WHERE p.case_id = c.id AND p.ilk = ?2) AS theirs \
-             FROM cases c WHERE c.closed_at_ms IS NOT NULL) \
-             WHERE here OR theirs ORDER BY here DESC, closed_at_ms DESC, id LIMIT ?3",
-            params![thread_id, ilk.map(str::trim), limit],
+            &format!(
+                "SELECT id FROM (SELECT c.id AS id, c.closed_at_ms AS closed_at_ms, \
+                 EXISTS (SELECT 1 FROM case_conversations v \
+                 WHERE v.case_id = c.id AND v.thread_id = ?1) AS here, \
+                 EXISTS (SELECT 1 FROM case_people p WHERE p.case_id = c.id \
+                 AND p.ilk IN ({})) AS theirs \
+                 FROM cases c WHERE c.closed_at_ms IS NOT NULL) \
+                 WHERE here OR theirs ORDER BY here DESC, closed_at_ms DESC, id LIMIT ?2",
+                placeholders(3, names.len())
+            ),
+            params_from_iter(values.iter()),
         )
     }
 
@@ -1171,21 +1299,29 @@ impl CaseStore {
     /// A message arrived in `conversation`: each case that holds it with the same person takes its
     /// route as it came now, so the ED answers the last message (§2.1), a closed one too, which may
     /// open again (§2.3); one that takes no answer (a machine's mail) leaves the route they have
-    /// (`route_given`). Someone else's message in the same thread renews nothing. The cases they
-    /// wrote in.
+    /// (`route_given`). The same person is the one the case keeps or anyone merged with them; someone
+    /// else's message in the same thread renews nothing. The cases they wrote in.
     pub fn arrived(
         &self,
         conversation: &CapabilityConversation,
     ) -> Result<Vec<CaseId>, CaseStoreError> {
         let route = route_given(conversation)?;
         let person = person_of(conversation);
+        let names = person
+            .map(|ilk| names_of(&self.people(), ilk))
+            .unwrap_or_default();
+        let mut values = vec![SqlValue::Text(conversation.thread_id.clone())];
+        values.extend(names.iter().cloned().map(SqlValue::Text));
         self.write_all(|tx| {
             let renewed = case_ids(
                 tx,
-                "SELECT c.id FROM cases c JOIN case_conversations v ON v.case_id = c.id \
-                 WHERE v.thread_id = ?1 AND (v.person_ilk IS NULL OR v.person_ilk IS ?2) \
-                 ORDER BY c.moved_at_ms DESC, c.id",
-                params![conversation.thread_id, person],
+                &format!(
+                    "SELECT c.id FROM cases c JOIN case_conversations v ON v.case_id = c.id \
+                     WHERE v.thread_id = ?1 AND (v.person_ilk IS NULL OR v.person_ilk IN ({})) \
+                     ORDER BY c.moved_at_ms DESC, c.id",
+                    placeholders(2, names.len())
+                ),
+                params_from_iter(values.iter()),
             )?;
             for id in &renewed {
                 tx.execute(
@@ -1364,14 +1500,23 @@ impl CaseStore {
 pub struct Cases {
     dir: PathBuf,
     store: Mutex<Option<Arc<CaseStore>>>,
+    people: CasePeople,
 }
 
 impl Cases {
-    /// The cases whose file is in `dir`, the conscious's own directory. Nothing is opened yet.
+    /// The cases whose file is in `dir`, the conscious's own directory, each of their people their
+    /// ILK alone. Nothing is opened yet.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self::knowing(dir, CasePeople::default())
+    }
+
+    /// `new`, with who is who among the ILKs the cases keep: the node's, read from the identity
+    /// shared memory of its hive (`CasePeople::of_node`).
+    pub fn knowing(dir: impl Into<PathBuf>, people: CasePeople) -> Self {
         Self {
             dir: dir.into(),
             store: Mutex::new(None),
+            people,
         }
     }
 
@@ -1381,7 +1526,7 @@ impl Cases {
         if let Some(store) = kept.as_ref() {
             return Ok(store.clone());
         }
-        let store = CaseStore::open(&self.dir)
+        let store = CaseStore::open_knowing(&self.dir, self.people.clone())
             .map(Arc::new)
             .inspect_err(|err| {
                 tracing::error!(
@@ -1851,26 +1996,38 @@ fn take_alarms(conn: &Connection, id: &CaseId) -> Result<Vec<TaskId>, CaseStoreE
     Ok(alarms)
 }
 
-/// Adds a person to a case, or gives the one it holds the label given now. True for a new one.
-fn add_person(conn: &Connection, case: &CaseRow, person: &CasePerson) -> Refusable<bool> {
+/// Adds a person to a case, or gives the one it holds the label given now. True for a new one. The
+/// case holds them already under any of their names (`people`): the ILK it keeps stays as it is.
+fn add_person(
+    conn: &Connection,
+    case: &CaseRow,
+    person: &CasePerson,
+    people: &IlkAliases,
+) -> Refusable<bool> {
     let ilk = person.ilk.trim();
     if ilk.is_empty() {
         return Ok(Err(CaseRefusal::EmptyText { field: "person" }));
     }
     let label = cut(one_line(&person.label), CASE_LABEL_MAX_CHARS);
-    let known = conn
+    let names = names_of(people, ilk);
+    let mut values = vec![SqlValue::Text(case.id.as_str().to_string())];
+    values.extend(names.iter().cloned().map(SqlValue::Text));
+    let known: Option<String> = conn
         .query_row(
-            "SELECT 1 FROM case_people WHERE case_id = ?1 AND ilk = ?2",
-            params![case.id.as_str(), ilk],
-            |_| Ok(()),
+            &format!(
+                "SELECT ilk FROM case_people WHERE case_id = ?1 AND ilk IN ({}) \
+                 ORDER BY rowid LIMIT 1",
+                placeholders(2, names.len())
+            ),
+            params_from_iter(values.iter()),
+            |row| row.get(0),
         )
-        .optional()?
-        .is_some();
-    if known {
+        .optional()?;
+    if let Some(kept) = known {
         if !label.is_empty() {
             conn.execute(
                 "UPDATE case_people SET label = ?3 WHERE case_id = ?1 AND ilk = ?2",
-                params![case.id.as_str(), ilk, label],
+                params![case.id.as_str(), kept, label],
             )?;
         }
         return Ok(Ok(false));
@@ -2151,6 +2308,122 @@ mod tests {
             .connection()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("shape")
+    }
+
+    /// A person's case is found under any of their names (docs/ich-and-identifiers-v1.md §8.4,
+    /// §11.2): identity merges the ILK a contact wrote from into the person's, and the case, which
+    /// keeps the ILK it was opened under, is found by the ILK that stays: open, closed and passed;
+    /// their next message renews its route; and joining them again adds nobody.
+    #[test]
+    fn a_case_is_found_by_any_name_of_its_person_and_keeps_the_ilk_it_was_opened_under() {
+        const CONTACT: &str = "ilk:00000000-0000-4000-8000-0000000000b1";
+        const ACCOUNT: &str = "ilk:00000000-0000-4000-8000-0000000000a1";
+        const OTHER: &str = "ilk:00000000-0000-4000-8000-0000000000c1";
+        let dir = temp_dir("names");
+        // Who is who, as identity's shared memory says it now: nothing merged at first.
+        let merged = Arc::new(Mutex::new(IlkAliases::default()));
+        let read = merged.clone();
+        let people = CasePeople::read_by(Arc::new(move || Ok(read.lock().unwrap().clone())));
+        let store = CaseStore::open_knowing(&dir, people).expect("open");
+        let case_for = |thread: &str, passed: bool| {
+            let new = NewCase {
+                people: vec![person(CONTACT, CaseRole::For, "Ana")],
+                conversations: vec![in_case(thread, CONTACT, CaseJoin::AskedIn)],
+                passed_by: passed.then(|| CaseParty {
+                    ilk: OTHER.to_string(),
+                    label: "Marta".to_string(),
+                }),
+                ..new_case("Quote")
+            };
+            store
+                .open_case(&new, 1_000)
+                .expect("store")
+                .expect("opened")
+        };
+        let open = case_for("thread-open", true);
+        let closed = case_for("thread-closed", false);
+        store
+            .close(&closed, "Done.", 2_000)
+            .expect("store")
+            .expect("closed");
+
+        // Before the merge the account's ILK names nobody the cases hold.
+        assert!(store.of_person(ACCOUNT).expect("read").is_empty());
+        assert!(store
+            .arrived(&conversation("thread-open", ACCOUNT))
+            .expect("write")
+            .is_empty());
+
+        // Identity merges the contact into the account.
+        merged.lock().unwrap().insert(CONTACT, ACCOUNT);
+        for name in [ACCOUNT, CONTACT] {
+            assert_eq!(store.of_person(name).expect("read"), vec![open.clone()]);
+            assert_eq!(
+                store.passed_cases_of(name).expect("read"),
+                vec![open.clone()]
+            );
+            assert_eq!(
+                store.closed_of(None, Some(name), 5).expect("read"),
+                vec![closed.clone()]
+            );
+        }
+        assert!(store.of_person(OTHER).expect("read").is_empty());
+        assert!(store
+            .closed_of(None, Some(OTHER), 5)
+            .expect("read")
+            .is_empty());
+
+        // Their next message, under the ILK that stays, renews the conversation's route; someone
+        // else's in the same thread renews nothing.
+        assert!(store
+            .arrived(&conversation("thread-open", OTHER))
+            .expect("write")
+            .is_empty());
+        let mut next = conversation("thread-open", ACCOUNT);
+        next.reply_target = Some(json!({"message_id": "<next@mail.example>"}));
+        assert_eq!(store.arrived(&next).expect("write"), vec![open.clone()]);
+        let held = whole(&store, &open);
+        assert_eq!(
+            held.conversations[0].conversation.reply_target,
+            next.reply_target
+        );
+
+        // Joining them again, under the ILK that stays, adds nobody: the case keeps the ILK it was
+        // opened under, with the label given now.
+        let joined = store
+            .join(
+                &open,
+                &CaseJoining {
+                    person: Some(person(ACCOUNT, CaseRole::Asked, "Ana López")),
+                    ..CaseJoining::default()
+                },
+                3_000,
+            )
+            .expect("store")
+            .expect("joined");
+        assert!(!joined.person);
+        let held = whole(&store, &open);
+        assert_eq!(
+            held.people,
+            vec![person(CONTACT, CaseRole::For, "Ana López")]
+        );
+        assert!(store.people().same_person(CONTACT, ACCOUNT));
+
+        // Someone else joins as themselves.
+        let joined = store
+            .join(
+                &open,
+                &CaseJoining {
+                    person: Some(person(OTHER, CaseRole::Asked, "Marta")),
+                    ..CaseJoining::default()
+                },
+                4_000,
+            )
+            .expect("store")
+            .expect("joined");
+        assert!(joined.person);
+        assert_eq!(rows(&store, "case_people", &open), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

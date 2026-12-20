@@ -440,6 +440,13 @@ anyone. Send only emails Cloud has verified.
   To charge it to your tenant, call `set_ilk_tenant`.
 - **A signup that was never completed** (from any tenant) is picked up by the next
   `register_human` of that email, charged to the new tenant.
+- **An email someone already wrote from to an ED of your tenant** (a contact, who never
+  registered): the registration completes that same identity (from 0.1.220). `ilk_id` is the
+  contact's own, so what the ED kept for them, their cases and their conversations, stays theirs;
+  the answer is the new email's, `merged: false`.
+- **The same email in other tenants.** Once the account is registered, every contact who wrote
+  from that email to an ED of another tenant is joined to the account: their old id answers as
+  the account from then on, with no end.
 - **An email a person charged to your tenant already holds** as their vouched email, with no
   account yet (registered through another door, such as `IO.api`): the new identity merges into
   that person. The answer has `merged: true`, `ilk_id` the person's, and `merged_from_ilk_id` the
@@ -554,10 +561,11 @@ each to the other.
 A Digital Executive (§5.9) is among them as a `human` with `virtual: true` (from 0.1.172), and its
 nodes' identities too; `cd_tree` says which parts are each ED's.
 
-A contact merged into a person (a registration's merge, `update_person`'s `emails`) leaves the list
-as it merges (from 0.1.218, FINDINGS A-507). For an hour its old id still answers `get_ilk` as the
-temporary it was, and `get_ilk_details` as the person it merged into (`alias_resolved: true`); then
-`get_ilk` answers `exists: false`.
+A contact merged into a person (a registration's merge, `update_person`'s `emails` or `phones`)
+leaves the list as it merges (from 0.1.218, FINDINGS A-507). From 0.1.220 its old id answers as the
+person it merged into, with no end: `get_ilk` gives that person, under the person's own `ilk_id`,
+and `get_ilk_details` too (`alias_resolved: true`). An id Cloud kept for the contact still names
+the person; compare by the `ilk_id` an answer carries.
 
 #### `get_ilk_details` (relay)
 
@@ -2523,6 +2531,15 @@ their phones, are their **identifiers** (§5.2, `get_ilk_details`).
   either: its IO's status says `address_refused` (§5.9).
 - **An IO's status names its channel:** `extensions.ich`, the IO's `ich:<uuid>`.
   `extensions.person_ilk` is `{ilk, confirmed, reason?}` and holds no `ich`.
+- **One person, one identity** (§5.2). `register_human` of an email someone already wrote from to
+  an ED of your tenant completes that same identity: `ilk_id` is the one the ED already knew. Once
+  an account is registered, the contacts who wrote from its email in other tenants are joined to
+  it. A joined identity's id answers as the person it joined, with no end (`get_ilk`,
+  `get_ilk_details`); it no longer reads `exists: false` after an hour.
+- **`update_person` joins by phone too:** a contact of the tenant who wrote from one of the
+  `phones` is joined to the person, as one who wrote from one of the `emails` is. A join the
+  installation has no room for answers `ALIAS_TABLE_FULL` and changes nothing: the operator's to
+  fix.
 
 ### 0.1.219
 

@@ -32,13 +32,15 @@ pub const OPA_VERSION: u32 = 1;
 pub const OPA_MAX_WASM_SIZE: usize = 4 * 1024 * 1024;
 
 pub const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// IDENTITY_VERSION = 8: a channel and a person's identifier are two tables
-/// (docs/ich-and-identifiers-v1.md §11.1). The channel table (`IchEntry`) lists the channels the
-/// nodes connect, each without an address; the identifier table (`IdentifierEntry`) is the lookup
-/// of a person by an identifier, and an ILK's entry reaches its own rows in it
-/// (`IlkEntry::first_identifier`). A reader refuses another version and the writer makes a region
-/// of another version again, so writer and readers change together.
-pub const IDENTITY_VERSION: u32 = 8;
+/// IDENTITY_VERSION = 9: an alias has no end (docs/ich-and-identifiers-v1.md §11.2). Its entry
+/// (`IlkAliasEntry`) holds when its ILK merged, where version 8's held when the alias expired: a
+/// reader of that version would take every alias for an expired one. The rest is version 8's
+/// (§11.1): a channel and a person's identifier are two tables. The channel table (`IchEntry`)
+/// lists the channels the nodes connect, each without an address; the identifier table
+/// (`IdentifierEntry`) is the lookup of a person by an identifier, and an ILK's entry reaches its
+/// own rows in it (`IlkEntry::first_identifier`). A reader refuses another version and the writer
+/// makes a region of another version again, so writer and readers change together.
+pub const IDENTITY_VERSION: u32 = 9;
 pub const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 pub const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 pub const MEMORY_MAGIC: u32 = 0x4A534D4D; // "JSMM"
@@ -567,12 +569,17 @@ impl IdentifierScope {
     }
 }
 
+/// One more name of a person: the id of an ILK that merged into another, and the ILK that stays
+/// (docs/ich-and-identifiers-v1.md §8, §11.2). It has no end: it goes when the ILK it points to
+/// is purged. The merged ILK has no entry of its own, and an alias points at an ILK that stays,
+/// so it is followed in one step.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct IlkAliasEntry {
     pub old_ilk_id: [u8; 16],
     pub canonical_ilk_id: [u8; 16],
-    pub expires_at: u64,
+    /// When the ILK merged, in epoch milliseconds.
+    pub merged_at: u64,
     pub flags: u16,
     pub _reserved: [u8; 22],
 }
@@ -601,6 +608,12 @@ const _: () = {
     assert!(std::mem::offset_of!(IlkEntry, identifier_count) == 296);
     assert!(std::mem::size_of::<IchEntry>() == 208);
     assert!(std::mem::size_of::<IdentifierEntry>() == 344);
+    // The alias table, which the Go SDK and the Rust SDK read (go/fluxbee-go-sdk/testdata/
+    // identity_layout/alias_entry.json holds its numbers for the three copies).
+    assert!(std::mem::size_of::<IlkAliasEntry>() == 64);
+    assert!(std::mem::offset_of!(IlkAliasEntry, canonical_ilk_id) == 16);
+    assert!(std::mem::offset_of!(IlkAliasEntry, merged_at) == 32);
+    assert!(std::mem::offset_of!(IlkAliasEntry, flags) == 40);
 };
 
 /// The `work_role` byte of a role's name (`conscious`, `channel`, `agent`, `connector`,
@@ -4221,7 +4234,7 @@ fn empty_ilk_alias_entry() -> IlkAliasEntry {
     IlkAliasEntry {
         old_ilk_id: [0u8; 16],
         canonical_ilk_id: [0u8; 16],
-        expires_at: 0,
+        merged_at: 0,
         flags: 0,
         _reserved: [0u8; 22],
     }
@@ -4866,7 +4879,7 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: alias_old,
             canonical_ilk_id: ilk_id,
-            expires_at: 123,
+            merged_at: 123,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
@@ -5157,6 +5170,78 @@ mod tests {
         assert!(sha256_hex_to_bytes("not-a-hash").is_none());
         assert!(sha256_bytes_is_zero(&[0u8; 32]));
         assert!(!sha256_bytes_is_zero(&bytes));
+    }
+
+    /// The alias table as its three copies read it, and where a region's tables start
+    /// (go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json).
+    #[test]
+    fn identity_alias_layout_matches_the_fixture_shared_with_the_sdks() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json");
+        let raw = std::fs::read_to_string(path).expect("read the layout");
+        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("decode the layout");
+        let check = |section: &serde_json::Value, offsets: &[(&str, usize)]| {
+            assert_eq!(
+                section.as_object().expect("offsets").len(),
+                offsets.len(),
+                "{section}"
+            );
+            for (field, offset) in offsets {
+                assert_eq!(section[*field], serde_json::json!(offset), "{field}");
+            }
+        };
+        assert_eq!(fixture["version"], serde_json::json!(IDENTITY_VERSION));
+        assert_eq!(
+            fixture["alias_entry"]["size"],
+            serde_json::json!(size_of::<IlkAliasEntry>())
+        );
+        check(
+            &fixture["alias_entry"]["offsets"],
+            &[
+                (
+                    "old_ilk_id",
+                    std::mem::offset_of!(IlkAliasEntry, old_ilk_id),
+                ),
+                (
+                    "canonical_ilk_id",
+                    std::mem::offset_of!(IlkAliasEntry, canonical_ilk_id),
+                ),
+                ("merged_at", std::mem::offset_of!(IlkAliasEntry, merged_at)),
+                ("flags", std::mem::offset_of!(IlkAliasEntry, flags)),
+            ],
+        );
+        check(
+            &fixture["header"],
+            &[
+                (
+                    "ilk_alias_count",
+                    std::mem::offset_of!(IdentityHeader, ilk_alias_count),
+                ),
+                (
+                    "max_ilk_aliases",
+                    std::mem::offset_of!(IdentityHeader, max_ilk_aliases),
+                ),
+            ],
+        );
+        let limit = |name: &str| fixture["layout"][name].as_u64().expect("a limit") as usize;
+        let layout = layout_identity(IdentityRegionLimits {
+            max_ilks: limit("max_ilks") as u32,
+            max_tenants: limit("max_tenants") as u32,
+            max_vocabulary: 0,
+            max_ilk_aliases: limit("max_ilk_aliases") as u32,
+        });
+        check(
+            &fixture["layout"],
+            &[
+                ("max_tenants", limit("max_tenants")),
+                ("max_ilks", limit("max_ilks")),
+                ("max_ilk_aliases", limit("max_ilk_aliases")),
+                ("ilk_offset", layout.ilk_offset),
+                ("ich_offset", layout.ich_offset),
+                ("identifier_offset", layout.identifier_offset),
+                ("ilk_alias_offset", layout.ilk_alias_offset),
+            ],
+        );
     }
 
     /// The channel and identifier tables as the Rust SDK reads them
@@ -5498,7 +5583,7 @@ mod tests {
         let alias = IlkAliasEntry {
             old_ilk_id: [6u8; 16],
             canonical_ilk_id: ana,
-            expires_at: 2,
+            merged_at: 2,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
