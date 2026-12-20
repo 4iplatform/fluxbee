@@ -2032,9 +2032,10 @@ fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
 }
 
 /// A provision SY.identity refused keeps its code: a deleted person or tenant, a Digital
-/// Executive's email or a phone another person holds (`ADDRESS_TAKEN`: FINDINGS A-378, A-495), or
-/// an email that is not one address (`INVALID_REQUEST`: SY.identity's rule for a signup's email is
-/// stricter than this node's gate, and its reason says what an email takes). Anything else is the
+/// Executive's email (`ADDRESS_TAKEN`: FINDINGS A-378), or an email that is not one address or a
+/// phone that is no phone (`INVALID_REQUEST`: SY.identity's rule for a signup's email is stricter
+/// than this node's gate, and its reason says what an email takes; FINDINGS A-495). A phone
+/// another person holds refuses nothing (FINDINGS A-523). Anything else is the
 /// identity service being unreachable.
 fn provision_error_reply(err: &IdentityError) -> Value {
     const PASSED_THROUGH: &[&str] = &[
@@ -2043,8 +2044,8 @@ fn provision_error_reply(err: &IdentityError) -> Value {
         "ADDRESS_TAKEN",
         "INVALID_REQUEST",
     ];
-    // `provision rejected: CODE`, or `provision rejected: CODE: why` (A-495: a phone another
-    // person holds and an ED's email are both ADDRESS_TAKEN, and the why tells them apart).
+    // `provision rejected: CODE`, or `provision rejected: CODE: why`: identity's reason goes
+    // along (A-495).
     let refused = match err {
         IdentityError::Other(message) => message
             .strip_prefix("provision rejected: ")
@@ -4458,16 +4459,16 @@ mod tests {
             "SY.identity refused the account: INVALID_REQUEST: email must be one address: a local \
              part, one @ and a domain with a dot, with no spaces, at most 256 bytes"
         );
-        // A-495: identity's reason goes along, and tells a phone from an ED's email.
+        // A-495: identity's reason goes along.
         let reply = provision_error_reply(&IdentityError::Other(
-            "provision rejected: ADDRESS_TAKEN: the phone +541155550101 is another person's of the tenant"
+            "provision rejected: INVALID_REQUEST: phone is no phone: a number of 6 to 15 digits"
                 .to_string(),
         ));
-        assert_eq!(reply["error_code"], "ADDRESS_TAKEN");
+        assert_eq!(reply["error_code"], "INVALID_REQUEST");
         assert_eq!(
             reply["error_detail"],
-            "SY.identity refused the account: ADDRESS_TAKEN: the phone +541155550101 is another \
-             person's of the tenant"
+            "SY.identity refused the account: INVALID_REQUEST: phone is no phone: a number of 6 \
+             to 15 digits"
         );
         let reply = provision_error_reply(&IdentityError::Other(
             "provision rejected: SOMETHING_ELSE".to_string(),

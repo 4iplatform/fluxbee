@@ -61,7 +61,7 @@ Where identity lives:
 | `ilk_type` | `human`, `agent`, `system` or `legal_entity` (§2.2). |
 | `registration_status` | `temporary` or `complete` (§2.3). |
 | `tenant_id` | The tenant it is charged to. |
-| `identification` | Free JSON. The keys the code reads: `node_name`, `display_name`. It holds no `email` and no `phone`: a registration's are taken out of it and written as identifiers (§2.6). A person's `claimed_email`, an email they only typed, is stored and returned but never read as a key. |
+| `identification` | Free JSON. The keys the code reads: `node_name`, `display_name`. It holds no `email` and no `phone`: a registration's are taken out of it and written as identifiers (§2.6). A person's `claimed_email`, an email they only typed, is stored and returned but never read as a key. So is `claimed_phone`, a registration's phone that another ILK of the tenant held, which SY.identity alone writes (§2.6). |
 | `definition` | An agent's cognitive definition (§4). `{}` for any other type. |
 | `channels` | The channels its nodes connect (`ChannelRecord`, §2.5). |
 | `identifiers` | How each medium names it, in the order they were written (`IdentifierRecord`, §2.5). |
@@ -313,9 +313,14 @@ phone. It is no channel and has no `ich:` id.
      request's `identification` and writes them on the ILK the registration lands on, in the
      tenant's scope, with `source: registration`, written by the registrar (§2.5). An `email` that
      is not one address, or a `phone` that is no phone, answers `INVALID_IDENTIFICATION`.
-   - A phone another ILK of the tenant holds answers `ADDRESS_TAKEN`, and one a marked ILK keeps
-     `ILK_DELETED` (`check_phone_free`). A registration adds its phone beside the ones the person
-     holds and removes none.
+   - **A phone typed at a registration does as a typed email** (`registration_phone`, FINDINGS
+     A-523, [ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §11.2.2). One nobody else of the
+     tenant holds is added beside the phones the person holds, and none is removed. One another
+     ILK of the tenant holds, or a marked one keeps, stays theirs: the registration goes through
+     with the answer it always gives, nothing merges, and the person keeps the number in
+     `identification.claimed_phone`, which is stored and shown and never read as a key.
+     `ILK_UPDATE_PERSON` with that phone is what merges the contact who wrote from it (§2.10), and
+     takes the field away. A `claimed_phone` the request carries is dropped.
    - An `identification.source` of `hive.system_nodes`, padded or not, answers `INVALID_REQUEST`
      before anything changes, a merge's included (FINDINGS A-386): the seed's source is the
      seeded system ILKs' alone, and a record under it reads as one (§2.2), which a delete, a
@@ -1350,7 +1355,7 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, or a relation that names no person (§4, §2.10). |
 | `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10); `ILK_REGISTER` of an id an alias names: the ILK merged into another (§2.7). |
 | `ALIAS_TABLE_FULL` | A merge would leave more aliases than `identity.max_ilk_aliases` has room for (§2.7): a registration's, or `ILK_UPDATE_PERSON`'s. Nothing changes; the operator raises the key in `hive.yaml`. |
-| `ADDRESS_TAKEN` | An identifier another ILK holds. A Digital Executive's (its email at `ILK_CREATE_VIRTUAL`, one its node adds, or one of its identifiers at `ILK_RESTORE`) that another ILK holds in any scope; an ED's email that a Fluxbee Cloud signup, a person's `ILK_REGISTER` or `ILK_UPDATE_PERSON`, in any tenant, asks for: the detail names the scope, never the identifier. A phone or another email of a person that another ILK of the tenant holds (§2.6, §2.8, §2.10, §2.11). |
+| `ADDRESS_TAKEN` | An identifier another ILK holds. A Digital Executive's (its email at `ILK_CREATE_VIRTUAL`, one its node adds, or one of its identifiers at `ILK_RESTORE`) that another ILK holds in any scope; an ED's email that a Fluxbee Cloud signup, a person's `ILK_REGISTER` or `ILK_UPDATE_PERSON`, in any tenant, asks for: the detail names the scope, never the identifier. A phone or another email that `ILK_UPDATE_PERSON` gives a person and another registered person of the tenant holds (§2.10, §2.11). A registration's phone never answers it (§2.6). |
 | `NOT_ITS_CHANNEL` | `ILK_ADD_CHANNEL` on an ILK that is neither the caller's own nor the person the caller's ILK works for as its `channel` (§2.5, §2.10). |
 | `PERSON_NOT_FOUND`, `TENANT_MISMATCH` | `ILK_SET_WORKS_FOR` naming no active person, or one of another tenant than the ILK's (§2.10). |
 | `DOCUMENT_WRITE_FAILED` | `ILK_SET_DOCUMENT`, or a write of the legal entity, could not write the file to the people folder; nothing changed (§2.10, §2.11). |

@@ -233,6 +233,9 @@ const ALIAS_TABLE_FULL: &str = "ALIAS_TABLE_FULL";
 /// that a Fluxbee Cloud signup or a person's registration asks for (`check_email_not_an_eds`); and
 /// a person's email or phone that another person of the tenant holds.
 const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
+/// The identification field that keeps a registration's phone another ILK of the tenant holds: what
+/// the person typed, never an identifier (`registration_phone`).
+const CLAIMED_PHONE: &str = "claimed_phone";
 /// ILK_ADD_CHANNEL from a node that names another ILK than the two it may: its own, or the ED it
 /// works for as its channel (docs/ich-and-identifiers-v1.md §5).
 const NOT_ITS_CHANNEL: &str = "NOT_ITS_CHANNEL";
@@ -516,7 +519,9 @@ struct IlkRegisterRequest {
     /// registration's inputs: taken out of it and written as the person's identifiers in the
     /// tenant (`registration_email`, `take_registration_phone`), never kept here.
     /// `claimed_email`, an email the person only typed, is stored and returned with the ILK but is
-    /// never indexed, looked up or merged on (docs/control-path-hardening-v1.md §7).
+    /// never indexed, looked up or merged on (docs/control-path-hardening-v1.md §7). So is
+    /// `claimed_phone`, which SY.identity alone writes: a registration's phone another ILK of the
+    /// tenant holds (`registration_phone`).
     identification: Value,
 }
 
@@ -1994,10 +1999,9 @@ impl IdentityStore {
     /// An ED's email is refused before anything else (`check_email_not_an_eds`: `ADDRESS_TAKEN`,
     /// or `ILK_DELETED` for a marked ED).
     ///
-    /// Its phone (FINDINGS A-495) must be a phone (`phone_key`), and nobody of the tenant may
-    /// hold it but the person the email already names: the installation's holder, the contact
-    /// who becomes the signup, or the person of the tenant whose registration's email it is, whom
-    /// the registration merges into.
+    /// Its phone (FINDINGS A-495) must be a phone (`phone_key`): one that is none refuses the
+    /// signup before anything is created. Who holds it is not asked here: the registration
+    /// writes it, or keeps it as what the person typed (`registration_phone`, FINDINGS A-523).
     fn provision_signup(
         &mut self,
         email: String,
@@ -2014,21 +2018,11 @@ impl IdentityStore {
                 .identifier_holder(EMAIL_TYPE, &email, &tenant_id)
                 .filter(|held_by| self.is_contact_of(held_by, &tenant_id)),
         };
-        if let Some(raw) = phone {
-            let phone = phone_key(raw).ok_or_else(|| {
-                lifecycle_error(
-                    "INVALID_REQUEST",
-                    &format!("phone is no phone: {PHONE_RULE}"),
-                )
-            })?;
-            let allowed: Vec<String> = holder
-                .clone()
-                .into_iter()
-                .chain(contact.clone())
-                .chain(self.registered_email_holder(&tenant_id, &email, None, false))
-                .collect();
-            let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
-            self.check_phone_free(&tenant_id, &phone, &allowed)?;
+        if phone.is_some_and(|raw| phone_key(raw).is_none()) {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                &format!("phone is no phone: {PHONE_RULE}"),
+            ));
         }
         if let Some(existing) = holder {
             let mut change = None;
@@ -2310,7 +2304,9 @@ impl IdentityStore {
     /// (docs/ich-and-identifiers-v1.md §3, §4): taken out of it here (`take_registration_email`,
     /// `take_registration_phone`) and written on whoever the registration lands on, in the
     /// tenant's scope, with `source: registration`. A `claimed_email` stays plain data: it names
-    /// nobody, so it neither merges nor collides.
+    /// nobody, so it neither merges nor collides. Its phone does as a typed email when another
+    /// ILK of the tenant holds it (`registration_phone`, FINDINGS A-523): it stays theirs, and the
+    /// person keeps it as `claimed_phone`.
     ///
     /// With an email, in this order, each refusal before anything changes:
     /// - an ED's, in any tenant, vouches nobody else (`check_email_not_an_eds`, FINDINGS A-376);
@@ -2469,12 +2465,16 @@ impl IdentityStore {
         if contact.is_some() && canonical_ilk_id != requested_ilk_id {
             return Err("DUPLICATE_EMAIL".to_string());
         }
-        if let Some(phone) = &phone {
-            let allowed: Vec<&str> = std::iter::once(canonical_ilk_id.as_str())
-                .chain(contact.as_deref())
-                .collect();
-            self.check_phone_free(&req.tenant_id, phone, &allowed)?;
-        }
+        let allowed: Vec<&str> = std::iter::once(canonical_ilk_id.as_str())
+            .chain(contact.as_deref())
+            .collect();
+        let phone = self.registration_phone(
+            &canonical_ilk_id,
+            &req.tenant_id,
+            phone,
+            &allowed,
+            &mut req.identification,
+        );
         // A Fluxbee Cloud account's email joins across tenants: the contacts who wrote from it
         // in another tenant.
         let across = match &email {
@@ -2615,7 +2615,7 @@ impl IdentityStore {
     /// (`check_email_not_an_eds`), and `check_merge` is the net under it.
     fn merge_registration(
         &mut self,
-        req: IlkRegisterRequest,
+        mut req: IlkRegisterRequest,
         holder_id: String,
         email: &str,
         phone: Option<String>,
@@ -2645,13 +2645,13 @@ impl IdentityStore {
         {
             return Err("DUPLICATE_EMAIL".to_string());
         }
-        if let Some(phone) = &phone {
-            self.check_phone_free(
-                &req.tenant_id,
-                phone,
-                &[holder_id.as_str(), req.ilk_id.as_str()],
-            )?;
-        }
+        let phone = self.registration_phone(
+            &holder_id,
+            &req.tenant_id,
+            phone,
+            &[holder_id.as_str(), req.ilk_id.as_str()],
+            &mut req.identification,
+        );
         let account = self
             .identifier_holder(EMAIL_TYPE, email, INSTALLATION_SCOPE)
             .is_some_and(|held_by| held_by == holder_id || held_by == req.ilk_id);
@@ -3965,6 +3965,22 @@ impl IdentityStore {
         if let Some(phones) = &phones {
             changed |=
                 self.put_person_phones(&req.ilk_id, phones, false, IDENTIFIER_SOURCE_EDIT, editor)?;
+            // A phone the person typed at their registration while another held it
+            // (`registration_phone`) is theirs now: the note of it goes.
+            if let Some(fields) = self
+                .ilks
+                .get_mut(&req.ilk_id)
+                .and_then(|person| person.identification.as_object_mut())
+            {
+                let held_now = fields
+                    .get(CLAIMED_PHONE)
+                    .and_then(Value::as_str)
+                    .is_some_and(|typed| phones.iter().any(|phone| phone == typed));
+                if held_now {
+                    fields.remove(CLAIMED_PHONE);
+                    changed = true;
+                }
+            }
         }
         if let Some(emails) = &emails {
             changed |= self.put_person_emails(&req.ilk_id, emails, editor)?;
@@ -4147,6 +4163,47 @@ impl IdentityStore {
                 .insert(record_key(record), ilk_id.to_string());
         }
         Ok(true)
+    }
+
+    /// A registration's phone (a `phone_key`), as what the registration writes of it for
+    /// `ilk_id`, the ILK it lands on (FINDINGS A-523, docs/ich-and-identifiers-v1.md §11.2.2).
+    /// Nobody proves a phone typed in a form, so it does as a typed email (`claimed_email`): it
+    /// neither merges nor refuses, and the registration's answer is the same whether or not the
+    /// tenant knows the number.
+    ///
+    /// One nobody but `allowed` holds (`check_phone_free`) is answered, to be written as the
+    /// person's `phone` identifier. One another ILK of the tenant holds, or a marked one keeps,
+    /// stays theirs: it goes in `identification.claimed_phone`, plain data that is stored and
+    /// shown and never indexed, looked up or merged on, and None is answered. The operator's
+    /// edit (`ILK_UPDATE_PERSON`) is what joins a contact who wrote from it, and takes the note
+    /// away once the phone is the person's.
+    ///
+    /// `claimed_phone` is SY.identity's to write: one the registration carries is dropped.
+    fn registration_phone(
+        &self,
+        ilk_id: &str,
+        tenant_id: &str,
+        phone: Option<String>,
+        allowed: &[&str],
+        identification: &mut Value,
+    ) -> Option<String> {
+        if let Some(fields) = identification.as_object_mut() {
+            fields.remove(CLAIMED_PHONE);
+        }
+        let phone = phone?;
+        if self.check_phone_free(tenant_id, &phone, allowed).is_ok() {
+            return Some(phone);
+        }
+        tracing::info!(
+            ilk_id,
+            tenant_id,
+            "a registration's phone is another ILK's of the tenant: kept as claimed_phone, not \
+             written as an identifier"
+        );
+        if let Some(fields) = identification.as_object_mut() {
+            fields.insert(CLAIMED_PHONE.to_string(), Value::String(phone));
+        }
+        None
     }
 
     /// Whether `phone` (a `phone_key`) may be an identifier of one of `allowed`, in the scope of
@@ -15920,17 +15977,8 @@ mod tests {
             person_phones(&store.ilks[&temp]),
             vec!["+541144440001".to_string(), "+541144440002".to_string()]
         );
-        // Another person's phone, or no phone, refuses the registration before anything changes.
+        // What is no phone refuses the registration before anything changes.
         let other = rg_provision(&mut store, LC_TENANT, "slack", "U8");
-        let taken = rg_register(
-            &mut store,
-            &other,
-            LC_TENANT,
-            json!({"display_name": "Leo", "email": "leo@acme.com", "phone": "+541144440001"}),
-        )
-        .unwrap_err();
-        assert!(taken.contains(ADDRESS_TAKEN), "{taken}");
-        assert_eq!(store.ilks[&other].registration_status, "temporary");
         let bad = rg_register(
             &mut store,
             &other,
@@ -15942,12 +15990,121 @@ mod tests {
         assert_eq!(store.ilks[&other].registration_status, "temporary");
     }
 
-    /// FINDINGS A-495: a Fluxbee Cloud signup's provision carries the registration's phone, and a
-    /// phone another person of the tenant holds refuses the signup (ADDRESS_TAKEN) before anything
-    /// is created; one that is no phone, too (INVALID_REQUEST). The person the email already names
-    /// may hold it. Nothing writes it here: the registration does.
+    /// FINDINGS A-523 (docs/ich-and-identifiers-v1.md §11.2.2): a phone typed at a registration
+    /// does as a typed email. One another ILK of the tenant holds neither refuses nor merges: the
+    /// registration goes through with the answer it always gives, the phone stays its holder's,
+    /// and the person keeps it as `claimed_phone`, which the registration itself cannot write.
+    /// The operator's edit is what joins the contact who wrote from it.
     #[test]
-    fn a_cloud_signups_provision_refuses_a_taken_phone_before_anything_is_created() {
+    fn a_registrations_phone_another_holds_stays_theirs_and_is_kept_as_typed() {
+        let mut store = rg_store();
+        // Ana wrote by phone first: a contact of the tenant, who holds the number.
+        let caller = rg_provision(&mut store, LC_TENANT, PHONE_TYPE, "+54 9 11 5555-0100");
+        let key = identifier_key(PHONE_TYPE, "+5491155550100", LC_TENANT);
+        assert_eq!(store.identifier_lookup.get(&key), Some(&caller));
+        // She registers from another medium, and types that number.
+        let ana = rg_provision(&mut store, LC_TENANT, "slack", "U-ana");
+        let answer = rg_register(
+            &mut store,
+            &ana,
+            LC_TENANT,
+            json!({"display_name": "Ana", "email": "ana@acme.com",
+                   "phone": "+54 9 11 5555 0100"}),
+        )
+        .expect("registered, whoever holds the phone");
+        assert_eq!(answer["ilk_id"], json!(ana));
+        assert_eq!(answer["registration_status"], "complete");
+        assert_eq!(answer["merged"], false);
+        assert!(answer.get("merged_from").is_none(), "{answer}");
+        assert!(answer.get("claimed_phone").is_none(), "{answer}");
+        assert_eq!(
+            store.ilks[&ana].identification[CLAIMED_PHONE],
+            "+5491155550100"
+        );
+        assert!(store.ilks[&ana].identification.get("phone").is_none());
+        assert!(person_phones(&store.ilks[&ana]).is_empty());
+        // The contact is who it was, and the number is still theirs.
+        assert_eq!(store.ilks[&caller].registration_status, "temporary");
+        assert_eq!(store.identifier_lookup.get(&key), Some(&caller));
+        assert!(store.aliases.is_empty());
+
+        // The operator's edit joins them: the contact's identifiers move, its id is an alias.
+        let update = up_person(&mut store, &ana, json!({"phones": ["+5491155550100"]}))
+            .expect("the edit merges the contact");
+        assert_eq!(update.merged, vec![caller.clone()]);
+        assert_eq!(store.identifier_lookup.get(&key), Some(&ana));
+        assert!(!store.ilks.contains_key(&caller));
+        assert_eq!(store.aliases[&caller].canonical_ilk_id, ana);
+        // The number is hers now: the note of what she typed goes.
+        assert!(store.ilks[&ana].identification.get(CLAIMED_PHONE).is_none());
+
+        // A registered person's phone: the same answer, and it stays theirs too.
+        let leo = rg_provision(&mut store, LC_TENANT, "slack", "U-leo");
+        rg_register(
+            &mut store,
+            &leo,
+            LC_TENANT,
+            json!({"display_name": "Leo", "email": "leo@acme.com", "phone": "+5491155550100"}),
+        )
+        .expect("registered");
+        assert_eq!(
+            store.ilks[&leo].identification[CLAIMED_PHONE],
+            "+5491155550100"
+        );
+        assert!(person_phones(&store.ilks[&leo]).is_empty());
+        assert_eq!(store.identifier_lookup.get(&key), Some(&ana));
+        // Registered again with a free phone: it is written, and what they typed before goes
+        // with the identification the registration replaces. One the registration carries is
+        // dropped: `claimed_phone` is SY.identity's to write.
+        rg_register(
+            &mut store,
+            &leo,
+            LC_TENANT,
+            json!({"display_name": "Leo", "email": "leo@acme.com", "phone": "+5491155550200",
+                   "claimed_phone": "+5491155550100"}),
+        )
+        .expect("registered again");
+        assert!(store.ilks[&leo].identification.get(CLAIMED_PHONE).is_none());
+        assert_eq!(
+            person_phones(&store.ilks[&leo]),
+            vec!["+5491155550200".to_string()]
+        );
+
+        // A registration that merges into the person its email names (`merge_registration`): the
+        // phone another holds is kept on that person as typed, when they had none.
+        let again = rg_provision(&mut store, LC_TENANT, "slack", "U-ana-2");
+        let merged = rg_register(
+            &mut store,
+            &again,
+            LC_TENANT,
+            json!({"display_name": "Ana", "email": "ana@acme.com", "phone": "+5491155550200"}),
+        )
+        .expect("merged into Ana");
+        assert_eq!(merged["ilk_id"], json!(ana));
+        assert_eq!(merged["merged"], true);
+        assert_eq!(
+            store.ilks[&ana].identification[CLAIMED_PHONE],
+            "+5491155550200"
+        );
+        assert_eq!(
+            person_phones(&store.ilks[&ana]),
+            vec!["+5491155550100".to_string()]
+        );
+        assert_eq!(
+            store
+                .identifier_lookup
+                .get(&identifier_key(PHONE_TYPE, "+5491155550200", LC_TENANT)),
+            Some(&leo)
+        );
+    }
+
+    /// FINDINGS A-495, as FINDINGS A-523 leaves it: a Fluxbee Cloud signup's provision carries the
+    /// registration's phone, and one that is no phone refuses the signup (INVALID_REQUEST) before
+    /// anything is created. Who holds the phone is not asked: one another person of the tenant
+    /// holds provisions the signup all the same, and the registration keeps it as what the
+    /// person typed. Nothing writes it here: the registration does.
+    #[test]
+    fn a_cloud_signups_provision_asks_only_that_its_phone_is_a_phone() {
         let mut store = rg_store();
         let eva = rg_provision(&mut store, LC_TENANT, "slack", "U7");
         rg_register(
@@ -15966,14 +16123,6 @@ mod tests {
             phone: Some(phone.to_string()),
         };
         let before = store.ilks.len();
-        let taken = store
-            .provision_temporary_ilk(
-                signup("leo@acme.com", "+54 11 4444 0001"),
-                Some(TEST_CLOUD_RELAY),
-                TEST_CLOUD_RELAY,
-            )
-            .unwrap_err();
-        assert!(taken.starts_with(&format!("{ADDRESS_TAKEN}|")), "{taken}");
         let bad = store
             .provision_temporary_ilk(
                 signup("leo@acme.com", "anytime"),
@@ -15986,6 +16135,24 @@ mod tests {
             "{bad}"
         );
         assert_eq!(store.ilks.len(), before, "nothing created");
+        // Another person's phone: the signup is provisioned all the same, and nothing is written.
+        let mia = store
+            .provision_temporary_ilk(
+                signup("mia@acme.com", "+54 11 4444 0001"),
+                Some(TEST_CLOUD_RELAY),
+                TEST_CLOUD_RELAY,
+            )
+            .expect("another person's phone")
+            .answer;
+        assert_eq!(mia["status"], "ok");
+        let mia = mia["ilk_id"].as_str().expect("ilk").to_string();
+        assert!(person_phones(&store.ilks[&mia]).is_empty());
+        assert_eq!(
+            store
+                .identifier_lookup
+                .get(&identifier_key(PHONE_TYPE, "+541144440001", LC_TENANT)),
+            Some(&eva)
+        );
         // Eva's own email, with her own phone: her signup is provisioned.
         let ok = store
             .provision_temporary_ilk(

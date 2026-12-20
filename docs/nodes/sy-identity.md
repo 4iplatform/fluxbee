@@ -198,8 +198,8 @@ Identity is created in two steps:
    - Nobody holds it: it creates a temporary person born with the email in the installation's
      scope, `source: registration`.
    - `phone` goes only with a signup, which checks it and writes nothing of it: it must be a
-     phone (`phone_key`, `INVALID_REQUEST`) and no other person's of the tenant
-     (`check_phone_free`: `ADDRESS_TAKEN`, or `ILK_DELETED` while a marked ILK keeps it).
+     phone (`phone_key`, `INVALID_REQUEST`). Who holds it is not asked here: the registration
+     writes it, or keeps it as what the person typed (below, FINDINGS A-523).
    - Cloud sends its proof code before this provision, so it asks first: SY.cloud's `get_ilk` by
      email finds an ED's email and marks it `virtual` (FINDINGS A-394), and Cloud sends no code
      to it.
@@ -230,9 +230,12 @@ Identity is created in two steps:
    room for its aliases too (`ALIAS_TABLE_FULL`), before anything changes.
 
    The registration vouches for every record of that email the ILK holds: its `source` becomes
-   `registration` (`vouch_identifier`). Its phone must be no other person's of the tenant
-   (`check_phone_free`: `ADDRESS_TAKEN`, `ILK_DELETED`), and it is added beside the phones the
-   person has. The answer is `{ilk_id, tenant_id, registration_status, merged}`, with
+   `registration` (`vouch_identifier`). Its phone does as a typed email (`registration_phone`, FINDINGS
+   A-523): one nobody else of the tenant holds is added beside the phones the person has; one
+   another ILK holds, or a marked one keeps, stays theirs, refuses nothing and merges nothing, and
+   is kept in `identification.claimed_phone`, plain data SY.identity alone writes. The operator's
+   `ILK_UPDATE_PERSON` with that phone merges the contact who wrote from it and takes the field
+   away. The answer is `{ilk_id, tenant_id, registration_status, merged}`, with
    `merged_from_ilk_id` when the ILK merged into the person it already was, and `merged_from` with
    the contacts that merged into it, the other tenants' included. `identification.email` carries only an email the channel
    vouches for. An email the person only typed travels as `identification.claimed_email`: it is

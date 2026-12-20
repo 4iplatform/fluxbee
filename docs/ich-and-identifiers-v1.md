@@ -450,7 +450,7 @@ points here.
 | [digital-executive-v1-tasks](digital-executive-v1-tasks.md) §3.1, §3.4 | A task's payload holds the conversation with its `entrypoint` and its `reply_target` | The thread, the person's ILK, the node, the ICH and the medium's type (§6.2) |
 | [digital-executive-v1-cases](digital-executive-v1-cases.md) §2.1 | A case's conversation keeps its `entrypoint` and its reply route, renewed by the person's messages; a person's label falls back to their address | The thread, the person's ILK, the node, the ICH and the medium's type, with no route (§6.2); the name alone (§6.3) |
 | [digital-executive-v1-writes-first](digital-executive-v1-writes-first.md) §0, §2.1, §4 | The ED's software looks an address up in identity and hands it to the IO | It names the person; the IO node finds the identifier (§7.1) |
-| [digital-executive-v1-layer-3](digital-executive-v1-layer-3.md), step 2 and step 3 | A person's phones are channels; a pass's contact is named by name and ICH (A-497); a copy the ED asks for is an address (`context.io.cc`) | Declared phones are identifiers (§4); a contact is an ILK and a name, and the copies name ILKs (§7.2) |
+| [digital-executive-v1-layer-3](digital-executive-v1-layer-3.md), step 2 and step 3 | A person's phones are channels; a pass's contact is named by name and ICH (A-497); a copy the ED asks for is an address (`context.io.cc`); a registration's phone another person holds is refused | Declared phones are identifiers (§4); a contact is an ILK and a name, and the copies name ILKs (§7.2); a registration's phone another holds stays theirs and refuses nothing (§11.2.2) |
 | [digital-executive-v1-memory](digital-executive-v1-memory.md) §7 | A mail the ED got in copy is a notice because it carries no `reply_target` | The node writes whether a message takes an answer (§6.2) |
 | [digital-executive-v1-forwards](digital-executive-v1-forwards.md) §7 | A forward carries the turn's `channel`, `entrypoint` and `sender`, with the writer's address | The ICH it came by, its id, and its writer's ILK and name (§7.2) |
 | [wf-orchestration-v1](wf-orchestration-v1.md) §5.4.10 | An instance keeps the `ich` of the message that started it as the person's (`person_ich`) | It is the connection's ICH, under its own name (§9). Its §5.3.4, the way back belongs to the IO node, stands and is §6.2 for every IO |
@@ -863,9 +863,14 @@ or not the email is known. A registration's phone follows it:
    (`ADDRESS_TAKEN`): the operator is told, and decides.
 5. **`claimed_phone` is SY.identity's to write.** One a registration carries is dropped. A registration of the
    ILK itself replaces its identification whole, so the field goes when the next registration's phone is free or
-   absent. As `claimed_email`, it is not cleared by an edit.
+   absent. The edit that makes the phone the person's takes the field away.
 6. **A phone that is no phone is still refused** (`INVALID_IDENTIFICATION` at the registration,
    `INVALID_REQUEST` at the signup's provision), before anything changes.
+
+**As it was built** (one commit on `coa/a-523-typed-phone`, on top of §11.2.1's): `registration_phone` in
+SY.identity is the one place that decides, called by `register_ilk` and `merge_registration`; `provision_signup`
+only asks that the phone is a phone. SY.cloud passes on identity's refusals as before: the phone's
+`ADDRESS_TAKEN` no longer comes.
 
 **On 8.x after it:** no IO writes a `phone` identifier yet (mail and Slack alone), so no contact holds one. It is
 checked with two registered people: the second registers with the first's phone, is registered, holds no `phone`

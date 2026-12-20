@@ -407,10 +407,12 @@ before anything is created; `error_detail` names the field (0.1.137 for `display
 types of `phone`, `company_name` and `attributes`, which went on to the frontdesk before). From
 0.1.212 a registration adds its phone to the person's and never removes one (`update_person`
 writes the whole list). From 0.1.213 a `phone` that is no phone is refused with `INVALID_REQUEST`
-(`error_detail` names `params.subject.phone`), and one another person of your tenant has with
-`ADDRESS_TAKEN` (`error_detail` names the phone), both before anything is created. (In 0.1.212
-the frontdesk refused them, as `invalid_request` and `register_failed` with no reason, and the
-identity SY.cloud created stayed temporary: lab FINDINGS A-495.)
+(`error_detail` names `params.subject.phone`), before anything is created. From 0.1.220 a phone
+someone else of your tenant already has refuses nothing: the person is registered, the phone
+stays with who had it, and the person keeps it as what they typed, in
+`identification.claimed_phone` (`get_ilk_details` shows it), which never identifies or joins
+anyone. `update_person` with that phone is what joins a contact who wrote from it (§5.11). (From
+0.1.213 to 0.1.219 it was refused with `ADDRESS_TAKEN`.)
 
 **One email is one account, in the whole hive.** The person is charged to the tenant at the root;
 their email, the account's, belongs to no tenant: it names the person in the whole installation.
@@ -453,8 +455,6 @@ anyone. Send only emails Cloud has verified.
   identity SY.cloud created for the request.
 - Errors:
   - `TENANT_DELETED`: your tenant is marked deleted.
-  - `ADDRESS_TAKEN` with `error_detail` naming a phone (from 0.1.213): `subject.phone` is another
-    person's of your tenant. Nothing is created; send another phone, or none.
   - `ADDRESS_TAKEN`: the email is a Digital Executive's (§5.9), the mailbox its conscious reads,
     where a proof code would reach it. Nothing is created and nothing is handed to the frontdesk.
     It is final: the person signs up with another email. A removed Digital Executive's email
@@ -2280,7 +2280,7 @@ nothing, in any order.
 | `error_code` | op | when | what to do |
 |---|---|---|---|
 | `INVALID_REQUEST` | any | a param missing, not of its type, or one the op does not take; a name, phone or email out of its form; the email of the person's own account among `emails` | fix the request; `error_detail` says what |
-| `ADDRESS_TAKEN` | person | a phone or an email another person of your tenant has; the email of another person's account; an ED's email | |
+| `ADDRESS_TAKEN` | person | a phone or an email `update_person` gives and another person of your tenant has; the email of another person's account; an ED's email | |
 | `ILK_DELETED` | person | a phone or an email a deleted identity keeps, until the operator purges it | another one |
 | `TENANT_NOT_FOUND`, `TENANT_DELETED` | legal entity | a tenant the hive does not know, or one marked deleted | |
 | `LEGAL_ENTITY_NOT_FOUND` | position, read | your tenant's legal entity has no name yet | `set_legal_entity` first |
@@ -2540,6 +2540,11 @@ their phones, are their **identifiers** (§5.2, `get_ilk_details`).
   `phones` is joined to the person, as one who wrote from one of the `emails` is. A join the
   installation has no room for answers `ALIAS_TABLE_FULL` and changes nothing: the operator's to
   fix.
+- **`register_human` no longer refuses a phone someone else has** (§5.2): `ADDRESS_TAKEN` naming a
+  phone is gone. The person is registered, the phone stays with who had it, and
+  `get_ilk_details` shows it on the person as `identification.claimed_phone`: what they typed,
+  not a phone of theirs. `update_person` with it joins a contact who wrote from it; one another
+  registered person has still answers `ADDRESS_TAKEN` there.
 
 ### 0.1.219
 
