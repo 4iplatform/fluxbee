@@ -283,6 +283,10 @@ def user_ilks(hive, surviving):
     for i in list_ilks(hive):
         if i.get("ilk_type") == "system":
             continue
+        # A tenant's legal entity goes with its tenant, in the tenants' step: SY.identity refuses
+        # to delete one on its own, which would count as a problem of this step (FINDINGS A-526).
+        if i.get("ilk_type") == "legal_entity":
+            continue
         node = i.get("node_name")
         if node and (node in surviving or is_system_name(node)):
             continue
