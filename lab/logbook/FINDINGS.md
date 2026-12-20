@@ -1291,7 +1291,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **The deploy ops refuse a param they do not list** (`CLOUD_DEPLOY_OP_PARAMS`, crates/fluxbee_sdk/src/cloud.rs; docs/io-cloud-api.md §5.11: "Each op takes only the params listed for it"). The older ops do not.
 - **Proposed:** every op refuses what it does not take, as §5.11's do. It changes Cloud's contract, so its notice goes on Cloud's page on the operator's word. Until then docs/io-cloud-api.md §9's 0.1.220 list says the two params are ignored.
 
-### A-520 🔵 [SY.identity] to ask, with A-519 — Nobody can turn a channel off
+### A-520 🟡 [SY.identity] decided 2026-12-20, written, goes out with A-515's stages 1 and 2 — Nobody can turn a channel off
 
 **Found 2026-12-19,** building A-515's stage 1; read in the code.
 
@@ -1304,8 +1304,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **When:** (1) changes identity's shared memory and its database's schema, so it costs nothing if it goes before the first install of stage 1 on 8.x, and a second recreation after (low).
 - **Decided 2026-12-20 (the operator, in the talk on the end of a channel: *"si, sacamos la bandera"*):** way (1). The flag and `ICH_SET_ENABLED` go: a channel is written in one message and exists while its node connects it, A-519's rule. Pausing a channel is stopping its node, which keeps the channel. The door of Fluxbee Cloud is closed by taking its outside address away (`unexternalize`), as today. It changes the talk's closed point 4.5 (an ICH's row no longer says whether it is enabled). Way (2), an operator's switch, was left for the day a node connects several channels.
   - **To build** with A-519, before the one release of A-515's stages 1 and 2.
+- **Written 2026-12-20, not released** (42a89846 on `coa/ich-2b-end-of-a-channel`, with A-519; docs/ich-and-identifiers-v1.md §11.2.1).
+  - `enabled` is gone from the channel's record, `ILK_ADD_CHANNEL`'s answer, the database (schema 11, `a_channel_has_no_switch`), the shared memory (region 10; `IchEntry` keeps its 208 bytes, the flag's byte reserved), the sync (version 4) and the SDK's `IdentityChannel`.
+  - `ICH_SET_ENABLED`, its answer, its permission and `ICH_NOT_FOUND` are gone. The IO skeleton and SY.cloud write their channel in one message.
+  - The readers take a channel that exists: `mailbox_of`, and SY.admin's `externalize` and `publish_cloud_endpoint`, whose two refusals that asked for an enabled channel are gone. Archi's impersonation list no longer shows the flag.
 
-### A-519 🔵 [SY.identity, IO skeleton] to ask, before stage 1's release — Nothing ends a channel
+### A-519 🟡 [SY.identity, IO skeleton] decided 2026-12-20, written, goes out with A-515's stages 1 and 2 — Nothing ends a channel
 
 **Found 2026-12-19,** building A-515's stage 1; read in the code. `add_channel` (src/bin/sy_identity.rs) adds a channel to an ILK, or gives one it holds to the node that asks; no code takes a channel off an ILK but the ILK's own purge.
 
@@ -1323,6 +1327,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - A node that is stopped and not retired keeps its channel: that is a pause, A-520's matter.
   - Asked whether a channel should ever outlive its node; none was named.
   - **To build** in SY.identity before the one release of A-515's stages 1 and 2, on a branch of its own cut from stage 2's.
+- **Written 2026-12-20, not released** (42a89846 on `coa/ich-2b-end-of-a-channel`, cut from stage 2's d2351186; the design record's §11.2.1 written before the code, 09556c9c).
+  - **A node holds one channel on an ILK:** `ILK_ADD_CHANNEL` ends every other channel of that ILK that names the caller (`end_channels_on`) and answers `ended: [{ilk_id, ich_id, channel_type}]`.
+  - **A node's channels end when its ILK is marked,** whatever marks it (`mark_ilk_into`: `ILK_DELETE`, a hive's retire, a system node dropped from its hive's release), on the ED it works for and on its own ILK. The ILKs it changes are written in the mark's transaction and reach a replica as their whole records; the answer carries `ended_channels`.
+  - **With a channel goes the ED's own identifier that node wrote for it** (of the channel's type, `source: io`, written by that node, in the installation's scope), in both cases. The talk named it for the first case; the design record's point 3 says it for the retire too, so a retired Slack node does not leave its bot user naming the ED. One the ED was born with, as its email, stays. To tell the operator with the report.
+  - **A restore brings no channel back;** the node writes it again when it connects, under the same ICH id. A stopped node keeps its channel. A purge reaches a marked ILK alone, so nothing is left for it to end.
+  - **A marked node's channel id is free at once** for the node that asks: one test that held the old rule (a marked ILK keeps its channel's id until its purge) was rewritten to it.
 
 ### A-518 ✅ FIXED (docs, 2026-12-19) [docs] — The docs' index did not list 20 pages
 
