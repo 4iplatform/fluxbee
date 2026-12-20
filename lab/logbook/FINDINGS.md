@@ -94,21 +94,13 @@ no change required
   restored; to see. To talk, with the frontdesk's reinforced process (low).
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its build under way: stages 1 (identity's store) and 2
   (one person, one ILK), with the end of a channel (A-519, A-520) and A-523, LIVE in 0.1.220
-  (2026-12-20) and checked live with the EDs born again (r220_gate.py: 60 checks pass; A-527 found).
+  (2026-12-20) and checked live with the EDs born again (r220_gate.py: 60 checks pass; A-527 found
+  there, fixed and checked live in 0.1.221 the same day).
   Next in code: stage 3 (the message), then stage 4 (naming whom to write to), then A-517. The
   design: docs/ich-and-identifiers-v1.md (medium).
-- A-527 🟡 After two ILKs are joined, the ED is shown the contact's case under the contact's old name
-  ("Your other cases with Sofia (sofia@lab.test)"), with nothing saying it is who writes now: live,
-  the ED told the person it had no case of theirs. The alias works; the block's words do not say it
-  (medium: the join's purpose for cases is lost to the reader; its fix written, to release).
-- A-524 🔵 The documented step to empty SY.identity's database fails on a real installation: the
-  product's role cannot create a database, so SY.identity does not start after the drop. The docs and
-  the refusal's words say it is made again by itself (low; the lab's script makes it as postgres).
 - A-525 🔵 Publishing Cloud's door under another ICH on the same edge leaves the old ICH's URL open on
   that edge, with its secret in the vault; only a move between edges closes the old door (low; a
   one-time transition, closed by hand on 8.x).
-- A-526 🔵 `fluxbee-factory-reset` counts a problem for each legal entity: it tries to delete the ILK
-  alone, which identity refuses, though the tenant's purge takes it (low).
 - A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
   that still sends `add_channels` gets ok and no channel; the deploy ops refuse one (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1267,7 +1259,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-527 🟡 [AI SDK, the ED's cases] medium, its fix written — A joined person's case is shown under the contact's old name, and the ED denies it
+### A-527 ✅ LIVE 0.1.221 (2026-12-20) [AI SDK, the ED's cases] — A joined person's case is shown under the contact's old name, and the ED denies it
 
 **Found 2026-12-20,** by 0.1.220's gate on 8.x (r220_gate.py `cases`); read in the code. The contact sofia@lab.test asked Laura Gate for a credit note; she opened a case (`case_people`: the contact's ILK, label "Sofia (sofia@lab.test)"). The operator's edit gave Ana that address, which merged the contact into Ana (`merged_from`). Ana then wrote from ana@lab.test asking how it was going and which cases were open with her.
 
@@ -1276,8 +1268,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Why:** `cases_turn_block` (crates/fluxbee_ai_sdk/src/cases_tools.rs) heads those cases `Your other cases with {label}:`, with the label the case keeps, the one of the ILK it was opened with. Before the revamp a person had one ILK and that label was their name. After a join it is the contact's old name and address ("Sofia (sofia@lab.test)"), and nothing in the block says that it is the person who writes now. The model reads a case of someone else and, rightly for what it was told, keeps it from the writer (A-486).
 - **The fix (written, to release):** when the turn's person holds a case through an ILK merged into theirs, the heading says so: these are the cases of the person of this conversation, kept under the name they had when the case was opened, and identity joined the two. The case keeps the ILK and the label it was opened with (docs/ich-and-identifiers-v1.md §11.2).
 - **Why medium:** the operator's rule for a join is that everything is put together (*"al unir se junta toda la info"*, 2026-12-20); for the cases it is, but the ED does not know it.
+- **LIVE in 0.1.221 and checked live (2026-12-20, r220_gate.py `cases`):** the contact diego.paz@lab.test asked Laura Gate for the duplicate of the invoice 8830 and she opened a case; the operator's edit gave Ana that address and merged the contact; Ana asked from her own address and Laura answered *"Tengo dos casos abiertos con vos…"*, telling her the duplicate (*"Lo pediste desde diego.paz@lab.test"*) and the credit note, the case of 0.1.220's gate she had denied then. 2 cases before Ana's mail, 2 after.
 
-### A-526 🔵 [packaging] low — The factory reset counts a problem for each legal entity
+### A-526 ✅ LIVE 0.1.221 (2026-12-20; released, no reset run on 8.x since) [packaging] — The factory reset counts a problem for each legal entity
 
 **Found 2026-12-20,** removing every tenant on 8.x before 0.1.220 (on 0.1.219), with the installed `fluxbee-factory-reset`'s functions; read in the code. `user_ilks` (packaging/fluxbee-factory-reset) lists every ILK that is not `system` and not a surviving node's, a tenant's legal entity included. The ILK step then asks to delete it and SY.identity refuses: `INVALID_ILK_TYPE: a legal entity goes with its tenant, never on its own`. The reset counts one problem per legal entity, though its later step, the tenant's purge, takes the entity with it: on 8.x the check after the run was clean (21 system ILKs left).
 
@@ -1292,7 +1285,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Why low:** a door's ICH changes only when identity is recreated, a one-time transition of this release; SY.cloud refuses what the old door lets in.
 - **The fix, to pick:** (a) the publish closes every other exposure of the same edge whose owner is SY.cloud; (b) the release's notes carry the step, as this one's entry does. No hurry: nothing in the plan changes the door's ICH again.
 
-### A-524 🔵 [SY.identity, docs, packaging] low — The step that empties identity's database does not work as documented
+### A-524 ✅ LIVE 0.1.221 (2026-12-20; released, no database emptied on 8.x since) [SY.identity, docs, packaging] — The step that empties identity's database does not work as documented
 
 **Found 2026-12-20,** installing 0.1.220 on 8.x; read in the code. docs/nodes/sy-identity.md ("To empty the database") and SY.identity's refusal of an older schema both say: stop SY.identity, drop the database, start it, and *"it is made again, empty, at the next start"*. `ensure_database_exists` (src/bin/sy_identity.rs) does run `CREATE DATABASE`, but with the product's role, which `packaging/fluxbee-firstboot` creates as `LOGIN` alone; the databases are made by `postgres` (`createdb -O`). So on an installation made by the package, the role cannot make the database again.
 

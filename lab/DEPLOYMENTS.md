@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.221** | 2026-12-20 | `7cbb0974` | motherbee + spokes (core): a joined person's cases are told to the ED as that same person's (A-527), SY.identity says why it does not start when its database is missing and it may not create it (A-524), the factory reset leaves a legal entity to its tenant's step (A-526). No stored data changes. The first deploy with the hive's machines on fb-pve0012 (moved live the same evening, B-29) | ✅ live, health clean on the four hives; gate 17 PASS: the standing ED before, during and after, the smoke node, the stopped node's read, and A-527 live (after a merge the ED tells the person both of her cases, the one it had denied on 0.1.220 too). A-524 and A-526 not exercised (no database emptied, no reset run) | the snapshots `pre-0-1-221` (each machine at 0.1.220, on fb-pve0012), or `fluxbee=0.1.220` from the repo: nothing stored changed |
 | **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read; with the EDs born again (the operator's keys loaded): channels and identifiers as designed, contacts, registrations and merges, the end of a channel (A-519), 60 checks pass. Found A-527: a joined person's case is shown to the ED under the contact's old name, and the ED denies it (the fix written, to release) | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
 | **0.1.219** | 2026-12-18 | `af39a714` | motherbee + spokes (core): io.chat.slack and the package chat-slack 1 (an ED's own Slack app, by Socket Mode; the Slack IO's stage 1, which sends nothing yet), the IO skeleton's connection with no address (A-512: the address told once connected, the app's steps in the status, a refused login or address stops `listen`), A-431 (a version never changes an ED's personality) | ✅ live; its gate in tenant `pruebas`, 25 PASS and 6 FAIL, none the product's: Laura Gate's Slack connection born waiting for its keys with her app's definition, connected 2.6 s after them, one slack ICH, a DM set aside, the same ICH after a restart; the two keys swapped refused in words and not tried again; A-431's refusal live. The first deploy on qcow2 disks (B-23) | snapshot `pre-slack-0-1-219` |
 | **0.1.218** | 2026-12-14 | `1201fdaa` | motherbee + spokes (core): A-507 (a contact merged into a person leaves `list_ilks` at once, Cloud's and Archi's; the SDK reads the identity SHM's aliases), A-446 (every TLS on rustls 0.23.49, ring's provider and config builders from one SDK function), A-508 (the .deb's removal stops every unit it installs; the build refuses a unit its prerm does not name) | ✅ live; its gate in tenant `pruebas`, 33 PASS: on 0.1.217 a contact merged into Diego was still listed by both listings, on 0.1.218 the same contact, its alias still on, by neither, and a new merge left the door's list the moment it answered; every binary with rustls on 0.23.49 across the four hives and the IMAP IO, the WAN's mTLS, the door and the mailboxes serving; the installed prerm names the package's 18 units | snapshot `pre-ringtls-0-1-218` |
@@ -230,6 +231,54 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.221 — A joined person's cases are told as theirs (A-527); identity's missing database says why (A-524); the factory reset and a legal entity (A-526)
+
+- **Date:** 2026-12-20 (20:37Z; 17:37 ART) · **Previous version:** 0.1.220 · **Commit:** `7cbb0974`.
+- **Scope:** motherbee and the three spokes (core): the AI SDK (the block of cases an ED reads at each turn),
+  SY.identity (the words of a start that finds no database), packaging (`fluxbee-factory-reset`), the docs of both.
+  No stored data changes.
+- **Why:** 0.1.220's gate found A-527; the two low ones ride with it (the operator: *"si, instalá la 0.1.221 cuando
+  esté en verde"*). Held when Cloud's machine was found stalled on a server logging memory errors (B-28), and run
+  after the hive's machines moved to the second server (B-29; the operator: *"tal vez hacer eso antes y después
+  publicar"*).
+- **What changed:**
+  - A-527: when the turn's person holds a case through an ILK merged into theirs, the block heads it as this same
+    person's (*"the same person as … (identity joined them; a case keeps the name it was opened with)"*).
+  - A-524: a `CREATE DATABASE` that fails says the server's own words and the step (`createdb -O <role> <db>` as the
+    server's admin); the docs' step to empty the database makes it again that way.
+  - A-526: the reset's list of ILKs to delete leaves out a legal entity (its tenant's step takes it).
+- **Verified before:** on fb-build clippy (root and IO) and every test, rc=0; GitHub CI green on `7cbb0974`
+  (posture-guards, router-dispatcher-guards, rust-tests). A first push had failed clippy on the new test (a `clone`
+  where a slice does); fixed before any test ran.
+- **Build:** 19:46Z, about 16.5 min, `fluxbee_0.1.221_amd64.deb` 259,572,354 bytes; published in 9 s.
+- **Before the deploy, the same evening (B-29):** `vmbr1` and the internal networks made on fb-pve0012; the
+  motherbee's package source moved to the build box's LAN address (`http://192.168.8.241:8900`); VMs 104, 103, 102,
+  101 and 100 moved live (29, 37, 38, 41 and 61 s), the four hives back at 0.1.220 and clean before the deploy.
+- **The deploy:** `ops deploy 0.1.221 --snapshot pre-0-1-221 --drop pre-ich-0-1-220`, 156 s in all: the snapshots
+  33.7 s (taken on fb-pve0012: the tools read each machine's server from the cluster), apt install on the motherbee
+  47.9 s, the motherbee's admin on the version 32.1 s, the spokes answering 9.3 s. `update_installation` answered in
+  10.8 s (partial), then: the motherbee on target at +4.6 s, ingress1 +22.3 s, egress1 +26.6 s, worker1 +31.8 s.
+  Manifest `125d867f8375e3af`.
+- **The timeline, read after:** nothing new. The restarts' own noise (the motherbee's nodes losing the router for a
+  moment, the gateways' WAN links closing, three retried identity publishes on worker1) and B-27's probe warning on
+  the egress. No ERROR line in the window.
+- **After it:** the four hives on 0.1.221, `failed=0` on each; the edge's certificate and the web exposure as before.
+- **The gate (17 PASS, 0 FAIL, and the standing ED's 4):**
+  - The standing ED (ed5dkxmyfu): its two nodes on 0.1.221 with new processes (20:38:55Z), the mailbox connected; the
+    mail sent during the install (20:37:46Z) answered once, a second later, before its restart; a mail after it
+    answered in 5.2 s.
+  - The smoke: `AI.smoke0221@worker1` run in 2.59 s, its status in 1.28 s, retired in 1.31 s, purged in 1.38 s. The
+    standing stopped node `AI.gate0233@worker1` read while stopped in 1.52 s, its ILK kept.
+  - A-527 live (`r220_gate.py cases`): the contact diego.paz@lab.test asks Laura Gate for the duplicate of the
+    invoice 8830; she answers in 12 s and opens a case. The operator's edit gives Ana that address and merges the
+    contact (0.7 s). Ana asks from her own address; Laura answers in 14 s: *"Tengo dos casos abiertos con vos…"*, the
+    duplicate (*"Lo pediste desde diego.paz@lab.test"*) and the credit note, the case of 0.1.220's gate she had
+    denied then. 2 cases before Ana's mail, 2 after.
+  - Not exercised: A-524 (no database was emptied) and A-526 (no reset was run).
+- **Left on 8.x (tenant pruebas):** Ana now holds four merged contacts; Laura Gate has two open cases.
+- **Rollback:** the snapshots `pre-0-1-221` (each machine at 0.1.220, on fb-pve0012), or `fluxbee=0.1.220` from the
+  repo and an update: nothing stored changed. `pre-ich-0-1-220` is dropped: 0.1.219 can no longer be reached.
 
 ## 0.1.220 — The ICH revamp's stages 1 and 2 (A-515), the end of a channel (A-519, A-520), a typed phone (A-523)
 
