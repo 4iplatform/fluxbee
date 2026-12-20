@@ -217,14 +217,26 @@ Decided 2026-12-19, point 3 (*"sí, cerramos así"*).
    each with its own app).
 4. **The node computes the ICH's id,** from its type and what names its channel outside. So one physical channel
    keeps its ICH when its node is made again, and SY.identity refuses a second node that is given the same
-   channel: a node of another ILK always, and a node of the same ILK while the first one lives. Once that node is
-   retired, the node that asks takes the channel.
-5. **An ICH's row:** its id, its ILK, its type, the node that operates it, and whether it is enabled. No address.
+   channel: a node of another ILK always, and a node of the same ILK while the first one lives.
+5. **An ICH's row:** its id, its ILK, its type and the node that operates it. No address, and no switch
+   (point 7).
 6. **SY.deploy reads no address in identity.** At an ED's birth SY.identity itself answers whether the email is
    taken. For a connection, the node's status says it when it connects: SY.deploy launches the node and follows
    none (the operator's call of 2026-12-03). It goes on checking its own records.
 
-Decided 2026-12-19, point 4 (*"sí, cerramos así, vamos al punto 5"*).
+7. **A channel lives while its node connects it** (decided 2026-12-20, FINDINGS A-519 and A-520).
+   - A node that connects another channel ends the one it held on that ILK, and the ED's own identifier it wrote
+     for it: an app made again in Slack has another bot user, so another ICH, and the first one goes.
+   - A node that is retired ends the channels it operated, when its ILK is marked. A node that is restored writes
+     its channel again when it connects, under the same ICH id.
+   - A node that is stopped keeps its channel: pausing a channel is stopping its node.
+   - So a channel has no `enabled` flag, and nobody turns one on or off: it is written in one message. Fluxbee
+     Cloud's door is closed by taking its outside address away. An operator's switch is left for the day a node
+     connects several channels.
+
+Decided 2026-12-19, point 4 (*"sí, cerramos así, vamos al punto 5"*); its point 7 on 2026-12-20, in a talk of two
+points (*"si, cerramos así"*, *"si, sacamos la bandera"*), which changed point 5: the row said whether the
+channel was enabled.
 
 **An ED's email.** The operator, closing point 3: *"un ED no vive sin un email"*. Decided the same day (*"sí,
 vamos con la casilla del sistema"*): every ED is born with a system mailbox at `@ed.fluxbee.ai`. It is a topic
@@ -753,6 +765,50 @@ Built on the branch `coa/ich-2-one-person-one-ilk`, on top of stage 1; the two g
 **On 8.x after it:** Ana writes by mail to Laura, who opens a case for her temporary ILK. Fluxbee Cloud registers
 Ana with that email: `register_human` answers that same ILK, and her next mail finds the case. A contact with the
 same email in another tenant becomes its alias, and that tenant's ED still finds its case.
+
+### 11.2.1 The end of a channel, before the first release: what it settles
+
+Written 2026-12-20, before its code, from §5's point 7 and the code as stage 2 leaves it. Nothing of it is built
+yet. It goes out with stages 1 and 2, in their one release: it changes what stage 1 stores.
+
+**What the code does today:**
+
+- **Nothing takes a channel off an ILK** but the ILK's own purge. `add_channel` (src/bin/sy_identity.rs) adds
+  one, or gives one the ILK holds to the node that asks once its first node is gone. A node that connects another
+  channel leaves its old one, with the ED's own identifier it wrote; a retired node's channel stays on its ED,
+  naming a node that is gone.
+- **A channel is written in two messages.** `ILK_ADD_CHANNEL` makes it with `enabled: false`, and its node sends
+  `ICH_SET_ENABLED {enabled: true}` at once: the IO skeleton's `register_channel` and SY.cloud's door
+  (`ensure_own_ich`, nodes/sy/common). Nothing sends `false`, and only the channel's node may send it.
+- **Three readers take an enabled channel alone:** the ED's mailbox when it writes first (`mailbox_of`,
+  crates/fluxbee_ai_sdk/src/write_first.rs), and SY.admin's `externalize` and `publish_cloud_endpoint`, whose
+  refusals tell the operator to enable a channel that no operator can enable.
+
+**What it settles:**
+
+1. **A channel's record is `{ich_id, channel_type, node}`.** `enabled` goes from the record, from
+   `ILK_ADD_CHANNEL`'s answer, from the database, from the shared memory, from the sync and from the SDK's
+   `IdentityChannel`. `ICH_SET_ENABLED`, its answer and its permission go.
+2. **A node holds one channel on an ILK.** `ILK_ADD_CHANNEL`, once it passed every check, writes the channel
+   and ends every other channel of that ILK that names the calling node. With each goes the ED's own identifier
+   that node wrote (`source: io`, written by that node, in the installation's scope), but the one this request
+   carries. The answer names what ended, `ended: [{ich_id, channel_type}]`, and SY.identity logs it.
+3. **A node's channels end when its ILK is marked,** whatever marks it: `ILK_DELETE` (a retire's
+   `node_retired`, or a direct one), a hive's retire, a system node dropped from its hive's release. Every channel
+   that names the node goes, on the ED it works for and on its own ILK, with the ED's identifier that node wrote,
+   as in point 2. The ILKs it changes are persisted and replicated with the mark, the answer names what ended
+   (`ended_channels: [{ilk_id, ich_id, channel_type}]`), and SY.identity logs it. A purge that removes a node's
+   ILK does the same, should one reach an ILK that was not marked.
+4. **A restore brings no channel back.** The node writes it again when it connects, under the same ICH id
+   (`stable_ich_id`), and its identifier with it.
+5. **A stopped node keeps its channel.** Stopping a node marks nothing. The channel's record does not say
+   whether its node runs: a message to a node that is stopped is the router's to refuse, as today.
+6. **The readers take a channel that exists.** The ED's mailbox is a channel of type `email` whose node is an
+   IO's. `externalize` and `publish_cloud_endpoint` ask for a channel with its node.
+7. **The shapes.** The database's `identity_channels` is `(ich_id, ilk_id, channel_type, node, added_at)`, at
+   schema version 11. The shared memory's `IchEntry` keeps its 208 bytes, with the byte that held `enabled`
+   reserved, at region version 10. The sync's ILK record carries a channel without `enabled`, at version 4.
+   Nothing converts.
 
 ## 12. Open
 
