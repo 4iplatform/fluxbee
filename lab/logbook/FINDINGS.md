@@ -177,13 +177,13 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
-- B-28 🔴 The new server logs memory errors on one module, growing; the NAS stopped answering at
-  00:51:53Z on 2026-12-20 and Cloud's machine (VM 301) has written nothing to its disk since: its
-  site accepts connections and says nothing. Not the tenants' removal (17 h later). Not touched:
-  the Cloud developer's, on Monday; the module is the operator's (high).
-- B-29 🟡 The move to fb-pve0012 (the operator's plan): Fluxbee's five machines moved live on
-  2026-12-20, the 12 made like the 11 (`vmbr1`, the internal networks). Left: Cloud's two machines,
-  its developer's; a network that joins the two servers' internal ones, the operator's (low).
+- B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
+  (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
+  is on fb-pve0012 since that evening and VM 301 was restarted there on the operator's word: its
+  site answers. Left: the module, the operator's; only the build box runs on that server (medium).
+- B-29 🔵 The move to fb-pve0012 (the operator's plan) is done, 2026-12-20: Fluxbee's five machines
+  and Cloud's two run there; fb-build and the template stay on fb-pve0011. Left: a network joining
+  the two servers' internal ones, which the operator will make with the servers' own cards (low).
 - B-27 🟡 The egress's internet probe asks https://fluxbee.ai, an address of the office's own public
   block that the egress cannot reach: it reads "internet unreachable — DEGRADED" every 65 s since
   2026-10-22 while the internet works.
@@ -14297,7 +14297,7 @@ router reviews.
 - **Pending:** a resolver of its own on the mail server (for example unbound), which asks the name servers
   directly; then the same test answers 127.0.0.2.
 
-### B-28 🔴 OPEN (found 2026-12-20) — The new server logs memory errors on one module, the NAS stopped answering once, and Cloud's machine has not written to its disk since
+### B-28 🟡 OPEN (found 2026-12-20; Cloud's machine restarted on the other server the same day) — The new server logs memory errors on one module, the NAS stopped answering once, and Cloud's machine has not written to its disk since
 
 **Found 2026-12-20,** answering the operator's question (Cloud's site `cloud.fluxbee.ai` stopped working: was it the removal of the tenants on 8.x?). Everything below was read, nothing changed; VM 300 and VM 301 are the Cloud developer's and were not entered.
 
@@ -14308,8 +14308,9 @@ router reviews.
 - **What the removal did take from Cloud, on the hive** (the list shown to the operator before it): the tenant NETest-b (5 people, 14 node ILKs, 13 deployment records, its two vault keys: an Anthropic one and an IMAP one), the tenant named by the developer's email (1 person), the empty tenants NETest and the one named by a test mailbox; and Cloud's door has another URL and token since 0.1.220 (`scratchpad/cloud-bearer-0.1.220.json`). SY.cloud's log holds no request of Cloud's from 2026-12-18 03:30Z to the install but the gates' own.
 - **Not touched, by the operator's word** (2026-12-20, a Sunday: *"si se complica no lo toques… noe va a tener que el lunes ver varias cosas"*): VM 301 is left as it is for the Cloud developer.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
+- **2026-12-20 20:55Z, on the operator's word: VM 301 restarted, on the other server.** It did not shut down by itself in 90 s and was stopped; started on fb-pve0012 it came up by itself (its agent in 45 s) and its site answers from outside (200). So its stall was the machine's state after the NAS stopped answering, not damage to its disk that a start could not pass. Not looked at inside: its developer's. **Left:** the memory module of fb-pve0011, which now runs the build box alone; Cloud's side still names the old door of the hive (the new URL and token wait in `scratchpad/cloud-bearer-0.1.220.json`) and its tenants and keys are to be made again by Cloud.
 
-### B-29 🟡 OPEN (2026-12-20; Fluxbee's machines MOVED the same day) — Moving Fluxbee's and Cloud's machines to fb-pve0012
+### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
 **The operator's plan, 2026-12-20** (after B-28): *"la idea es que se use el pve0011 para dev y pve0012 para prod, yo diría de dejar las máquinas de compilación en el 11 y pasar las de fluxbee y cloud al 12, tal vez hacer eso antes y después publicar, pero no más que eso"*. Read on the cluster the same day, nothing changed:
 
@@ -14328,6 +14329,7 @@ router reviews.
   - **After it:** the four hives answer the motherbee at 0.1.220 (the two spokes about 90 s after the last move), `failed=0` on the four; from outside, the hive's door answers 404 at `/` and Archi 401 on the public address (so the 12's `vmbr1` carries it), port 25 opens, `list_tenants` through the door answers 200; the standing ED's two nodes keep the processes they had (nothing restarted).
   - **Seen, no action:** each machine's kernel marks its TSC unstable after the move (the servers' processors run at 2.3 and 2.0 GHz) and stays on `kvm-clock`, which is the right clock. On the 12, `10.10.10.1` (the host's own address on `fbint`) answered no ping from a machine there, while on the 11 it does; no machine on 8.x uses it (its gateway is the egress, B-24).
 - **Left:** (1) Cloud's machines (300 and 301) stay on the 11: its developer's, with VM 301 stalled (B-28); the 12 is ready for them (`fbcint`, `vmbr1`), and the two move together, as they share `fbcint`. (2) The build box's internal address serves nobody while the hive is on the other server; the operator will join the two with a network on the servers' own cards (or the SDN can do it over the LAN with a VXLAN zone, at a smaller MTU inside). (3) The memory module of the 11 (B-28).
+- **Cloud's machines moved too, 2026-12-20 20:51Z–20:55Z, on the operator's word** (*"migrá el cloud también al .12 así queda toda la infra ahí, de paso se hace el reset del cloud para que veamos que levante"*; on the virtual network: *"no la crees, dejala así, después conectamos las placas de otra forma con HW"*): its build box (VM 300) live in 35 s, its agent answering after; VM 301, stalled (B-28), asked to shut down, stopped by Proxmox when 90 s passed without it (105 s), moved stopped in 9 s and started on the 12 in 10 s, its agent answering 45 s after the start. From outside `https://cloud.fluxbee.ai/` went from a timeout to 302 and, followed, 200 in 0.7 s; `http://` redirects to it. Nothing was run inside either machine. Both went because they share `fbcint`, one server's network. On fb-pve0011: fb-build (110) and the template (9000) alone.
 
 ### B-27 🟡 OPEN (found 2026-12-18) — The egress's internet probe asks an address the egress cannot reach
 
