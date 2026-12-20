@@ -761,7 +761,8 @@ Built on the branch `coa/ich-2-one-person-one-ilk`, on top of stage 1; the two g
   and where it looks a person up by ILK, to write to them first, the alias is followed. SY.storage records the
   field as it comes. What a message to send names is stage 3's, which rewrites this path.
 - **Left as it was, a finding of its own (FINDINGS A-523):** a registration whose *phone* a contact of the
-  tenant wrote from still answers `ADDRESS_TAKEN`; §8.2 gives the phone's merge to the operator's edit alone.
+  tenant wrote from still answered `ADDRESS_TAKEN`; §8.2 gives the phone's merge to the operator's edit alone.
+  Settled after it, in §11.2.2.
 
 **On 8.x after it:** Ana writes by mail to Laura, who opens a case for her temporary ILK. Fluxbee Cloud registers
 Ana with that email: `register_human` answers that same ILK, and her next mail finds the case. A contact with the
@@ -831,6 +832,44 @@ changes what stage 1 stores.
 - **The layouts.** `IchEntry` keeps its 208 bytes in the three copies, the byte at 194 reserved; the fixtures
   under go/fluxbee-go-sdk/testdata/identity_layout say version 10.
 - **`ICH_NOT_FOUND` goes** with `ICH_SET_ENABLED`, the one request that answered it.
+
+#### 11.2.2 A phone typed at a registration (A-523)
+
+Decided 2026-12-20, before the release of stages 1 and 2 (*"igual que el email; al unir se junta toda la
+info"*). It changes no stored shape: the database, the shared memory and the sync keep their versions.
+
+**What the code did before it.** A registration's phone that another ILK of the tenant held refused the
+registration with `ADDRESS_TAKEN`: in Fluxbee Cloud's signup at its provision (`provision_signup`), and in
+`ILK_REGISTER` (`register_ilk`, `merge_registration`). The operator's edit with that same phone merged the
+contact who wrote from it (§11.2, point 7). So a customer who wrote by phone first could not register with their
+own number, and the refusal told whoever typed a number that the tenant knew it.
+
+**The rule: a typed phone does as a typed email.** Nobody proves a phone typed in a form. An email the person
+only typed (`claimed_email`) is stored and shown, and never keyed on or merged, so the answer is the same whether
+or not the email is known. A registration's phone follows it:
+
+1. **Nobody else holds it:** it is written as the person's `phone` identifier in the tenant's scope
+   (`source: registration`), as before.
+2. **Another ILK of the tenant holds it,** a contact who wrote from it, a registered person, or a marked ILK that
+   keeps it: the registration goes through and the phone stays theirs. The person keeps the number as what they
+   typed, in `identification.claimed_phone` (the phone as it is keyed): plain data, never indexed, looked up or
+   merged on. Nothing merges, and nothing is refused.
+3. **The answer is the same either way.** `ILK_REGISTER` and the signup's provision answer what they answered;
+   SY.identity logs the ILK whose phone it did not take. The operator sees `claimed_phone` with the person.
+4. **The operator's edit is what joins.** `ILK_UPDATE_PERSON` with that phone merges the contact who wrote from
+   it into the person (§11.2, point 7): the contact's identifiers move, the person takes the identification
+   fields they lacked, the contact's id stays as an alias, and whoever kept that id (the ED's cases, the tasks,
+   WF, the IO's index) reads the person through it. A phone a registered person holds still refuses the edit
+   (`ADDRESS_TAKEN`): the operator is told, and decides.
+5. **`claimed_phone` is SY.identity's to write.** One a registration carries is dropped. A registration of the
+   ILK itself replaces its identification whole, so the field goes when the next registration's phone is free or
+   absent. As `claimed_email`, it is not cleared by an edit.
+6. **A phone that is no phone is still refused** (`INVALID_IDENTIFICATION` at the registration,
+   `INVALID_REQUEST` at the signup's provision), before anything changes.
+
+**On 8.x after it:** no IO writes a `phone` identifier yet (mail and Slack alone), so no contact holds one. It is
+checked with two registered people: the second registers with the first's phone, is registered, holds no `phone`
+identifier, and shows `claimed_phone`.
 
 ## 12. Open
 
