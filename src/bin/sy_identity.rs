@@ -11439,8 +11439,9 @@ fn check_schema_versions(versions: &[i32]) -> Result<(), String> {
         older => Err(format!(
             "the database {IDENTITY_DB_NAME} holds an older schema ({}); this SY.identity reads \
              version {IDENTITY_SCHEMA_VERSION} ({IDENTITY_SCHEMA_NAME}) alone and converts \
-             nothing. With SY.identity stopped, drop the database {IDENTITY_DB_NAME}: it is made \
-             again, empty, at the next start (docs/nodes/sy-identity.md)",
+             nothing. With SY.identity stopped, drop the database {IDENTITY_DB_NAME} and create it \
+             again, empty, owned by this node's role: the next start makes its schema \
+             (docs/nodes/sy-identity.md)",
             older.map_or_else(
                 || "no version".to_string(),
                 |version| format!("version {version}")
@@ -12746,7 +12747,19 @@ async fn ensure_database_exists(base: &PgConfig, dbname: &str) -> Result<(), Ide
             if err.code() == Some(&SqlState::DUPLICATE_DATABASE) {
                 tracing::info!(db = dbname, "identity database already exists (race)");
             } else {
-                return Err(err.into());
+                // The server's own words, which the error's display leaves out ("db error"), and
+                // the step: on an installation made by the package this node's role may not
+                // create a database (FINDINGS A-524).
+                let said = err
+                    .as_db_error()
+                    .map_or_else(|| err.to_string(), |db| db.message().to_string());
+                let role = base.get_user().unwrap_or("this node's role");
+                return Err(format!(
+                    "the database {dbname} is not there and could not be created ({said}); \
+                     create it as the PostgreSQL server's admin, owned by {role} (as postgres: \
+                     createdb -O {role} {dbname}), and start SY.identity"
+                )
+                .into());
             }
         } else {
             tracing::info!(db = dbname, "created identity database");

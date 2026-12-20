@@ -749,15 +749,23 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   - an older version, a versions' table with no row, or tables with no versions' table: `the
     database fluxbee_identity holds an older schema (version <n> | no version); this SY.identity
     reads version 11 (a_channel_has_no_switch) alone and converts nothing. With SY.identity stopped,
-    drop the database fluxbee_identity: it is made again, empty, at the next start`;
+    drop the database fluxbee_identity and create it again, empty, owned by this node's role: the
+    next start makes its schema`;
   - a newer version: `the database fluxbee_identity holds schema version <n>, a newer
     SY.identity's; this one reads version 11 (a_channel_has_no_switch) alone`. Install the release
     that wrote it.
-- **To empty the database** (the operator's step for a refused one):
-  1. stop SY.identity: `systemctl stop sy-identity` on the motherbee;
-  2. drop the database `fluxbee_identity` on its PostgreSQL server;
-  3. start SY.identity: `systemctl start sy-identity`. It creates the database again, makes the
-     schema, and holds the root tenant and the system ILKs alone.
+- **To empty the database** (the operator's step for a refused one), on the motherbee:
+  1. stop SY.identity: `systemctl stop sy-identity`;
+  2. drop the database `fluxbee_identity` on its PostgreSQL server and create it again, empty,
+     owned by the product's role (`fluxbee` on an installation made by the package):
+     `sudo -u postgres dropdb fluxbee_identity && sudo -u postgres createdb -O fluxbee
+     fluxbee_identity`;
+  3. start SY.identity: `systemctl start sy-identity`. It makes the schema, and holds the root
+     tenant and the system ILKs alone.
+
+  SY.identity creates a missing database itself only where its role may create one. The role the
+  package makes may not (the first boot creates the databases as the server's admin), so there a
+  start with no database stops, saying the server's words and this step (FINDINGS A-524).
 
   Every tenant, person, node ILK, channel and identifier it held is gone, and nothing else is
   told: SY.vault's secrets, SY.deploy's records and the users' nodes still name tenants and ILKs
