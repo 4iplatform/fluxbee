@@ -22,7 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read. The EDs' part waits for the tenant pruebas' AI keys (the operator loads them): `AI_KEY_MISSING` until then | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
+| **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read; with the EDs born again (the operator's keys loaded): channels and identifiers as designed, contacts, registrations and merges, the end of a channel (A-519), 72 checks pass. Found A-527: a joined person's case is shown to the ED under the contact's old name, and the ED denies it (the fix written, to release) | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
 | **0.1.219** | 2026-12-18 | `af39a714` | motherbee + spokes (core): io.chat.slack and the package chat-slack 1 (an ED's own Slack app, by Socket Mode; the Slack IO's stage 1, which sends nothing yet), the IO skeleton's connection with no address (A-512: the address told once connected, the app's steps in the status, a refused login or address stops `listen`), A-431 (a version never changes an ED's personality) | ✅ live; its gate in tenant `pruebas`, 25 PASS and 6 FAIL, none the product's: Laura Gate's Slack connection born waiting for its keys with her app's definition, connected 2.6 s after them, one slack ICH, a DM set aside, the same ICH after a restart; the two keys swapped refused in words and not tried again; A-431's refusal live. The first deploy on qcow2 disks (B-23) | snapshot `pre-slack-0-1-219` |
 | **0.1.218** | 2026-12-14 | `1201fdaa` | motherbee + spokes (core): A-507 (a contact merged into a person leaves `list_ilks` at once, Cloud's and Archi's; the SDK reads the identity SHM's aliases), A-446 (every TLS on rustls 0.23.49, ring's provider and config builders from one SDK function), A-508 (the .deb's removal stops every unit it installs; the build refuses a unit its prerm does not name) | ✅ live; its gate in tenant `pruebas`, 33 PASS: on 0.1.217 a contact merged into Diego was still listed by both listings, on 0.1.218 the same contact, its alias still on, by neither, and a new merge left the door's list the moment it answered; every binary with rustls on 0.23.49 across the four hives and the IMAP IO, the WAN's mTLS, the door and the mailboxes serving; the installed prerm names the package's 18 units | snapshot `pre-ringtls-0-1-218` |
 | **0.1.217** | 2026-12-14 | `56fbb940` | motherbee + spokes (core): A-504 (a mail's Word and Excel files reach the model as text; an old binary Office file is not read, with its reason), A-503 (a person's other emails; a contact who wrote first from one merges into the person), A-505 (a removed channel leaves no row, so it stays removed across SY.identity's restart), A-502 (a turn waits for its files until one deadline) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): Laura Gate read a contract's tracked change, a workbook's formulas and dates, and asked for an old .xls again as .xlsx or PDF; a contact who wrote first from `rumbo77@lab.test` merged into Marta, and her next mail was answered as hers; nine refusals; a removed email and phone stayed removed across SY.identity's restart (on 0.1.216 the phone came back); a file that never comes answered in 22.69 s (42.72 s before); A-506 and A-507 found | snapshot `pre-office-0-1-217` |
@@ -306,12 +306,35 @@
     answering in 1.3 s, retired (its ILK marked `node_retired`, not purged), then purged by the operator's step.
   - **`stopped`, 4 PASS:** `AI.gate0233@worker1` launched in 1.3 s, stopped without retiring, read while stopped in
     1.2 s (A-314), its ILK not marked. It stays as the standing stopped node.
-  - **`eds`, 3 FAIL, not the product's:** `cd_deploy` of each ED answers `AI_KEY_MISSING` (the tenant holds no general
-    `anthropic` key yet): the rule working.
-  - **Not checked live yet**, all needing an ED: a connected IO's channel record and its ED's identifier, the end of a
-    channel (a connection removed and ordered again), a contact by mail and the merge by the operator's edit, an ED's
-    cases following the person, the standing ED, any model turn. They run once the operator loads the tenant's keys:
-    `r220_gate.py eds keys conns records people channel`.
+  - **`eds`, first run, 3 FAIL, not the product's:** `cd_deploy` of each ED answered `AI_KEY_MISSING` (the tenant held
+    no general `anthropic` key yet): the rule working.
+- **Checked with the EDs born again** (2026-12-20, 18:55-19:15Z, after the operator loaded the tenant's two AI keys
+  with `put_ai_key.py`, a hidden prompt through Cloud's door); 72 checks pass in all, the only fails the tool's own:
+  - **`eds`, 3 PASS:** Pedro Prueba (ed5dkxmyfu), Laura Gate (ed33nqduod), Laura Sur (ed363xzufv): each accepted in
+    0.7-0.9 s and active 2.0-2.5 s after the order.
+  - **`keys` 4 PASS, `conns` 4 PASS:** the three mailboxes connected 6.1-10.7 s after their order, Laura Gate's Slack
+    10.8 s after.
+  - **`records`, 11 PASS:** each ED holds one email channel `{channel_type, ich_id, node}` of its IO, with no address
+    and no switch; its email is an identifier of its ILK (`installation`, `registration`); its identification holds
+    no email and no phone; Laura Gate holds one slack channel, and her Slack user is an identifier her IO wrote
+    (`source: io`).
+  - **`people`, 13 PASS** (4 FAIL at its first run, the tool's own: the mail helper takes a list of recipients): who
+    writes by mail is a temporary ILK with the address as an identifier in the tenant's scope, written by the IO, and
+    no channel; `register_human` completes that same ILK; A-523 again with a contact; `update_person` with an address
+    a contact wrote from merges the contact (`merged_from`), whose id answers as the person and leaves the listing at
+    once. The standing ED answered both mails (the model's turn and the reply's route on 0.1.220).
+  - **`channel`, 19 PASS (A-519):** Laura Gate's Slack connection removed: its IO retired, her slack channel ended and
+    her Slack user went with it, her mailbox's stayed, the IO's ILK marked and not purged; ordered again: connected
+    7.0 s after, the same channel id, her Slack user written again.
+  - **`cases` (A-511), 6 PASS, and a finding:** a contact's request to Laura Gate opened a case (17 s); the operator's
+    edit merged the contact into Ana; Ana's turn read the case whole, as its person's (the alias followed), and no
+    second case was opened. **But the ED told Ana it had no case of hers:** the block names the case by the contact's
+    old name and does not say it is who writes now (FINDINGS A-527, its fix written). A first run with the standing ED
+    proved nothing: it opened no case.
+  - **Seen on the way, no problem:** each ED's node warns once at its birth that identity does not confirm whom it
+    speaks as, and confirms it 1 s later.
+  - **Health after:** `failed=0` on the four hives. The old set's records kept on the motherbee
+    (`/root/keep-identity/`) removed.
 - **Rollback:** the snapshots `pre-ich-0-1-220` alone (taken after the tenants' removal and before the install: identity's
   database in the old schema, holding the root tenant alone). `apt install fluxbee=0.1.219` does not do: 0.1.219 refuses schema 11.
 

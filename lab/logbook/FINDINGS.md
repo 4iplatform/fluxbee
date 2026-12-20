@@ -94,11 +94,13 @@ no change required
   restored; to see. To talk, with the frontdesk's reinforced process (low).
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its build under way: stages 1 (identity's store) and 2
   (one person, one ILK), with the end of a channel (A-519, A-520) and A-523, LIVE in 0.1.220
-  (2026-12-20): identity recreated on 8.x, the door's registrations checked live. Not checked live yet,
-  until the tenant pruebas holds its AI keys (the operator loads them) and its EDs are born again: a
-  connected IO's channel and its ED's identifier, the end of a channel, a contact's merge by the
-  operator's edit, an ED's cases following the person. Next in code: stage 3 (the message), then
-  stage 4 (naming whom to write to), then A-517. The design: docs/ich-and-identifiers-v1.md (medium).
+  (2026-12-20) and checked live with the EDs born again (r220_gate.py: 72 checks pass; A-527 found).
+  Next in code: stage 3 (the message), then stage 4 (naming whom to write to), then A-517. The
+  design: docs/ich-and-identifiers-v1.md (medium).
+- A-527 🟡 After two ILKs are joined, the ED is shown the contact's case under the contact's old name
+  ("Your other cases with Sofia (sofia@lab.test)"), with nothing saying it is who writes now: live,
+  the ED told the person it had no case of theirs. The alias works; the block's words do not say it
+  (medium: the join's purpose for cases is lost to the reader; its fix written, to release).
 - A-524 🔵 The documented step to empty SY.identity's database fails on a real installation: the
   product's role cannot create a database, so SY.identity does not start after the drop. The docs and
   the refusal's words say it is made again by itself (low; the lab's script makes it as postgres).
@@ -1258,6 +1260,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-527 🟡 [AI SDK, the ED's cases] medium, its fix written — A joined person's case is shown under the contact's old name, and the ED denies it
+
+**Found 2026-12-20,** by 0.1.220's gate on 8.x (r220_gate.py `cases`); read in the code. The contact sofia@lab.test asked Laura Gate for a credit note; she opened a case (`case_people`: the contact's ILK, label "Sofia (sofia@lab.test)"). The operator's edit gave Ana that address, which merged the contact into Ana (`merged_from`). Ana then wrote from ana@lab.test asking how it was going and which cases were open with her.
+
+- **What the mechanism did, right:** the turn's person was Ana's ILK; `CaseStore::of_person` followed the alias and the block showed the case whole (the node's log: `a turn read its cases whole=1`); no second case was opened.
+- **What the ED answered:** *"Con esta dirección (ana@lab.test) no tengo ningún caso abierto. Lo que se habla desde otra dirección o conversación no puedo compartirlo ni confirmarlo desde acá, porque no puedo verificar que sea la misma persona."*
+- **Why:** `cases_turn_block` (crates/fluxbee_ai_sdk/src/cases_tools.rs) heads those cases `Your other cases with {label}:`, with the label the case keeps, the one of the ILK it was opened with. Before the revamp a person had one ILK and that label was their name. After a join it is the contact's old name and address ("Sofia (sofia@lab.test)"), and nothing in the block says that it is the person who writes now. The model reads a case of someone else and, rightly for what it was told, keeps it from the writer (A-486).
+- **The fix (written, to release):** when the turn's person holds a case through an ILK merged into theirs, the heading says so: these are the cases of the person of this conversation, kept under the name they had when the case was opened, and identity joined the two. The case keeps the ILK and the label it was opened with (docs/ich-and-identifiers-v1.md §11.2).
+- **Why medium:** the operator's rule for a join is that everything is put together (*"al unir se junta toda la info"*, 2026-12-20); for the cases it is, but the ED does not know it.
+
 ### A-526 🔵 [packaging] low — The factory reset counts a problem for each legal entity
 
 **Found 2026-12-20,** removing every tenant on 8.x before 0.1.220 (on 0.1.219), with the installed `fluxbee-factory-reset`'s functions; read in the code. `user_ilks` (packaging/fluxbee-factory-reset) lists every ILK that is not `system` and not a surviving node's, a tenant's legal entity included. The ILK step then asks to delete it and SY.identity refuses: `INVALID_ILK_TYPE: a legal entity goes with its tenant, never on its own`. The reset counts one problem per legal entity, though its later step, the tenant's purge, takes the entity with it: on 8.x the check after the run was clean (21 system ILKs left).
@@ -1330,6 +1342,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - The readers take a channel that exists: `mailbox_of`, and SY.admin's `externalize` and `publish_cloud_endpoint`, whose two refusals that asked for an enabled channel are gone. Archi's impersonation list no longer shows the flag.
 
 ### A-519 ✅ LIVE 0.1.220 (2026-12-20) [SY.identity, IO skeleton] — Nothing ends a channel
+
+**Checked live 2026-12-20 (r220_gate.py `channel`, 19 PASS), with the EDs born again:** Laura Gate's Slack connection removed: its IO retired, her slack channel ended and the Slack user her IO wrote went with it, her mailbox's channel and her email stayed, the IO's ILK marked and not purged; ordered again, connected 7.0 s after, the channel written again under the same id and her Slack user written again.
 
 **Live in 0.1.220 (42a89846 in the release); its live check waits.** The code's tests passed on fb-build and GitHub CI. On 8.x no IO is connected yet after identity's recreation (the tenant pruebas waits for its AI keys, so no ED is born): a connection removed and ordered again, and a retired node's channels, are checked with the EDs' recreation (r220_gate.py `channel`).
 
@@ -1721,6 +1735,8 @@ Once its person is confirmed, an IO registers its address on it (`register_addre
 **Fixed in code (2026-12-17, `coa/slack1-skeleton`, the Slack IO's stage 1 part 1), not deployed:** a refusal is kept in the person's view until the instance is replaced (a new credential or config); while it stands an arrival is not taken (`address_refused`), nothing is sent (the channel counts as not running, `channel_not_running`, retryable), the node reads `DEGRADED` with `address_refused` and identity's code in `last_error`, and `extensions.person_ilk` says `address_refused`. The skeleton's tests cover it (`an_address_identity_refuses_stops_the_channel_until_a_new_config`); the live proof is the Slack IO's, with two EDs given one app's keys. **Then its `listen` stops** (the same day, part 2, the operator's OK: *"sí, arrancá la parte 2 con el corte del canal"*): a node that only refused what came would keep its Slack connection, and Slack gives each connection a share of the app's events. As a refused login (A-441), the person's check ends, the skeleton stops `listen` and starts it again only with a new instance (a new credential, the same one saved again, a new config), and `extensions.connection` says `address_refused` with the channel's `setup` (`an_address_identity_refuses_stops_listen_until_its_credential_is_saved_again`). SY.deploy checks no address for such a connection (the order holds none), so this is where a second ED is refused.
 
 ### A-511 ✅ LIVE 0.1.220 (2026-12-20) [identity, AI SDK] — A contact who becomes a registered person leaves their cases behind
+
+**Checked live 2026-12-20 (r220_gate.py `cases`):** the case a contact opened with Laura Gate IS found for the person after the operator's edit joined them (the person's turn read it whole, as a case of its person in another conversation: `whole=1`), and no second case was opened. But the ED did not tell the person it was theirs: the block's words name the contact's old label (A-527).
 
 **Closed by A-515's stage 2, live in 0.1.220.** A registration completes the ILK the person has, and a merged contact's id stays as an alias the readers follow. Seen live: a second registration of the same email returns the same ILK. Not seen live yet: an ED's open cases following the person (it needs an ED; with the EDs' recreation).
 
