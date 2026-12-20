@@ -1259,6 +1259,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-528 🔵 [WF, IO skeleton] to talk with the WF × skeleton-IO work — An IO built on the skeleton takes no WF post to a team's channel
+
+**Found 2026-12-20,** bringing the WF example to stage 3 of the ICH revamp (A-515); read in the code, nothing ran.
+
+- **What WF writes:** to an IO node that is not the person's (the team's channel of a consult or a handover) a `send_message` names nobody and a `forward` clears `dst_ilk` and `ich` (`execSendMessage`, `execForward`, go/nodes/wf/wf-generic/node/actions.go, FINDINGS A-215). Its thread is the person's conversation's.
+- **What the skeleton takes:** a message whose `meta.ich` is its own ICH, on a thread its index knows (`own_route`, nodes/io/skeleton/src/outbound.rs). A WF's post has neither: it is refused with `no_conversation`. The skeleton reads no `meta.context.wf.subject` and no menu either (nothing in nodes/io/skeleton/src reads them).
+- **Not new with stage 3:** before it the skeleton asked for a `reply_target` in the message, which a WF's post under a new subject never carried. Cases 3 and 4 of wf-orchestration-v1 ran on the io.slack of before, which is history (TOMIGRATE).
+- **So today:** `wf.sales.invoice`'s consult and handover have no IO node that takes their posts. The person's side of a WF works on a skeleton IO: the engine names `dst_ilk`, `ich` and the thread.
+- **To decide, with io.slack's stage 2 or the WF track:** how a team's channel gets a WF's post on the skeleton (a post is a conversation the node opens: which ICH it names, which thread, where `subject` and the menu go).
+
 ### A-527 ✅ LIVE 0.1.221 (2026-12-20) [AI SDK, the ED's cases] — A joined person's case is shown under the contact's old name, and the ED denies it
 
 **Found 2026-12-20,** by 0.1.220's gate on 8.x (r220_gate.py `cases`); read in the code. The contact sofia@lab.test asked Laura Gate for a credit note; she opened a case (`case_people`: the contact's ILK, label "Sofia (sofia@lab.test)"). The operator's edit gave Ana that address, which merged the contact into Ana (`merged_from`). Ana then wrote from ana@lab.test asking how it was going and which cases were open with her.
