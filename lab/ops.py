@@ -154,12 +154,18 @@ def cmd_admin(a):
 
 # ---------------- run ----------------
 
-def cmd_run(a):
-    script = open(a.script, "rb").read()
+def run_script(vm, path, args=()):
+    """Run a local script (bash, or python when it ends in .py) on a VM. Returns (code, out)."""
+    script = open(path, "rb").read()
     b64 = base64.b64encode(script).decode("ascii")
-    runner = "python3 -" if a.script.endswith(".py") else "bash -s --"
-    args = " ".join("'%s'" % x.replace("'", "'\\''") for x in a.args)
-    code, out, _ = vm_bash(a.vm, "echo %s | base64 -d | %s %s" % (b64, runner, args))
+    runner = "python3 -" if path.endswith(".py") else "bash -s --"
+    quoted = " ".join("'%s'" % x.replace("'", "'\\''") for x in args)
+    code, out, _ = vm_bash(vm, "echo %s | base64 -d | %s %s" % (b64, runner, quoted))
+    return code, out
+
+
+def cmd_run(a):
+    code, out = run_script(a.vm, a.script, a.args)
     sys.stdout.write(out)
     sys.exit(code or 0)
 
@@ -520,7 +526,19 @@ def cmd_deploy(a):
     if code or v not in out:
         sys.exit("install failed")
 
-    mark("== waiting for the motherbee admin on %s" % v, "apt install on the motherbee")
+    installed = "apt install on the motherbee"
+    if a.after_install:
+        # A step the release needs between its install and its first use, such as emptying the
+        # database of an SY.identity that reads another schema (lab/identity-empty-db.sh).
+        mark("== after the install: %s" % a.after_install, installed)
+        code, out = run_script(hives()[PRIMARY], a.after_install)
+        for line in out.strip().splitlines():
+            print("  " + line)
+        if code:
+            sys.exit("the after-install script failed (%s)" % code)
+        installed = "the after-install script"
+
+    mark("== waiting for the motherbee admin on %s" % v, installed)
 
     def primary_ready():
         status, versions, digest, _ = core_of(PRIMARY)
@@ -992,6 +1010,8 @@ def main():
     s = sub.add_parser("deploy"); s.add_argument("version")
     s.add_argument("--snapshot", required=True, help="name of the snapshot taken on every VM first")
     s.add_argument("--drop", help="the snapshot to delete where a VM already has its one")
+    s.add_argument("--after-install", help="a local script run on the motherbee right after its "
+                   "install, before the wait for its admin; the deploy stops if it fails")
     s.set_defaults(fn=cmd_deploy)
     s = sub.add_parser("timeline"); s.add_argument("--since", required=True, help="UTC, 'YYYY-MM-DD HH:MM:SS'")
     s.add_argument("--until", help="UTC, 'YYYY-MM-DD HH:MM:SS'")
