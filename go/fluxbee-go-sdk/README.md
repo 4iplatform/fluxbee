@@ -113,7 +113,9 @@ The v1 stable surface is:
 - `HELP` descriptor types/helpers
 - `SY.timer` client/types/helpers
 - identity SHM lookup:
-  - `LookupIlkByChannel`
+  - `LookupIlk`, `LookupIlkByNode`, `LookupIlkByHandlerNode`
+  - `IsConsciousOf`
+  - `WaitForSelfSystemIlkID`
 
 ## Command channels and NOT_TAKEN
 
@@ -257,33 +259,42 @@ a page; at the limit 1000 that never happens, since a frame holds about 400 time
 
 ## Identity SHM lookup
 
-IO nodes can resolve a `(hiveID, tenantID, channelType, address)` tuple to an ILK ID directly from the identity shared memory region — no socket round-trip required:
+A node can read what the identity shared memory region says of an ILK directly — no socket round-trip required:
 
 ```go
-ilkID, found, err := sdk.LookupIlkByChannel(hiveID, tenantID, channelType, address)
+facts, found, err := sdk.LookupIlk(hiveID, ilkID)
 if err != nil {
     // Fatal I/O or mapping failure — treat as unavailable.
 }
 if !found {
-    // ILK not yet provisioned for this channel.
-    // Provisioning (ILK_PROVISION wire message) is Rust-only today;
-    // the Go SDK does not emit ILK_PROVISION. See the Rust SDK
-    // (`fluxbee_sdk::identity::provision_ilk`) for the provisioning path.
+    // The region does not hold that ILK as an active one.
 }
-// ilkID is in "ilk:<uuid>" format, ready for meta.src_ilk.
+// facts (IlkFacts): Type, Name, Virtual, TenantID, WorksFor, WorkRole.
 ```
+
+The lookups:
+
+- `LookupIlk(hiveID, ilkID)` — what the region says of an active ILK (`IlkFacts`): its type (`human`, `agent`, `system` or `legal_entity`), its display name, whether it is a virtual person, its tenant, and whom it works for and in what role
+- `LookupIlkByNode(hiveID, nodeName)` — the ILK of a node, by the node's name (the entry's `handler_node`), with the same facts
+- `LookupIlkByHandlerNode(hiveID, handlerNode)` — that ILK's id alone, `"ilk:<uuid>"`
+- `IsConsciousOf(hiveID, nodeName, person)` — whether the node works for the person as its conscious
+- `WaitForSelfSystemIlkID(hiveID, selfBaseName, timeout, pollInterval)` — waits until a SY node's own ILK is in the region
 
 Parameters:
 
 - `hiveID` — raw hive identifier (e.g. `"prod-hive-1"`), no prefix
-- `tenantID` — `"tnt:<uuid>"` format; pass `""` to match the default tenant (zero bytes)
-- `channelType` / `address` — normalized to lowercase before lookup (matching writer behavior)
+- `ilkID`, `person` — `"ilk:<uuid>"` format
+- `nodeName`, `handlerNode` — a node's full L2 name (e.g. `"SY.timer@motherbee"`)
 
 Requirements:
 
-- Requires `IDENTITY_VERSION=4` in the SHM region. Older regions return `(_, false, nil)` without error.
+- Requires `IDENTITY_VERSION=8` in the SHM region. A region of another version returns `(_, false, nil)` without error.
 - The SHM file must exist at `/dev/shm/jsr-identity-<hiveID>`. A missing file is treated as not-found (`false, nil`), not an error.
 - Uses a 50 ms seqlock timeout. If the writer holds the lock for longer, the call returns `(_, false, nil)` rather than blocking.
+
+The SDK reads the region's header and its ILK entries alone. It reads neither the channels' table
+nor the identifiers' table, so it has no lookup of who writes from an identifier: that one is the
+Rust SDK's (`fluxbee_sdk::who_writes_from_hive_id`).
 
 ### Scope of this SDK regarding identity
 

@@ -253,8 +253,8 @@ impl Listen {
 
     /// Tells the node's own address in its channel, once the channel knows it (a channel whose
     /// `address` is `None`). Until then nothing is taken from the channel and nothing is sent: an
-    /// arrival is not taken (`no_address`), for the moment. Blank, it is not taken. The address stays
-    /// in the node (row 10).
+    /// arrival is not taken (`no_address`), for the moment. Blank, it is not taken. The skeleton
+    /// writes the node's channel in identity from it (row 10).
     pub fn address(&self, address: &str) {
         let address = address.trim();
         if address.is_empty() {

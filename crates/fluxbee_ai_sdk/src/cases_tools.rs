@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fluxbee_sdk::identity::{person_address, IdentityIchOption};
+use fluxbee_sdk::identity::IdentityDirectory;
 use fluxbee_sdk::payload::TextV1Payload;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -447,110 +447,94 @@ pub(crate) fn room_for_a_case(tool: &str, store: &CaseStore) -> std::result::Res
     }
 }
 
-/// Identity's entries, read now; none, with a WARN, when they cannot be read: a case then names its
-/// person by ILK.
-pub(crate) fn read_entries(timers: &TaskTimers) -> Vec<IdentityIchOption> {
-    timers.entries().unwrap_or_else(|err| {
+/// Identity's directory, read now; an empty one, with a WARN, when it cannot be read: a case then
+/// names its person by ILK.
+pub(crate) fn read_directory(timers: &TaskTimers) -> IdentityDirectory {
+    timers.directory().unwrap_or_else(|err| {
         tracing::warn!(
             node_name = %timers.node_name(),
             error = %err,
             "identity's entries could not be read: a case names its person by ILK"
         );
-        Vec::new()
+        IdentityDirectory::default()
     })
 }
 
 /// The ED's tenant, as identity holds its ILK; else the person's own.
-fn tenant_for(entries: &[IdentityIchOption], ed: &str, ilk: &str) -> Option<String> {
-    let tenant_of = |of: &str| {
-        entries
-            .iter()
-            .flat_map(|entry| entry.ilks.iter())
-            .find(|held| held.ilk_id.eq_ignore_ascii_case(of))
-            .map(|held| held.tenant_id.clone())
-    };
-    tenant_of(ed).or_else(|| tenant_of(ilk))
+fn tenant_for(directory: &IdentityDirectory, ed: &str, ilk: &str) -> Option<String> {
+    directory
+        .ilk(ed)
+        .or_else(|| directory.ilk(ilk))
+        .map(|held| held.tenant_id.clone())
 }
 
 /// The person `ilk`'s name, as identity holds it, when it holds one.
-fn person_name(entries: &[IdentityIchOption], ilk: &str) -> Option<String> {
-    entries
-        .iter()
-        .flat_map(|entry| entry.ilks.iter())
-        .filter(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
-        .find_map(|held| {
-            held.display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-        })
+fn person_name(directory: &IdentityDirectory, ilk: &str) -> Option<String> {
+    directory
+        .ilk(ilk)?
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// How a case names the person `ilk` (§2.1): identity's name and their address on `channel`,
 /// `Juan Perez (juan@acme.example)`; the one of them it has; else their ICH of any channel
 /// (`person_ich`), and their ILK only when identity holds none (FINDINGS A-497).
 pub(crate) fn person_label(
-    entries: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     channel: Option<&str>,
     ilk: &str,
 ) -> String {
     let address = channel
-        .zip(tenant_for(entries, ed, ilk))
-        .and_then(|(channel, tenant)| person_address(entries, channel, &tenant, ilk));
-    match (person_name(entries, ilk), address) {
+        .zip(tenant_for(directory, ed, ilk))
+        .and_then(|(channel, tenant)| directory.identifier_of(ilk, channel, &tenant));
+    match (person_name(directory, ilk), address) {
         (Some(name), Some(address)) => format!("{name} ({address})"),
         (Some(name), None) => name,
-        (None, Some(address)) => address,
-        (None, None) => person_ich(entries, ed, None, ilk, None).unwrap_or_else(|| ilk.to_string()),
+        (None, Some(address)) => address.to_string(),
+        (None, None) => {
+            person_ich(directory, ed, None, ilk, None).unwrap_or_else(|| ilk.to_string())
+        }
     }
 }
 
 /// The person `ilk`'s ICH as identity holds it, `<channel>://<address>`, the form of `meta.ich`
-/// (FINDINGS A-497). On `channel`: the address their message came from (`used`) when identity
-/// holds it as theirs there, else the one identity's order gives (`person_address`). With no
-/// channel, or none of theirs on it: their entry of any channel that comes first in identity's
-/// order (the enabled, then the primary, then the lowest `ich_id`). None when identity holds no
-/// entry of theirs.
+/// (FINDINGS A-497): their identifier of the type `channel`. On `channel`: the address their
+/// message came from (`used`) when identity holds it as theirs there, else the one an IO of the
+/// ED's tenant writes to them at (`IdentityDirectory::identifier_of`). With no channel, or none of
+/// theirs on it: their identifier of any type that comes first in identity's order. None when
+/// identity holds no identifier of theirs.
 pub(crate) fn person_ich(
-    entries: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     channel: Option<&str>,
     ilk: &str,
     used: Option<&str>,
 ) -> Option<String> {
-    let theirs = |entry: &&IdentityIchOption| {
-        entry
-            .ilks
-            .iter()
-            .any(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
-    };
+    let theirs = directory.identifiers_of(ilk);
     let on_channel = channel.and_then(|channel| {
         let used = used.map(str::trim).and_then(|used| {
-            entries
+            theirs
                 .iter()
-                .filter(theirs)
-                .find(|entry| {
-                    entry.channel_type.eq_ignore_ascii_case(channel)
-                        && entry.address.eq_ignore_ascii_case(used)
+                .find(|held| {
+                    held.id_type.eq_ignore_ascii_case(channel)
+                        && held.identifier.eq_ignore_ascii_case(used)
                 })
-                .map(|entry| entry.address.clone())
+                .map(|held| held.identifier.as_str())
         });
         used.or_else(|| {
-            tenant_for(entries, ed, ilk)
-                .and_then(|tenant| person_address(entries, channel, &tenant, ilk))
+            tenant_for(directory, ed, ilk)
+                .and_then(|tenant| directory.identifier_of(ilk, channel, &tenant))
         })
         .map(|address| format!("{channel}://{address}"))
     });
     on_channel.or_else(|| {
-        entries
-            .iter()
-            .filter(theirs)
-            .min_by(|a, b| {
-                (!a.enabled, !a.is_primary, &a.ich_id).cmp(&(!b.enabled, !b.is_primary, &b.ich_id))
-            })
-            .map(|entry| format!("{}://{}", entry.channel_type, entry.address))
+        theirs
+            .first()
+            .map(|held| format!("{}://{}", held.id_type, held.identifier))
     })
 }
 
@@ -562,10 +546,10 @@ fn is_io_node(node: &str) -> bool {
 }
 
 /// The case a tool given none opens (§9.1): about `what`, in the turn's conversation, for its
-/// person, named from identity's `entries`; of the ED's own on a turn with no conversation of an IO.
-/// With the label of whom it is for.
+/// person, named from identity's `directory`; of the ED's own on a turn with no conversation of an
+/// IO. With the label of whom it is for.
 pub(crate) fn turn_case(
-    entries: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     origin: &TurnOrigin,
     what: &str,
@@ -584,7 +568,7 @@ pub(crate) fn turn_case(
             let label = if contact.name.is_some() || contact.ich.is_some() {
                 contact.line()
             } else {
-                person_label(entries, ed, contact.channel.as_deref(), &contact.ilk)
+                person_label(directory, ed, contact.channel.as_deref(), &contact.ilk)
             };
             new.people.push(CasePerson {
                 ilk: contact.ilk.clone(),
@@ -593,7 +577,7 @@ pub(crate) fn turn_case(
             });
             new.passed_by = Some(CaseParty {
                 ilk: between.from_ed.clone(),
-                label: person_label(entries, ed, None, &between.from_ed),
+                label: person_label(directory, ed, None, &between.from_ed),
             });
             return (new, Some(label));
         }
@@ -617,7 +601,7 @@ pub(crate) fn turn_case(
     else {
         return (new, None);
     };
-    let label = person_label(entries, ed, conversation.channel.as_deref(), ilk);
+    let label = person_label(directory, ed, conversation.channel.as_deref(), ilk);
     new.people.push(CasePerson {
         ilk: ilk.to_string(),
         role: CaseRole::For,
@@ -1595,9 +1579,9 @@ pub struct CasePassTool {
 }
 
 /// The seven tools over the node's cases, for one turn: `cases` the node's, `timers` its tasks (a
-/// case's alarms, identity's entries and its mailbox), `outbox` where its messages go, `ed` the ED
-/// the agent speaks as when the turn starts (None while identity does not confirm it), `zone` the
-/// ED's, `origin` the turn's and `files` its files.
+/// case's alarms, identity's directory and its mailbox), `outbox` where its messages go, `ed` the
+/// ED the agent speaks as when the turn starts (None while identity does not confirm it), `zone`
+/// the ED's, `origin` the turn's and `files` its files.
 #[derive(Clone)]
 pub struct CaseToolsProvider {
     access: CaseAccess,
@@ -1817,8 +1801,8 @@ impl AgentTool for CaseOpenTool {
             Ok(store) => store,
             Err(error) => return Ok(access.refused(CASE_OPEN_TOOL, None, error, started)),
         };
-        let entries = read_entries(&access.timers);
-        let (new, for_label) = turn_case(&entries, ed, &access.origin, &what);
+        let directory = read_directory(&access.timers);
+        let (new, for_label) = turn_case(&directory, ed, &access.origin, &what);
         let id = match store.open_case(&new, Utc::now().timestamp_millis()) {
             Ok(Ok(id)) => id,
             Ok(Err(refusal)) => {
@@ -2020,8 +2004,8 @@ impl AgentTool for CaseWriteTool {
         };
         // Whom `to` names, found by the software, and their conversation, opened through the ED's
         // own connection for the channel.
-        let entries = match access.timers.entries() {
-            Ok(entries) => entries,
+        let directory = match access.timers.directory() {
+            Ok(directory) => directory,
             Err(err) => {
                 return Ok(refused(tool_error(
                     tool,
@@ -2039,9 +2023,9 @@ impl AgentTool for CaseWriteTool {
         let target = match access.member_ed(&to, &ed) {
             Some((member, label)) => WriteTarget::Ed { member, label },
             None => {
-                let found = mailbox_of(&entries, &ed).and_then(|mailbox| {
+                let found = mailbox_of(&directory, &ed).and_then(|mailbox| {
                     resolve_to(
-                        &entries,
+                        &directory,
                         &ed,
                         &mailbox,
                         &to,
@@ -2184,7 +2168,7 @@ impl AgentTool for CaseWriteTool {
                 }),
             None => {
                 let what = what.as_deref().unwrap_or_default();
-                let (mut new, for_label) = turn_case(&entries, &ed, &access.origin, what);
+                let (mut new, for_label) = turn_case(&directory, &ed, &access.origin, what);
                 new.people.extend(asked);
                 new.conversations.push(joined);
                 new.lines.push(line);
@@ -3122,7 +3106,7 @@ impl AgentTool for CasePassTool {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
-        let entries = read_entries(&access.timers);
+        let directory = read_directory(&access.timers);
         let forwarding = in_its_conversation
             .then(|| access.forward(tool).ok())
             .flatten();
@@ -3130,7 +3114,7 @@ impl AgentTool for CasePassTool {
         let channel = contact_conversation
             .as_ref()
             .and_then(|conversation| conversation.channel.clone());
-        let label_of = |ilk: &str| person_label(&entries, &ed, channel.as_deref(), ilk);
+        let label_of = |ilk: &str| person_label(&directory, &ed, channel.as_deref(), ilk);
         let writer = access
             .origin
             .conversation
@@ -3166,10 +3150,10 @@ impl AgentTool for CasePassTool {
             log: case.log.iter().map(|line| line.text.clone()).collect(),
             contact: PassContact {
                 ilk: contact.ilk.clone(),
-                name: person_name(&entries, &contact.ilk)
+                name: person_name(&directory, &contact.ilk)
                     .or_else(|| label_name(&contact.label).map(str::to_string)),
                 channel: channel.clone(),
-                ich: person_ich(&entries, &ed, channel.as_deref(), &contact.ilk, used),
+                ich: person_ich(&directory, &ed, channel.as_deref(), &contact.ilk, used),
             },
             history: if in_its_conversation {
                 pass_history(&access.origin.recent, current, &ed_label, label_of)
@@ -3224,8 +3208,8 @@ impl AgentTool for CasePassTool {
                     false,
                 )));
             };
-            let opened = mailbox_of(&entries, &ed).and_then(|mailbox| {
-                resolve_to(&entries, &ed, &mailbox, &address, None)
+            let opened = mailbox_of(&directory, &ed).and_then(|mailbox| {
+                resolve_to(&directory, &ed, &mailbox, &address, None)
                     .map(|recipient| (mailbox, recipient))
             });
             let (mailbox, recipient) = match opened {
@@ -3428,7 +3412,7 @@ pub async fn cancel_alarms(timers: &TaskTimers, alarms: &[TaskId]) -> (Vec<Strin
 #[cfg(test)]
 mod tests {
     use fluxbee_sdk::protocol::{Destination, Message};
-    use fluxbee_sdk::TimerStatus;
+    use fluxbee_sdk::{TimerStatus, IDENTIFIER_SOURCE_IO};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -3436,8 +3420,8 @@ mod tests {
     use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
     use crate::tasks::Task;
     use crate::tasks_tools::tests::{
-        a_case, call, conversation, entries, mail_origin, timer, zone, SyTimer, ANA, ED, MAILBOX,
-        PEDRO, PROVISIONED, TENANT,
+        a_case, call, conversation, directory, identify, mail_origin, person, timer, zone, SyTimer,
+        ANA, ED, MAILBOX, PEDRO, PROVISIONED, TENANT,
     };
     use crate::write_first::MSG_CONVERSATION_OPEN;
 
@@ -3927,17 +3911,18 @@ mod tests {
     /// whether trying again may help.
     #[tokio::test]
     async fn case_write_says_why_it_did_not_write() {
-        let no_mailbox = entries()
-            .into_iter()
-            .filter(|entry| entry.owner_l2_name.is_none())
-            .collect::<Vec<_>>();
+        // No IO connects the ED's mail: it speaks through no channel.
+        let no_mailbox = IdentityDirectory {
+            channels: Vec::new(),
+            ..directory()
+        };
         let refusal =
             |code: &str| Some(json!({"ok": false, "error": {"code": code, "message": "scripted"}}));
-        for (entries, open, unreachable, to, code, retryable) in [
+        for (identity, open, unreachable, to, code, retryable) in [
             (no_mailbox, None, false, "Ana López", NO_MAILBOX, false),
-            (entries(), None, false, "Mariana", NO_SUCH_PERSON, false),
+            (directory(), None, false, "Mariana", NO_SUCH_PERSON, false),
             (
-                entries(),
+                directory(),
                 None,
                 false,
                 "laura@acme.example",
@@ -3945,7 +3930,7 @@ mod tests {
                 false,
             ),
             (
-                entries(),
+                directory(),
                 refusal("no_address"),
                 false,
                 "Ana",
@@ -3953,7 +3938,7 @@ mod tests {
                 false,
             ),
             (
-                entries(),
+                directory(),
                 refusal("not_allowed"),
                 false,
                 "Ana",
@@ -3961,7 +3946,7 @@ mod tests {
                 false,
             ),
             (
-                entries(),
+                directory(),
                 refusal("node_busy"),
                 false,
                 "Ana",
@@ -3969,19 +3954,19 @@ mod tests {
                 true,
             ),
             (
-                entries(),
+                directory(),
                 Some(json!({"ok": true})),
                 false,
                 "Ana",
                 NOT_OPENED,
                 true,
             ),
-            (entries(), None, true, "Ana", NOT_OPENED, true),
+            (directory(), None, true, "Ana", NOT_OPENED, true),
         ] {
             let sy_timer = SyTimer::new();
             {
                 let mut state = sy_timer.state();
-                state.entries = entries;
+                state.directory = identity;
                 state.open = open;
                 state.unreachable = unreachable;
             }
@@ -4970,25 +4955,23 @@ mod tests {
     #[test]
     fn a_person_is_named_by_ich_never_by_ilk() {
         const TOMAS: &str = "ilk:7a1f0c3e-9999-4c2b-9d3e-0123456789ab";
-        let holder = |ilk: &str, name: Option<&str>| {
-            json!({"ilk_id": ilk, "tenant_id": TENANT, "display_name": name,
-                   "handler_node": null, "registration_status": "complete",
-                   "ilk_type": "human", "virtual": false})
-        };
-        let mut all = entries();
-        all.extend(
-            [
-                json!({"ich_id": "ich:pedro2", "channel_type": "email",
-                       "address": "p.ruiz@client.example", "scope": TENANT, "is_primary": false,
-                       "owner_l2_name": null, "enabled": false,
-                       "ilks": [holder(PEDRO, Some("Pedro Ruiz"))]}),
-                json!({"ich_id": "ich:tomas", "channel_type": "whatsapp",
-                       "address": "+5491155550101", "scope": TENANT, "is_primary": true,
-                       "owner_l2_name": null, "enabled": false, "ilks": [holder(TOMAS, None)]}),
-            ]
-            .into_iter()
-            .map(|entry| serde_json::from_value::<IdentityIchOption>(entry).expect("an entry")),
-        );
+        // Pedro's second address, written after his first; and Tomás, with no name and a WhatsApp
+        // number alone.
+        let mut all = directory();
+        all.ilks.push(person(TOMAS, None, false));
+        for (ilk, id_type, identifier) in [
+            (PEDRO, "email", "p.ruiz@client.example"),
+            (TOMAS, "whatsapp", "+5491155550101"),
+        ] {
+            identify(
+                &mut all,
+                ilk,
+                id_type,
+                identifier,
+                TENANT,
+                IDENTIFIER_SOURCE_IO,
+            );
+        }
         let ich = |channel: Option<&str>, ilk: &str, used: Option<&str>| {
             person_ich(&all, ED, channel, ilk, used)
         };

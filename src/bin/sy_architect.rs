@@ -68,8 +68,8 @@ use fluxbee_sdk::rpc::{
     MSG_ADMIN_COMMAND_RESPONSE,
 };
 use fluxbee_sdk::{
-    build_node_config_response_message, list_ich_options_from_hive_id,
-    try_handle_default_node_status, IdentityIchOption, IdentityIlkOption, NodeConfig, RouteMatch,
+    build_node_config_response_message, read_identity_directory_from_hive_id,
+    try_handle_default_node_status, IdentityChannel, IdentityIlkOption, NodeConfig, RouteMatch,
     RouteTarget, RpcCommandReceiver, NODE_SECRET_REDACTION_TOKEN,
 };
 use futures::TryStreamExt;
@@ -642,9 +642,14 @@ struct PipelineRecoveryInfo {
     can_discard: bool,
 }
 
+/// What the impersonation chat chooses from (docs/ich-and-identifiers-v1.md §9): the ILKs
+/// identity's shared memory holds, to choose who writes, and the channels nodes connect, to choose
+/// the connection it comes by. Apart, and with no identifier of a person: an address is read only
+/// by the IO nodes.
 #[derive(Debug, Serialize)]
-struct IdentityIchOptionsResponse {
-    options: Vec<IdentityIchOption>,
+struct IdentityDirectoryResponse {
+    ilks: Vec<IdentityIlkOption>,
+    channels: Vec<IdentityChannel>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -7277,10 +7282,17 @@ async fn refresh_architect_messages_db_url(state: &ArchitectState) -> (bool, boo
     (url_present, connected, connect_error)
 }
 
-fn load_identity_ich_options(
+/// The ILKs and the channels of identity's shared memory, for the impersonation chat's chooser.
+/// The identifiers it also holds are left out.
+fn load_identity_directory(
     state: &ArchitectState,
-) -> Result<Vec<IdentityIchOption>, ArchitectError> {
-    list_ich_options_from_hive_id(&state.hive_id).map_err(|err| -> ArchitectError { Box::new(err) })
+) -> Result<IdentityDirectoryResponse, ArchitectError> {
+    let directory = read_identity_directory_from_hive_id(&state.hive_id)
+        .map_err(|err| -> ArchitectError { Box::new(err) })?;
+    Ok(IdentityDirectoryResponse {
+        ilks: directory.ilks,
+        channels: directory.channels,
+    })
 }
 
 impl ArchitectAdminToolContext {
@@ -9597,12 +9609,12 @@ async fn dynamic_handler(
             status.packages = Some(state.package_ci.summary());
             Json(status).into_response()
         }
-        (Method::GET, _) if is_identity_ich_options_path(path) => {
-            match load_identity_ich_options(&state) {
-                Ok(options) => Json(IdentityIchOptionsResponse { options }).into_response(),
+        (Method::GET, _) if is_identity_directory_path(path) => {
+            match load_identity_directory(&state) {
+                Ok(directory) => Json(directory).into_response(),
                 Err(err) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("failed to load identity options: {err}") })),
+                    Json(json!({ "error": format!("failed to load identity's directory: {err}") })),
                 )
                     .into_response(),
             }
@@ -17021,7 +17033,7 @@ fn is_api_path(path: &str) -> bool {
         || path == "/api/chat"
         || path == "/api/sessions"
         || path.starts_with("/api/session-meta/")
-        || path == "/api/identity/ich-options"
+        || path == "/api/identity/directory"
         || path.starts_with("/api/sessions/")
         || path.ends_with("/api/status")
         || path.ends_with("/api/chat")
@@ -17083,8 +17095,8 @@ fn messages_detail_key_from_path(path: &str) -> Option<String> {
     Some(decoded)
 }
 
-fn is_identity_ich_options_path(path: &str) -> bool {
-    path == "/api/identity/ich-options" || path.ends_with("/api/identity/ich-options")
+fn is_identity_directory_path(path: &str) -> bool {
+    path == "/api/identity/directory" || path.ends_with("/api/identity/directory")
 }
 
 fn is_favicon_path(path: &str) -> bool {
@@ -19235,7 +19247,7 @@ fn architect_index_html(state: &ArchitectState) -> String {
         <div>
           <div class="modal-kicker">Debug Session</div>
           <h2 id="impersonation-modal-title" class="modal-title">Create impersonation chat</h2>
-          <p class="modal-copy">Choose an existing ICH from identity SHM and, if needed, the ILK bound to that channel so you can simulate a real ingress path without connecting external IO.</p>
+          <p class="modal-copy">Choose who writes, an ILK from identity SHM, and, if needed, the connection (ICH) the message comes by, so you can simulate a real ingress path without connecting external IO.</p>
         </div>
         <button id="impersonation-close" class="modal-close" type="button" aria-label="Close impersonation dialog">&times;</button>
       </div>
@@ -19246,15 +19258,15 @@ fn architect_index_html(state: &ArchitectState) -> String {
             <input id="impersonation-title" type="text" placeholder="Impersonation chat" autocomplete="off" />
           </div>
           <div class="field span-2">
-            <label for="impersonation-ich">Existing ICH</label>
-            <select id="impersonation-ich">
-              <option value="">Loading identity channels...</option>
+            <label for="impersonation-ilk">Who writes (ILK)</label>
+            <select id="impersonation-ilk">
+              <option value="">Loading identity...</option>
             </select>
           </div>
           <div class="field span-2">
-            <label for="impersonation-ilk">Effective ILK</label>
-            <select id="impersonation-ilk">
-              <option value="">Choose an ICH first</option>
+            <label for="impersonation-ich">Connection it comes by (ICH)</label>
+            <select id="impersonation-ich">
+              <option value="">No connection</option>
             </select>
           </div>
           <div class="field span-2">
@@ -19262,7 +19274,7 @@ fn architect_index_html(state: &ArchitectState) -> String {
             <input id="impersonation-thread-id" type="text" placeholder="thread:demo-123" autocomplete="off" />
           </div>
         </div>
-        <div class="field-help">The modal only offers active channels known by identity SHM. Thread is optional simulation context layered on top of the selected ingress path.</div>
+        <div class="field-help">The modal offers the active ILKs and the channels nodes connect, as identity SHM holds them. A connection is optional: it names the ICH a node operates, never a person's address. Thread is optional simulation context layered on top of the selected ingress path.</div>
         <div id="impersonation-error" class="modal-error"></div>
         <div class="modal-actions">
           <button id="impersonation-cancel" class="secondary-button" type="button">Cancel</button>
@@ -19298,7 +19310,7 @@ fn architect_index_html(state: &ArchitectState) -> String {
     const packagePublishUrl = (base || "") + "/api/package/publish";
     const sessionsUrl = (base || "") + "/api/sessions";
     const sessionMetaUrl = (base || "") + "/api/session-meta";
-    const identityIchOptionsUrl = (base || "") + "/api/identity/ich-options";
+    const identityDirectoryUrl = (base || "") + "/api/identity/directory";
     function pipelineRecoveryUrl(sessionId) {{
       return sessionsUrl + "/" + encodeURIComponent(sessionId) + "/pipeline-recovery";
     }}
@@ -19352,7 +19364,7 @@ fn architect_index_html(state: &ArchitectState) -> String {
     let shownOnceHold = false;
     let sessionsCache = [];
     let pendingIndicator = null;
-    let impersonationOptionsCache = [];
+    let impersonationDirectory = {{ ilks: [], channels: [] }};
     let statusRefreshTimer = null;
     let statusRefreshInFlight = false;
     let sessionRefreshTimer = null;
@@ -19473,74 +19485,72 @@ fn architect_index_html(state: &ArchitectState) -> String {
       shell.appendChild(list);
       return shell;
     }}
-    function describeIchOption(option) {{
-      if (!option) return "";
+    function describeIlk(ilk) {{
+      if (!ilk) return "";
       const parts = [
-        option.channel_type,
-        option.address,
-        option.owner_l2_name || "owner: unknown",
-        option.enabled ? "enabled" : "disabled",
-        option.is_primary ? "primary" : "",
-        option.ich_id
+        ilk.display_name || "(no name)",
+        ilk.virtual ? "ED" : ilk.ilk_type,
+        ilk.registration_status,
+        ilk.handler_node || "",
+        ilk.ilk_id
       ].filter(Boolean);
       return parts.join(" \u00B7 ");
     }}
-    function selectedImpersonationOption() {{
+    function describeChannel(channel) {{
+      if (!channel) return "";
+      const speaker = impersonationDirectory.ilks.find((ilk) => ilk.ilk_id === channel.ilk_id);
+      const parts = [
+        channel.channel_type,
+        channel.node || "node: unknown",
+        "of " + ((speaker && speaker.display_name) || channel.ilk_id),
+        channel.enabled ? "enabled" : "disabled",
+        channel.ich_id
+      ].filter(Boolean);
+      return parts.join(" \u00B7 ");
+    }}
+    function selectedImpersonationChannel() {{
       const idx = Number(impersonationIch.value);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= impersonationOptionsCache.length) {{
+      if (impersonationIch.value === "" || !Number.isInteger(idx) || idx < 0 || idx >= impersonationDirectory.channels.length) {{
         return null;
       }}
-      return impersonationOptionsCache[idx] || null;
+      return impersonationDirectory.channels[idx] || null;
     }}
-    function syncImpersonationIlkOptions() {{
-      const option = selectedImpersonationOption();
+    function renderImpersonationDirectory(directory) {{
+      impersonationDirectory = {{
+        ilks: Array.isArray(directory && directory.ilks) ? directory.ilks : [],
+        channels: Array.isArray(directory && directory.channels) ? directory.channels : []
+      }};
       impersonationIlk.innerHTML = "";
-      if (!option) {{
-        impersonationIlk.innerHTML = '<option value="">Choose an ICH first</option>';
+      if (!impersonationDirectory.ilks.length) {{
+        impersonationIlk.innerHTML = '<option value="">No active ILK found</option>';
         impersonationIlk.disabled = true;
-        return;
+      }} else {{
+        impersonationIlk.disabled = false;
+        impersonationDirectory.ilks.forEach((ilk) => {{
+          const item = document.createElement("option");
+          item.value = ilk.ilk_id;
+          item.textContent = describeIlk(ilk);
+          impersonationIlk.appendChild(item);
+        }});
+        impersonationIlk.value = impersonationDirectory.ilks[0].ilk_id;
       }}
-      if (!Array.isArray(option.ilks) || option.ilks.length === 0) {{
-        impersonationIlk.innerHTML = '<option value="">No ILK bound to this ICH</option>';
-        impersonationIlk.disabled = true;
-        return;
-      }}
-      option.ilks.forEach((ilk) => {{
-        const item = document.createElement("option");
-        item.value = ilk.ilk_id;
-        item.textContent = (ilk.display_name || ilk.ilk_id) + " \u00B7 " + ilk.registration_status;
-        impersonationIlk.appendChild(item);
-      }});
-      impersonationIlk.disabled = option.ilks.length <= 1;
-      impersonationIlk.value = option.ilks[0].ilk_id;
-    }}
-    function renderImpersonationIchOptions(options) {{
-      impersonationOptionsCache = Array.isArray(options) ? options : [];
-      impersonationIch.innerHTML = "";
-      if (!impersonationOptionsCache.length) {{
-        impersonationIch.innerHTML = '<option value="">No active ICH entries found</option>';
-        impersonationIch.disabled = true;
-        syncImpersonationIlkOptions();
-        return;
-      }}
-      impersonationIch.disabled = false;
-      impersonationOptionsCache.forEach((option, index) => {{
+      impersonationIch.innerHTML = '<option value="">No connection</option>';
+      impersonationDirectory.channels.forEach((channel, index) => {{
         const item = document.createElement("option");
         item.value = String(index);
-        item.textContent = describeIchOption(option);
+        item.textContent = describeChannel(channel);
         impersonationIch.appendChild(item);
       }});
-      impersonationIch.value = "0";
-      syncImpersonationIlkOptions();
+      impersonationIch.value = "";
+      impersonationIch.disabled = false;
     }}
-    async function fetchImpersonationOptions() {{
-      const res = await fetch(identityIchOptionsUrl);
+    async function fetchImpersonationDirectory() {{
+      const res = await fetch(identityDirectoryUrl);
       if (!res.ok) {{
-        const error = await res.json().catch(() => ({{ error: "identity options request failed" }}));
-        throw new Error(error && error.error ? error.error : "identity options request failed");
+        const error = await res.json().catch(() => ({{ error: "identity directory request failed" }}));
+        throw new Error(error && error.error ? error.error : "identity directory request failed");
       }}
-      const data = await res.json();
-      renderImpersonationIchOptions(Array.isArray(data.options) ? data.options : []);
+      renderImpersonationDirectory(await res.json());
     }}
     function closeImpersonationModal() {{
       impersonationModal.classList.remove("open");
@@ -19548,27 +19558,27 @@ fn architect_index_html(state: &ArchitectState) -> String {
       impersonationForm.reset();
       impersonationTitle.value = "Impersonation chat";
       impersonationError.textContent = "";
-      impersonationIch.disabled = false;
       impersonationIlk.disabled = true;
-      impersonationIch.innerHTML = '<option value="">Loading identity channels...</option>';
-      impersonationIlk.innerHTML = '<option value="">Choose an ICH first</option>';
+      impersonationIch.disabled = true;
+      impersonationIlk.innerHTML = '<option value="">Loading identity...</option>';
+      impersonationIch.innerHTML = '<option value="">No connection</option>';
     }}
     async function openImpersonationModal() {{
       impersonationForm.reset();
       impersonationTitle.value = "Impersonation chat";
       impersonationError.textContent = "";
-      impersonationIch.disabled = true;
       impersonationIlk.disabled = true;
-      impersonationIch.innerHTML = '<option value="">Loading identity channels...</option>';
-      impersonationIlk.innerHTML = '<option value="">Choose an ICH first</option>';
+      impersonationIch.disabled = true;
+      impersonationIlk.innerHTML = '<option value="">Loading identity...</option>';
+      impersonationIch.innerHTML = '<option value="">No connection</option>';
       impersonationModal.classList.add("open");
       impersonationModal.setAttribute("aria-hidden", "false");
       try {{
-        await fetchImpersonationOptions();
+        await fetchImpersonationDirectory();
       }} catch (err) {{
-        impersonationError.textContent = "Failed to load identity options: " + err;
+        impersonationError.textContent = "Failed to load identity's directory: " + err;
       }}
-      window.setTimeout(() => impersonationIch.focus(), 0);
+      window.setTimeout(() => impersonationIlk.focus(), 0);
     }}
     function closeConfirmModal(confirmed = false) {{
       confirmModal.classList.remove("open");
@@ -19605,24 +19615,21 @@ fn architect_index_html(state: &ArchitectState) -> String {
       }});
     }}
     function collectImpersonationPayload() {{
-      const option = selectedImpersonationOption();
+      const channel = selectedImpersonationChannel();
       const title = impersonationTitle.value.trim();
       const threadId = impersonationThreadId.value.trim();
       const effectiveIlk = impersonationIlk.value.trim();
-      if (!option) {{
-        throw new Error("Choose an existing ICH before creating an impersonation chat.");
-      }}
       if (!effectiveIlk) {{
-        throw new Error("Choose a valid ILK for the selected ICH.");
+        throw new Error("Choose who writes, an ILK, before creating an impersonation chat.");
       }}
       return {{
         title: title || "Impersonation chat",
         chat_mode: "impersonation",
-        effective_ich_id: option.ich_id,
-        effective_ilk: effectiveIlk || null,
+        effective_ich_id: channel ? channel.ich_id : null,
+        effective_ilk: effectiveIlk,
         impersonation_target: null,
         thread_id: threadId || null,
-        source_channel_kind: option.channel_type || null,
+        source_channel_kind: channel ? (channel.channel_type || null) : null,
         debug_enabled: true
       }};
     }}
@@ -21578,8 +21585,10 @@ fn architect_index_html(state: &ArchitectState) -> String {
         addMessage("system", "Failed to open impersonation modal: " + err);
       }});
     }});
+    impersonationIlk.addEventListener("change", () => {{
+      impersonationError.textContent = "";
+    }});
     impersonationIch.addEventListener("change", () => {{
-      syncImpersonationIlkOptions();
       impersonationError.textContent = "";
     }});
     impersonationClose.addEventListener("click", closeImpersonationModal);

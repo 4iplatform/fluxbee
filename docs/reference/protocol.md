@@ -507,16 +507,18 @@ Details: [SY.vault](../nodes/sy-vault.md) and `docs/history/sy-vault-spec.md`.
 
 ### 6.8 Identity
 
-`SY.identity@<hive>` keeps ILKs (interlocutors), tenants and ICHs (channels). The verbs in
-`crates/fluxbee_sdk/src/identity.rs`: `ILK_PROVISION` (an IO node creates a temporary ILK for an
-unknown sender), `ILK_REGISTER`, `ILK_ADD_CHANNEL`, `ILK_UPDATE`, `ILK_SET_DEFINITION`,
+`SY.identity@<hive>` keeps ILKs (interlocutors), tenants, ICHs (the channels nodes connect) and
+people's identifiers (how a medium names a person). The verbs in
+`crates/fluxbee_sdk/src/identity.rs`: `ILK_PROVISION` (an IO node names who wrote by an
+identifier, and gets a temporary ILK when nobody holds it), `ILK_REGISTER`, `ILK_ADD_CHANNEL`
+(a node writes the channel it connects), `ILK_SET_DEFINITION`,
 `ICH_SET_ENABLED`, `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`, `IDENTITY_METRICS`;
 `src/bin/sy_identity.rs` also answers list, get, delete, restore and purge verbs.
 These verbs are not in the router's protected list: SY.identity checks each one against its own
 allowlist of senders by the router-stamped `src_l2_name` (`is_authorized`; `ILK_PROVISION` is open
 to `IO.*` and `SY.cloud@motherbee`). Reading identity needs no message: a node reads
-`/jsr-identity-<hive>` (`resolve_ilk_from_shm_name`). Details: [SY.identity](../nodes/sy-identity.md) and
-[the identity reference](identity.md).
+`/jsr-identity-<hive>` (`who_writes_from_shm_name`, `find_ilk_by_id_from_shm_name`). Details:
+[SY.identity](../nodes/sy-identity.md) and [the identity reference](identity.md).
 
 ### 6.9 Defined, but not for nodes
 
@@ -686,8 +688,9 @@ two parties (`Inbound::message`, `nodes/io/skeleton/src/inbound.rs`). The Go SDK
 `meta.ich` names the channel. IO nodes set `<channel>://<entrypoint id>` (`Inbound::message`,
 `nodes/io/skeleton/src/inbound.rs`); SY.edge stamps the
 ICH of its public URL on every request it forwards (`src/bin/sy_edge.rs`). The identity layer's
-ICH ids are `ich:<uuid v5>` of `(tenant, channel_type, address)` (`stable_ich_id`). The router does
-not read `ich`.
+ICH ids are `ich:<uuid v5>` of `<channel type>:<outside name>`, the channel's type and what names
+the channel outside, both trimmed and in lower case (`stable_ich_id`). The router does not read
+`ich`.
 
 ### 9.3 src_ilk and dst_ilk, and replies
 

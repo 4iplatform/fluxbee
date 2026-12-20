@@ -26,8 +26,8 @@ use fluxbee_sdk::payload::PayloadError;
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
 use fluxbee_sdk::stop::Stop;
 use fluxbee_sdk::{
-    compute_thread_id, resolve_identity_option_from_hive_id, stable_ich_id, IdentityIlkOption,
-    NodeError, RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
+    compute_thread_id, stable_ich_id, who_writes_from_hive_id, IdentityIlkOption, NodeError,
+    RouterDispatcher, SystemRpcRequest, ThreadIdInput,
 };
 use serde_json::{json, Map, Value};
 use tokio::sync::{oneshot, watch};
@@ -55,10 +55,6 @@ const ROUTER_WAIT: Duration = Duration::from_secs(60);
 const IDENTITY_TARGET: &str = "SY.identity@motherbee";
 /// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
-/// The channel of a mail address, in identity.
-const EMAIL_CHANNEL: &str = "email";
-/// The channel of a Fluxbee Cloud login, whose address is the account's email.
-const CLOUD_CHANNEL: &str = "cloud";
 /// How long a channel has to mark an arrival the skeleton took, before the node stops.
 const MARK_WAIT: Duration = Duration::from_millis(500);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
@@ -66,8 +62,11 @@ const MARK_WAIT: Duration = Duration::from_millis(500);
 const PERSON_CHECK_UNCONFIRMED: Duration = Duration::from_secs(1);
 /// How often it is checked once confirmed.
 const PERSON_CHECK_CONFIRMED: Duration = Duration::from_secs(10);
-/// How long an identity request for the person's address waits.
+/// How long an identity request for the node's channel waits.
 const PERSON_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an IO that works for nobody waits before it asks identity for its channel again, when
+/// identity did not answer.
+const OWN_CHANNEL_RETRY: Duration = Duration::from_secs(10);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -137,25 +136,30 @@ pub(crate) trait ArrivalSink: Send + Sync {
     /// channel whose messages arrive whole, once its message went.
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
 
-    /// Starts checking the person an instance's config names, if any (row 10), and registers the
-    /// node's address on it once the channel told it (`address`). The task runs until the instance
-    /// is replaced, or ends when identity refuses the address (`address_refused`), which cuts the
-    /// instance.
-    fn start_person(
+    /// Starts an instance's task in identity (row 10): the node's channel is written there once the
+    /// channel told the node's address (`address`), on the ILK that speaks through it
+    /// (docs/ich-and-identifiers-v1.md §5). With a person named by the instance's config, the
+    /// person is checked and, once identity confirms it, the channel is written on it; with none,
+    /// on the node's own ILK. The task runs until the instance is replaced, or ends when identity
+    /// refuses the channel (`address_refused`), which cuts the instance.
+    fn start_channel(
         &self,
         origin: &Origin,
         address: watch::Receiver<Option<String>>,
     ) -> Option<JoinHandle<()>>;
 
-    /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason, ich, address_refused}`, for
-    /// an IO with a person.
+    /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason}`, for an IO with a person.
     fn person_status(&self) -> Option<Value>;
+
+    /// `extensions.ich` of the status: the node's ICH, once identity holds its channel. It stands
+    /// for the node's address, which no status carries.
+    fn ich(&self) -> Option<String>;
 
     /// The person's name as identity has it, once confirmed, for every `Outbound` (FINDINGS A-444).
     fn person_name(&self) -> Option<String>;
 
-    /// Identity's code when it refused the node's address on its person, as when another person
-    /// already holds it (FINDINGS A-512): nothing is taken or sent until a new config or credential.
+    /// Identity's code when it refused the node's channel, as when another ILK already holds it
+    /// (FINDINGS A-512): nothing is taken or sent until a new config or credential.
     fn address_refused(&self) -> Option<String>;
 
     /// The name identity has for `person` when it confirms it as the IO's person, read once in its
@@ -171,9 +175,15 @@ pub(crate) struct PersonView {
     pub reason: Option<String>,
     /// Its name as identity has it, once confirmed (FINDINGS A-444).
     pub name: Option<String>,
-    /// The node's ICH on the person, once registered: what the status says of the address.
+}
+
+/// The node's channel in identity (docs/ich-and-identifiers-v1.md §5), of the person the IO works
+/// for or, when it works for nobody, of the node's own ILK.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ChannelView {
+    /// Its ICH, once identity holds it: what the status says of the node's address.
     pub ich: Option<String>,
-    /// Identity's code when it refused the node's address on the person (FINDINGS A-512).
+    /// Identity's code when it refused it (FINDINGS A-512).
     pub refused: Option<String>,
 }
 
@@ -205,23 +215,16 @@ pub(crate) fn person_rule(
         .map(str::to_string))
 }
 
-/// `extensions.person_ilk` of the status for `view`: the ICH stands for the node's address, which
-/// stays in the node.
+/// `extensions.person_ilk` of the status for `view`.
 pub(crate) fn person_view_status(view: &PersonView) -> Value {
     let mut status = json!({"ilk": view.ilk, "confirmed": view.confirmed});
     if let Some(reason) = view.reason.as_deref() {
         status["reason"] = json!(reason);
     }
-    if let Some(ich) = view.ich.as_deref() {
-        status["ich"] = json!(ich);
-    }
-    if let Some(code) = view.refused.as_deref() {
-        status["address_refused"] = json!(code);
-    }
     status
 }
 
-/// How the person's address registration went.
+/// How writing the node's channel in identity went.
 enum Registration {
     /// Registered, with its ICH.
     Done(String),
@@ -465,30 +468,6 @@ fn io_context(
     io
 }
 
-/// The ILK identity's shared memory has for a writer of `channel`, looked up in SY.identity's order
-/// (docs/digital-executive-v1-stage-4.md §1.3; FINDINGS A-455): an ED's address; a mail address that is
-/// a Fluxbee Cloud login; then the tenant's own key, where a stranger's first message leaves a
-/// temporary person. So whoever is registered after writing is known from then on. `holder` gives who
-/// holds the writer's address as a channel of a type, in a scope.
-fn known_writer<E>(
-    channel: &str,
-    tenant: &str,
-    holder: impl Fn(&str, &str) -> Result<Option<IdentityIlkOption>, E>,
-) -> Result<Option<String>, E> {
-    let ed = holder(channel, DEFAULT_ROOT_TENANT_ID)?.filter(|ilk| ilk.is_virtual);
-    if let Some(ed) = ed {
-        return Ok(Some(ed.ilk_id));
-    }
-    if channel == EMAIL_CHANNEL {
-        let login = holder(CLOUD_CHANNEL, DEFAULT_ROOT_TENANT_ID)?
-            .filter(|ilk| ilk.ilk_type.trim() == "human");
-        if let Some(login) = login {
-            return Ok(Some(login.ilk_id));
-        }
-    }
-    Ok(holder(channel, tenant)?.map(|ilk| ilk.ilk_id))
-}
-
 /// The key a window is kept under: its writer and its conversation.
 fn window_key(writer: &Writer, conversation: &Conversation) -> String {
     let place = match conversation {
@@ -501,7 +480,7 @@ fn window_key(writer: &Writer, conversation: &Conversation) -> String {
 
 /// Identity's refusal of a writer's provision (A-442): lasting only when it is surely the arrival's,
 /// a writer that is a deleted person (`ILK_DELETED`). Every other refusal (`TENANT_DELETED`, a
-/// scope's) refuses every arrival alike, so it is the node's, for the moment.
+/// request identity does not take) refuses every arrival alike, so it is the node's, for the moment.
 fn identity_refusal(code: &str) -> NotTaken {
     let reason = format!("identity_refused: {code}");
     if code == "ILK_DELETED" {
@@ -554,6 +533,8 @@ pub(crate) struct Inbound {
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
     sent: Mutex<SentMemory>,
     person: Mutex<Option<PersonView>>,
+    /// The running instance's channel in identity.
+    in_identity: Mutex<ChannelView>,
     /// Held while an arrival is taken: they are taken one at a time, whichever instance brought them.
     taking: tokio::sync::Mutex<()>,
     stop: Stop,
@@ -589,6 +570,7 @@ impl Inbound {
             provisioned: Mutex::new(HashMap::new()),
             sent: Mutex::new(SentMemory::default()),
             person: Mutex::new(None),
+            in_identity: Mutex::new(ChannelView::default()),
             taking: tokio::sync::Mutex::new(()),
             stop,
         })
@@ -597,18 +579,21 @@ impl Inbound {
     /// The writer's ILK: identity's shared memory, a writer provisioned in the last minute, or a new
     /// provision by SY.identity, waited for `identity_timeout`. Without an answer, the arrival is not
     /// taken (the operator, 2026-12-01: a message never goes with no writer).
+    ///
+    /// The shared memory is read by the one rule of docs/ich-and-identifiers-v1.md §3.2, the SDK's
+    /// `who_writes_from_hive_id`: the ILK the installation answers for (an ED's own identifier, a
+    /// Fluxbee Cloud account's verified email), else the one this IO's tenant knows the writer as.
+    /// SY.identity's provision follows the same rule, and makes a temporary ILK in the tenant when
+    /// nobody holds the identifier. The identifier is the writer's address as the channel gave it,
+    /// and its type is the channel's.
     async fn writer_ilk(
         &self,
         writer: &Writer,
         identity_timeout: Duration,
     ) -> Result<String, NotTaken> {
         let address = writer.address.trim();
-        let known = known_writer(&self.channel, &self.tenant, |channel, scope| {
-            resolve_identity_option_from_hive_id(&self.hive, channel, address, scope)
-                .map(|held| held.map(|held| held.ilk))
-        });
-        match known {
-            Ok(Some(ilk)) => return Ok(ilk),
+        match who_writes_from_hive_id(&self.hive, &self.channel, address, &self.tenant) {
+            Ok(Some(ilk)) => return Ok(ilk.ilk_id),
             Ok(None) => {}
             Err(error) => {
                 tracing::debug!(node_name = %self.node, error = %error,
@@ -623,15 +608,7 @@ impl Inbound {
                 return Ok(ilk.clone());
             }
         }
-        let ich_id = stable_ich_id(&self.channel, address, &self.tenant)
-            .map_err(|error| NotTaken::new(&format!("identity_refused: {error}")))?;
-        let payload = json!({
-            "ich_id": ich_id,
-            "channel_type": self.channel,
-            "address": address,
-            "tenant_id": self.tenant,
-            "ilk_type": if writer.agent { "agent" } else { "human" },
-        });
+        let payload = provision_payload(&self.channel, address, &self.tenant, writer.agent);
         let answer = self
             .dispatcher
             .send_system_rpc(SystemRpcRequest {
@@ -718,21 +695,32 @@ impl Inbound {
         })
     }
 
-    /// The person's address registered with identity (`ILK_ADD_CHANNEL`, in the installation's
-    /// scope), and enabled when it is not (`ICH_SET_ENABLED`). If the ED already holds that address
-    /// (its identifying email), identity makes this IO its owner, with no second record.
-    async fn register_address(&self, person: &str, address: &str) -> Registration {
-        let ich_id = match stable_ich_id(&self.channel, address, DEFAULT_ROOT_TENANT_ID) {
+    /// The channel this node connects, written on the ILK that speaks through it (`ILK_ADD_CHANNEL`,
+    /// docs/ich-and-identifiers-v1.md §5), and enabled when it is not (`ICH_SET_ENABLED`): `ilk` is
+    /// the person the node works for, or the node's own ILK when it works for nobody. Its id comes
+    /// from the channel's type and its address, what names it outside, so the same mailbox or app
+    /// keeps its ICH when its node is made again. For a person, the address goes with it as the
+    /// person's own identifier (`own_identifier`), which this node's login proved: identity writes
+    /// it in the installation's scope, keeps one the ED holds already (the email it was born with),
+    /// and refuses one that is somebody else's. A node's own ILK is no person and takes none.
+    async fn register_channel(
+        &self,
+        ilk: &str,
+        address: &str,
+        own_identifier: bool,
+    ) -> Registration {
+        let ich_id = match stable_ich_id(&self.channel, address) {
             Ok(ich_id) => ich_id,
             Err(error) => return Registration::Refused(format!("no channel id: {error}")),
         };
+        let identifier = own_identifier.then_some(address);
         let added = self
             .dispatcher
             .send_system_rpc(SystemRpcRequest {
                 target: IDENTITY_TARGET,
                 request_msg: MSG_ILK_ADD_CHANNEL,
                 response_msg: MSG_ILK_ADD_CHANNEL_RESPONSE,
-                payload: add_channel_payload(person, &ich_id, &self.channel, address),
+                payload: add_channel_payload(ilk, &ich_id, &self.channel, identifier),
                 timeout: PERSON_REQUEST_TIMEOUT,
             })
             .await;
@@ -777,10 +765,10 @@ impl Inbound {
 
     /// Checks the person against identity's shared memory, every second until it is confirmed and
     /// every 10 s from then on, and once it is confirmed and the channel told the node's address,
-    /// registers it on the person, once: at once when the address comes. A memory that was not read,
-    /// as while SY.identity writes it, says nothing: a confirmed person stays, and is checked again
-    /// in a second (FINDINGS A-467). A refusal ends it (FINDINGS A-512): the skeleton then cuts the
-    /// instance, and the refusal stays until a new one.
+    /// writes the node's channel on the person, once: at once when the address comes. A memory that
+    /// was not read, as while SY.identity writes it, says nothing: a confirmed person stays, and is
+    /// checked again in a second (FINDINGS A-467). A refusal ends it (FINDINGS A-512): the skeleton
+    /// then cuts the instance, and the refusal stays until a new one.
     async fn watch_person(
         self: Arc<Self>,
         person: String,
@@ -821,17 +809,11 @@ impl Inbound {
             {
                 let mut view = lock(&self.person);
                 let changed = view.as_ref().map(|view| view.confirmed) != Some(confirmed);
-                let (ich, refused) = view
-                    .as_ref()
-                    .map(|view| (view.ich.clone(), view.refused.clone()))
-                    .unwrap_or_default();
                 *view = Some(PersonView {
                     ilk: person.clone(),
                     confirmed,
                     reason: verdict.as_ref().err().cloned(),
                     name: verdict.as_ref().ok().cloned().flatten(),
-                    ich,
-                    refused,
                 });
                 if changed {
                     tracing::info!(node_name = %self.node, person = %person, confirmed,
@@ -845,27 +827,65 @@ impl Inbound {
             let Some(told_address) = address.borrow_and_update().clone() else {
                 continue;
             };
-            match self.register_address(&person, &told_address).await {
+            match self.register_channel(&person, &told_address, true).await {
                 Registration::Done(ich) => {
                     registered = true;
                     tracing::info!(node_name = %self.node, person = %person, ich = %ich,
-                        "the IO's address is registered on its person");
-                    if let Some(view) = lock(&self.person).as_mut() {
-                        view.ich = Some(ich);
-                    }
+                        "the IO's channel is written on its person");
+                    lock(&self.in_identity).ich = Some(ich);
                 }
                 Registration::Refused(code) => {
                     tracing::warn!(node_name = %self.node, person = %person, code = %code,
-                        "identity refused the IO's address on its person; nothing is taken or sent until a new config or credential");
-                    if let Some(view) = lock(&self.person).as_mut() {
-                        view.refused = Some(code);
-                    }
+                        "identity refused the IO's channel on its person; nothing is taken or sent until a new config or credential");
+                    lock(&self.in_identity).refused = Some(code);
                     return;
                 }
                 Registration::Unanswered(error) => {
                     tracing::warn!(node_name = %self.node, error = %error,
-                        "identity did not answer the address registration; tried again");
+                        "identity did not answer for the IO's channel; tried again");
                 }
+            }
+        }
+    }
+
+    /// For an IO that works for nobody: writes its channel on its own ILK, which speaks through it
+    /// (docs/ich-and-identifiers-v1.md §5), once the channel told the node's address. Tried again
+    /// every 10 s while identity does not answer. A refusal ends it, as a person's does (another
+    /// ILK holds that channel, FINDINGS A-512): the skeleton then cuts the instance, and the
+    /// refusal stays until a new one. Written, the task waits for the instance to be replaced.
+    async fn watch_own_channel(self: Arc<Self>, mut address: watch::Receiver<Option<String>>) {
+        loop {
+            let told_address = address.borrow_and_update().clone();
+            if let Some(told_address) = told_address {
+                match self
+                    .register_channel(&self.own_ilk, &told_address, false)
+                    .await
+                {
+                    Registration::Done(ich) => {
+                        tracing::info!(node_name = %self.node, ich = %ich,
+                            "the IO's channel is written on its own ILK");
+                        lock(&self.in_identity).ich = Some(ich);
+                        std::future::pending::<()>().await;
+                        return;
+                    }
+                    Registration::Refused(code) => {
+                        tracing::warn!(node_name = %self.node, code = %code,
+                            "identity refused the IO's channel on its own ILK; nothing is taken or sent until a new config or credential");
+                        lock(&self.in_identity).refused = Some(code);
+                        return;
+                    }
+                    Registration::Unanswered(error) => {
+                        tracing::warn!(node_name = %self.node, error = %error,
+                            "identity did not answer for the IO's channel; tried again");
+                        tokio::time::sleep(OWN_CHANNEL_RETRY).await;
+                        continue;
+                    }
+                }
+            }
+            // Until the channel tells its address. An instance whose `Listen` is gone is being
+            // replaced, and this task ends with it.
+            if address.changed().await.is_err() {
+                std::future::pending::<()>().await;
             }
         }
     }
@@ -1010,29 +1030,32 @@ impl Inbound {
 
 #[async_trait]
 impl ArrivalSink for InboundHandle {
-    fn start_person(
+    fn start_channel(
         &self,
         origin: &Origin,
         address: watch::Receiver<Option<String>>,
     ) -> Option<JoinHandle<()>> {
+        let inbound = Arc::clone(&self.0);
+        *lock(&inbound.in_identity) = ChannelView::default();
         let Some(person) = origin.person.clone() else {
-            *lock(&self.0.person) = None;
-            return None;
+            *lock(&inbound.person) = None;
+            return Some(tokio::spawn(inbound.watch_own_channel(address)));
         };
-        *lock(&self.0.person) = Some(PersonView {
+        *lock(&inbound.person) = Some(PersonView {
             ilk: person.clone(),
             confirmed: false,
             reason: Some("not checked against identity yet".to_string()),
             name: None,
-            ich: None,
-            refused: None,
         });
-        let inbound = Arc::clone(&self.0);
         Some(tokio::spawn(inbound.watch_person(person, address)))
     }
 
     fn person_status(&self) -> Option<Value> {
         lock(&self.0.person).as_ref().map(person_view_status)
+    }
+
+    fn ich(&self) -> Option<String> {
+        lock(&self.0.in_identity).ich.clone()
     }
 
     fn person_name(&self) -> Option<String> {
@@ -1043,9 +1066,7 @@ impl ArrivalSink for InboundHandle {
     }
 
     fn address_refused(&self) -> Option<String> {
-        lock(&self.0.person)
-            .as_ref()
-            .and_then(|view| view.refused.clone())
+        lock(&self.0.in_identity).refused.clone()
     }
 
     fn person_name_of(&self, person: &str) -> Option<String> {
@@ -1125,10 +1146,10 @@ impl InboundHandle {
             if !confirmed {
                 return Err(NotTaken::new("person_unconfirmed"));
             }
-            // Another person holds the address (FINDINGS A-512): nothing is taken in its name.
-            if self.address_refused().is_some() {
-                return Err(NotTaken::new("address_refused"));
-            }
+        }
+        // Another ILK holds the channel (FINDINGS A-512): nothing is taken in its name.
+        if self.address_refused().is_some() {
+            return Err(NotTaken::new("address_refused"));
         }
         let seen = seen_key(&arrival);
         match origin.consolidate {
@@ -1246,13 +1267,31 @@ impl InboundHandle {
     }
 }
 
-/// `ILK_ADD_CHANNEL`'s payload. Its channel's type is `type`, where `ILK_PROVISION` has
-/// `channel_type`, and identity refuses a field it does not know (FINDINGS A-448). With no `scope`, a
-/// virtual person's channel takes the installation's.
-fn add_channel_payload(person: &str, ich_id: &str, channel: &str, address: &str) -> Value {
+/// `ILK_ADD_CHANNEL`'s payload (docs/ich-and-identifiers-v1.md §11.1): the channel, by its id and
+/// its type, on the ILK that speaks through it, and for the person this node works for, the
+/// person's own identifier on it; a node's own ILK takes none. Identity refuses a field it does
+/// not know (FINDINGS A-448).
+fn add_channel_payload(ilk: &str, ich_id: &str, channel: &str, identifier: Option<&str>) -> Value {
+    let mut payload = json!({
+        "ilk_id": ilk,
+        "ich_id": ich_id,
+        "channel_type": channel,
+    });
+    if let Some(identifier) = identifier {
+        payload["identifier"] = json!(identifier);
+    }
+    payload
+}
+
+/// `ILK_PROVISION`'s payload (docs/ich-and-identifiers-v1.md §11.1): who wrote, by the medium's type
+/// and the identifier the medium gives, for this IO's tenant. No channel is in it: a writer has
+/// none.
+fn provision_payload(channel: &str, identifier: &str, tenant: &str, agent: bool) -> Value {
     json!({
-        "ilk_id": person,
-        "channel": {"ich_id": ich_id, "type": channel, "address": address},
+        "type": channel,
+        "identifier": identifier,
+        "tenant_id": tenant,
+        "ilk_type": if agent { "agent" } else { "human" },
     })
 }
 
@@ -1263,10 +1302,27 @@ mod tests {
     #[test]
     fn a_channel_is_added_in_the_shape_identity_reads() {
         assert_eq!(
-            add_channel_payload("ilk:laura", "ich:1", "email", "laura@lab.test"),
-            json!({"ilk_id": "ilk:laura",
-                   "channel": {"ich_id": "ich:1", "type": "email", "address": "laura@lab.test"}})
+            add_channel_payload("ilk:laura", "ich:1", "email", Some("laura@lab.test")),
+            json!({"ilk_id": "ilk:laura", "ich_id": "ich:1", "channel_type": "email",
+                   "identifier": "laura@lab.test"})
         );
+        // An IO that works for nobody writes its channel on its own ILK, which is no person.
+        assert_eq!(
+            add_channel_payload("ilk:io", "ich:1", "email", None),
+            json!({"ilk_id": "ilk:io", "ich_id": "ich:1", "channel_type": "email"})
+        );
+    }
+
+    #[test]
+    fn a_writer_is_provisioned_by_the_mediums_type_and_identifier() {
+        assert_eq!(
+            provision_payload("slack", "T0123/U0456", "tnt:1", false),
+            json!({"type": "slack", "identifier": "T0123/U0456", "tenant_id": "tnt:1",
+                   "ilk_type": "human"})
+        );
+        let agent = provision_payload("email", "bot@lab.test", "tnt:1", true);
+        assert_eq!(agent["ilk_type"], "agent");
+        assert!(agent.get("ich_id").is_none(), "a writer has no channel");
     }
 
     #[test]
@@ -1458,48 +1514,6 @@ mod tests {
             person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1"),
             Ok(None)
         );
-    }
-
-    #[test]
-    fn a_writer_is_looked_up_in_sy_identitys_order() {
-        const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
-        let find = |channel: &str, held: &[(&str, &str, IdentityIlkOption)]| {
-            known_writer::<()>(channel, "tnt:1", |kind, scope| {
-                Ok(held
-                    .iter()
-                    .find(|(held_kind, held_scope, _)| (*held_kind, *held_scope) == (kind, scope))
-                    .map(|(_, _, ilk)| ilk.clone()))
-            })
-            .expect("a lookup")
-        };
-        let person = |id: &str| {
-            let mut person = ilk(id, "tnt:1", None, None);
-            person.ilk_type = "human".to_string();
-            person
-        };
-        let mut ed = person("ilk:ed");
-        ed.is_virtual = true;
-        let stranger = ("email", "tnt:1", person("ilk:temporary"));
-        let login = ("cloud", ROOT, person("ilk:ana"));
-
-        assert_eq!(find("email", &[]), None);
-        let first = find("email", std::slice::from_ref(&stranger));
-        assert_eq!(first.as_deref(), Some("ilk:temporary"));
-        let registered = find("email", &[stranger.clone(), login.clone()]);
-        assert_eq!(registered.as_deref(), Some("ilk:ana"), "known from then on");
-        let an_ed = find("email", &[stranger.clone(), login, ("email", ROOT, ed)]);
-        assert_eq!(an_ed.as_deref(), Some("ilk:ed"));
-
-        // A temporary an IO of the root tenant made, a node's own `cloud` channel, and another
-        // channel's address are no one's login nor an ED.
-        let others = [
-            stranger,
-            ("email", ROOT, person("ilk:other")),
-            ("cloud", ROOT, ilk("ilk:node", "tnt:1", None, None)),
-        ];
-        assert_eq!(find("email", &others).as_deref(), Some("ilk:temporary"));
-        let chat = [("cloud", ROOT, person("ilk:ana"))];
-        assert_eq!(find("chat", &chat), None);
     }
 
     #[test]

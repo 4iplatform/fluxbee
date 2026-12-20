@@ -4,7 +4,8 @@ name: rust-tests
 # root one and nodes/io) on each push or pull request that touches Rust code, the baked system
 # policy, the contract fixtures shared with the Go tests, or ai.generic's tool catalog (its test
 # `the_tool_catalog_matches_the_cards` is the catalog's parity check with the tools' cards). The
-# structural lints clippy leaves alone are allowed once per workspace, in its Cargo.toml's
+# root workspace's run then makes SY.identity's database test against the runner's own Postgres.
+# The structural lints clippy leaves alone are allowed once per workspace, in its Cargo.toml's
 # [workspace.lints.clippy]. Toolchain pinned to the one fb-build builds the .deb with.
 
 on:
@@ -89,3 +90,18 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # SY.identity's database test needs a Postgres, so the run above ignores it. The runner's
+      # image carries one, stopped: it is started, and the runner's user gets a role that may
+      # create databases (the test makes a scratch database and drops it). The last line fails
+      # the step if the test did not run, as after a rename.
+      - name: Database test (SY.identity)
+        if: matrix.workspace == '.'
+        run: |
+          set -o pipefail
+          sudo systemctl start postgresql.service
+          sudo -u postgres createuser --createdb "$(id -un)"
+          FLUXBEE_IDENTITY_TEST_PG="host=/var/run/postgresql user=$(id -un) dbname=postgres" \
+            cargo test --workspace --locked --bin sy_identity -- --ignored --exact \
+            tests::the_database_gives_back_the_store_written_to_it | tee "$RUNNER_TEMP/db-test.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/db-test.log"

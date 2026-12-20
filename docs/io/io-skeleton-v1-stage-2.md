@@ -1,10 +1,10 @@
 # The IO skeleton v1, stage 2: closing it before the first channel IO
 
 > **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §3 (the IO's own data carried
-> in `meta.context.io`), §4 (the open that answers with the route, and the address looked up for it) and §5
-> (an answer taken by its `entrypoint` and its `reply_target`). See [the ICH and a person's
-> identifiers](../ich-and-identifiers-v1.md) §6, §7.1 and §10. This page describes the code as it runs until
-> that build's stages 3 and 4 are live.
+> in `meta.context.io`), §4 (the open that answers with the route) and §5 (an answer taken by its
+> `entrypoint` and its `reply_target`). See [the ICH and a person's identifiers](../ich-and-identifiers-v1.md)
+> §6, §7.1 and §10. This page describes the code as it runs until that build's stages 3 and 4 are live. §4's
+> address, one of the person's identifiers, already follows that build's stage 1.
 
 **Status: closed, 2026-12-05.** Designed on 2026-12-03 from the talk of the same day, decided by the
 operator point by point, and built: §2 to §7. On 2026-12-05 the operator dropped §5's seal and
@@ -120,9 +120,9 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 1. Juan writes to Laura, an ED: "Escribile a Ana y pedile el contrato firmado".
 2. In that turn Laura sets a task to write to Ana by mail. The software resolves, from identity's
    shared memory and never from the model:
-   - **Ana:** her ILK and her primary address on that channel (`IchEntry.is_primary`);
-   - **the node:** the one that owns Laura's own address on that channel
-     (`IchEntry.owner_l2_name`, `IO.imap.laura@<hive>`).
+   - **Ana:** her ILK and her address on that channel, one of her identifiers (below);
+   - **the node:** the one that operates Laura's own channel of that type
+     (`IdentityChannel.node`, `IO.imap.laura@<hive>`).
 
    A person not registered, or without an address there, refuses the task in that turn.
 3. The software asks that IO to open the conversation with Ana, and keeps it in the task, as it keeps
@@ -135,9 +135,8 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 
 - **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK,
   or, since 0.1.197, an address (below).
-- **The address:** looked up in identity's shared memory, as writers are, the other way around.
-  Nothing is asked of SY.identity. Until 0.1.196, the ILK's addresses of the IO's channel type, in
-  the IO's tenant, enabled, the primary first; since 0.1.197, in SY.identity's order (below).
+- **The address:** one of the person's identifiers, read in identity's shared memory, as writers
+  are, the other way around. Nothing is asked of SY.identity. Which one: below.
 - **The channel opens it its own way:** a new trait method, `open(address)`, which answers the
   conversation and the reply. A new mail's thread, WhatsApp's pair, a Slack DM
   (`conversations.open`). Nothing is sent to the person at the open.
@@ -157,7 +156,7 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 - `CONVERSATION_OPEN` is a `system` message, as the requests between nodes are (`ILK_PROVISION`,
   `TIMER_*`), with `{"person_ilk": "ilk:<uuid>"}`. The router does not guard it, since it is no
   protected action: the IO checks who asks, by §5's rule.
-- Of a person's addresses, the primary goes first, then the lowest `ich_id`, so the same entries
+- Of a person's identifiers of the channel's type, one rule picks (below), so the same entries
   always give the same address.
 - `open(address)` has a default that answers not opened, so a channel that does not write first
   (io.api) writes nothing. It runs through the send queue, never at once with a `send`, within the
@@ -172,11 +171,12 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 **Changed in 0.1.197** for the ED's side (A-114, [the ED writes first](../digital-executive-v1-writes-first.md)
 §4), in the skeleton, for every channel:
 
-- **The person's address, in SY.identity's order,** the order an arrival's writer is found in
-  (`known_writer`), from the person to the address: an ED's address, in the root scope; for mail, a
-  Fluxbee Cloud account's login; then the address in the IO's tenant. In each, enabled, the primary
-  first, then the lowest `ich_id`. So an ED, or a person Fluxbee Cloud registered who never wrote,
-  has an address.
+- **The person's address** is one of their identifiers of the channel's type, among the ones the
+  IO's tenant sees. The SDK's `identifier_to_write_to` picks it
+  ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §3.5): the installation's
+  first (an ED's own, a Fluxbee Cloud account's verified email), then the IO's tenant's; in each,
+  one declared at a registration, then one a later edit added, then one an IO wrote; in each, the
+  oldest. So an ED, or a person Fluxbee Cloud registered who never wrote, has an address.
 - **An address in place of a person's ILK,** `{"address": "<address>"}`, for one nobody may hold
   yet. The request names one of the two, or it is `invalid_request`; an address takes at most 255
   bytes, with no space or control character. The send worker finds who holds it as it finds a

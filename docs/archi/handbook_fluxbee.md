@@ -1223,10 +1223,12 @@ A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (
 > **Only the mailbox, and only as a connection.** Since 0.1.179 the channel IOs are written again,
 > one by one, on the IO skeleton. Since 0.1.189 the first is installed: `io.email.imap`, an ED's
 > mailbox over IMAP and SMTP. SY.deploy launches it as an ED's connection (`email-imap` 2,
-> §4.4.7): never `run_node` it or stage it in a plan. No other channel IO is installed (Slack,
-> WhatsApp, the HTTP API and the rest): never `run_node` one or stage it in a plan, and tell the
-> operator that channel is not available yet. Where the workflow sections above name `io.slack`,
-> `io.wapp` or `io.api`, they say how those IOs were.
+> §4.4.7): never `run_node` it or stage it in a plan. Since 0.1.219 a second is installed,
+> `io.chat.slack`, an ED's own Slack app (`chat-slack` 1, a connection too): it connects and
+> takes or sends no message yet, so tell the operator Slack is not available for messages yet.
+> No other channel IO is installed (WhatsApp, the HTTP API and the rest): never `run_node` one
+> or stage it in a plan, and tell the operator that channel is not available yet. Where the
+> workflow sections above name `io.slack`, `io.wapp` or `io.api`, they say how those IOs were.
 
 Use for external ingress/egress only:
 - HTTP/API
@@ -1846,9 +1848,14 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 - **Deployments are SY.deploy's to run.** SY.admin forwards the `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED (`plain-ed` 6), born with its email (a blank of its own, free in
-    the whole installation, `ADDRESS_TAKEN` otherwise) and no connection
-    (docs/digital-executive-v1.md §61). With an ED's id, a capability or a connection of that ED,
+    grouping id it founds a new ED (`plain-ed` 6), born with its email (a blank of its own) and no
+    connection (docs/digital-executive-v1.md §61). The email must be free in the whole
+    installation. One another deployment holds refuses the order (`ADDRESS_TAKEN`). One another
+    ILK holds in identity (another ED, a Fluxbee Cloud account, a person of any tenant) does not:
+    the order is accepted, and `cd_get` shows it `failed` at `create_virtual_person` with
+    identity's `ADDRESS_TAKEN` (`ILK_DELETED` while a marked ILK keeps it), no person made.
+    `cd_remove` ends that deployment; a new order takes a free email and a new `request_key`.
+    With an ED's id, a capability or a connection of that ED,
     each an order of its own: a connection's IO comes first, then its key and its check, which
     records the IO's first state that is not `connecting`, within 90 s; the deployment goes
     `active` whatever it says, and each state heals by itself or by an order (below, *An ED's

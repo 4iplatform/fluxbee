@@ -1,0 +1,85 @@
+{
+  "_doc": "The identity SHM's channel table (IchEntry) and identifier table (IdentifierEntry), version 8 (docs/ich-and-identifiers-v1.md §11.1), as their two copies read them: src/shm (the writer, #[repr(C)]) and the Rust SDK (crates/fluxbee_sdk/src/identity.rs). The Go SDK reads neither table. A channel is what a node connects, without an address. An identifier is how a medium names a person, in a scope: the installation (scope 0, tenant_id all zeros) or a tenant (scope 1). Its slot is found from its hash: FNV-1a 64-bit over the type and the identifier in lower case (ASCII), a 0xff byte after the type and a 0xfe byte after the identifier, then the scope's byte and the 16 bytes of tenant_id. The rows of one ILK are chained: IlkEntry.first_identifier and IdentifierEntry.next hold a slot plus one, 0 for none. Change the layout here and in the two copies together.",
+  "version": 8,
+  "ilk_entry": {
+    "first_identifier": 292,
+    "identifier_count": 296
+  },
+  "ich_entry": {
+    "size": 208,
+    "offsets": {
+      "ich_id": 0,
+      "ilk_id": 16,
+      "channel_type": 32,
+      "node": 64,
+      "flags": 192,
+      "enabled": 194,
+      "added_at": 200
+    }
+  },
+  "identifier_entry": {
+    "size": 344,
+    "offsets": {
+      "hash": 0,
+      "id_type": 8,
+      "identifier": 40,
+      "tenant_id": 296,
+      "ilk_id": 312,
+      "written_at": 328,
+      "flags": 336,
+      "scope": 338,
+      "source": 339,
+      "next": 340
+    }
+  },
+  "flags": {
+    "occupied": 1,
+    "tombstone": 2
+  },
+  "scopes": {
+    "installation": 0,
+    "tenant": 1
+  },
+  "sources": {
+    "io": 0,
+    "edit": 1,
+    "registration": 2
+  },
+  "per_ilk": {
+    "channels": 1,
+    "identifiers": 4,
+    "identifier_slots": 8
+  },
+  "hashes": [
+    {
+      "type": "email",
+      "identifier": "ana@acme.example",
+      "tenant": null,
+      "hash": "95cb9551c2d67f5a"
+    },
+    {
+      "type": "Email",
+      "identifier": "Ana@Acme.Example",
+      "tenant": null,
+      "hash": "95cb9551c2d67f5a"
+    },
+    {
+      "type": "email",
+      "identifier": "ana@acme.example",
+      "tenant": "0f0e0d0c-0b0a-4908-8706-050403020100",
+      "hash": "3d2a33c568fd240d"
+    },
+    {
+      "type": "slack",
+      "identifier": "T0123ABCD/U0456EFGH",
+      "tenant": "0f0e0d0c-0b0a-4908-8706-050403020100",
+      "hash": "8ec57d7d0c20bede"
+    },
+    {
+      "type": "phone",
+      "identifier": "+5491155550100",
+      "tenant": null,
+      "hash": "b9f90c4a66081b98"
+    }
+  ]
+}

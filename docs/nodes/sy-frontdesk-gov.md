@@ -188,10 +188,12 @@ in `nodes/sy/cloud/src/main.rs`). It is a local SY.cloud operation that never go
 SY.admin (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). SY.cloud:
 
 1. validates the request; the root tenant is refused (`TENANT_ROOT_NOT_REGISTRABLE`);
-2. provisions a temporary human ILK in the tenant Cloud named (`provision_ilk_in_scope`); an
-   account that is already complete is answered at once (`existing_account_reply`), and a
-   Digital Executive's email is refused there by SY.identity (`ADDRESS_TAKEN`, passed to Cloud
-   by `provision_error_reply`), so the frontdesk never sees it;
+2. provisions the person's account (`provision_ilk` in `nodes/sy/common/src/provision.rs`): the
+   email is named as an `email` identifier in the installation's scope, and SY.identity answers
+   the ILK that holds it there, or a new temporary person born with it, charged to the tenant
+   Cloud named. An account that is already complete is answered at once
+   (`existing_account_reply`), and a Digital Executive's email is refused there by SY.identity
+   (`ADDRESS_TAKEN`, passed to Cloud by `provision_error_reply`), so the frontdesk never sees it;
 3. sends the handoff as a `user` message to `SY.frontdesk.gov@motherbee`
    (`DEFAULT_FRONTDESK_TARGET`) with the temporary ILK as `src_ilk`, asks for a structured reply,
    and waits 20 s (`FRONTDESK_UNAVAILABLE`, `FRONTDESK_REJECTED`, `INVALID_FRONTDESK_RESPONSE` on
@@ -309,12 +311,14 @@ The email goes in exactly one of the two keys (`person_identification`, with the
 
 | Path | Key |
 | --- | --- |
-| A handoff's own `subject.email` (io.api, SY.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity merges it into a person of the tenant who already has it, and refuses a Digital Executive's, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
+| A handoff's own `subject.email` (io.api, SY.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity keeps it as the person's `email` identifier, in the tenant's scope unless the ILK holds it in the installation's already, as a Cloud signup does. When a registered person of the tenant already has it, the case's ILK merges into them (`MERGED`); a contact of the tenant who wrote from it, a temporary person, merges into the case's ILK. A Digital Executive's is refused, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
 | An email typed in the conversation, or one a handoff takes from the thread state, when it is not the vouched one | `claimed_email`: stored and shown, never indexed, looked up or merged. |
 
 On the identity side `ILK_REGISTER` is accepted only from names starting with
 `SY.frontdesk.gov@` or `SY.orchestrator@` (an orchestrator only for its own hive's nodes), plus
-the configured frontdesk name (`src/bin/sy_identity.rs`; otherwise `UNAUTHORIZED_REGISTRAR`).
+the configured frontdesk name and SY.identity's own (`src/bin/sy_identity.rs`; otherwise
+`UNAUTHORIZED_REGISTRAR`). The frontdesk registers people and writes no channel: SY.identity
+refuses its `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED` the same way.
 SY.identity's own error code is kept. The frontdesk maps outcomes to `REGISTERED`, `MERGED`,
 `IDENTITY_UNAVAILABLE` (the failures that may pass), `TENANT_UNRESOLVED`,
 `TENANT_NOT_REGISTRABLE`, `INVALID_REQUEST` or `REGISTER_FAILED`. Logs show which fields were

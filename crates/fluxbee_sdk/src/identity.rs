@@ -22,7 +22,6 @@ pub const MSG_ILK_PROVISION: &str = "ILK_PROVISION";
 pub const MSG_ILK_PROVISION_RESPONSE: &str = "ILK_PROVISION_RESPONSE";
 pub const MSG_ILK_REGISTER: &str = "ILK_REGISTER";
 pub const MSG_ILK_ADD_CHANNEL: &str = "ILK_ADD_CHANNEL";
-pub const MSG_ILK_UPDATE: &str = "ILK_UPDATE";
 pub const MSG_ILK_SET_DEFINITION: &str = "ILK_SET_DEFINITION";
 pub const MSG_ICH_SET_ENABLED: &str = "ICH_SET_ENABLED";
 pub const MSG_ICH_SET_ENABLED_RESPONSE: &str = "ICH_SET_ENABLED_RESPONSE";
@@ -31,15 +30,26 @@ pub const MSG_TNT_UPDATE: &str = "TNT_UPDATE";
 pub const MSG_TNT_SET_SPONSOR: &str = "TNT_SET_SPONSOR";
 pub const MSG_IDENTITY_METRICS: &str = "IDENTITY_METRICS";
 const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// `src/shm/mod.rs` `IDENTITY_VERSION`: 7 since `IlkEntry` carries `works_for` and `work_role`.
-const IDENTITY_VERSION: u32 = 7;
+/// `src/shm/mod.rs` `IDENTITY_VERSION`: 8 since a channel holds no address and a person's
+/// identifiers have a table of their own (docs/ich-and-identifiers-v1.md §11.1).
+const IDENTITY_VERSION: u32 = 8;
 const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 const REGION_ALIGNMENT: usize = 64;
 const ICH_CHANNEL_TYPE_MAX_LEN: usize = 32;
-const ICH_ADDRESS_MAX_LEN: usize = 256;
-const ICH_MAP_FLAG_OCCUPIED: u16 = 0x0001;
-const ICH_MAP_FLAG_TOMBSTONE: u16 = 0x0002;
+const ICH_NODE_MAX_LEN: usize = 128;
+const IDENTIFIER_TYPE_MAX_LEN: usize = 32;
+const IDENTIFIER_MAX_LEN: usize = 256;
+/// A slot of the identifier table that holds one (`src/shm/mod.rs` `IDENTIFIER_FLAG_OCCUPIED`). A
+/// slot with no flag is free; any other is one an identifier was taken out of.
+const IDENTIFIER_FLAG_OCCUPIED: u16 = 0x0001;
+/// An identifier's `scope` bytes (`src/shm/mod.rs` `IDENTIFIER_SCOPE_*`).
+const SHM_IDENTIFIER_SCOPE_INSTALLATION: u8 = 0;
+const SHM_IDENTIFIER_SCOPE_TENANT: u8 = 1;
+/// An identifier's `source` bytes (`src/shm/mod.rs` `IDENTIFIER_SOURCE_*`).
+const SHM_IDENTIFIER_SOURCE_IO: u8 = 0;
+const SHM_IDENTIFIER_SOURCE_EDIT: u8 = 1;
+const SHM_IDENTIFIER_SOURCE_REGISTRATION: u8 = 2;
 const FLAG_ACTIVE: u16 = 0x0001;
 /// A virtual person's ILK entry, a Digital Executive (`src/shm/mod.rs` `ILK_FLAG_VIRTUAL`).
 const ILK_FLAG_VIRTUAL: u16 = 0x0100;
@@ -59,47 +69,20 @@ const SHM_REG_STATUS_TEMPORARY: u8 = 0;
 const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
 
-#[derive(Debug, Clone)]
-pub struct IlkProvisionRequest<'a> {
-    pub target: &'a str,
-    pub ich_id: &'a str,
-    pub channel_type: &'a str,
-    pub address: &'a str,
-    pub tenant_id: Option<&'a str>,
-    /// Caller-declared ilk type. Only the IO node knows whether the external
-    /// counterpart is a human or an automated agent. Allowed values:
-    /// `"human"` or `"agent"`. When `None`, SY.identity defaults to `"human"`.
-    /// `"system"` is rejected by the server for IO-originated provisioning.
-    pub ilk_type: Option<&'a str>,
-    pub timeout: Duration,
-}
-
-#[derive(Debug, Clone)]
-pub struct IlkProvisionResult {
-    pub ilk_id: String,
-    pub registration_status: String,
-    pub trace_id: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct IlkAddChannelRequest<'a> {
-    pub target: &'a str,
-    pub ilk_id: &'a str,
-    pub ich_id: &'a str,
-    pub channel_type: &'a str,
-    pub address: &'a str,
-    pub change_reason: Option<&'a str>,
-    pub timeout: Duration,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct IlkAddChannelResult {
-    pub ilk_id: String,
-    pub ich_id: String,
-    pub owner_l2_name: Option<String>,
-    pub enabled: bool,
-    pub trace_id: String,
-}
+/// The scope of an identifier the whole installation answers for: an ED's own, and the verified
+/// email of a Fluxbee Cloud account (docs/ich-and-identifiers-v1.md §3.2). Any other scope is a
+/// tenant's id (`tnt:<uuid>`).
+pub const INSTALLATION_SCOPE: &str = "installation";
+/// How an identifier came (`PersonIdentifier::source`): a person's registration, a Fluxbee Cloud
+/// signup or an ED's birth.
+pub const IDENTIFIER_SOURCE_REGISTRATION: &str = "registration";
+/// How an identifier came: a later edit of the person's data.
+pub const IDENTIFIER_SOURCE_EDIT: &str = "edit";
+/// How an identifier came: an IO wrote it, for who wrote a message, or for an ED's own identifier
+/// that its node's login proved.
+pub const IDENTIFIER_SOURCE_IO: &str = "io";
+/// The type of a phone's identifier, the one type with a rule of its own (`canonical_identifier`).
+pub const PHONE_IDENTIFIER_TYPE: &str = "phone";
 
 #[derive(Debug, Clone)]
 pub struct IdentitySystemRequest<'a> {
@@ -181,38 +164,163 @@ pub struct IdentityIlkAlias {
     pub expires_at_ms: u64,
 }
 
+/// A channel: what a node connects (a mailbox, a Slack app, Fluxbee Cloud's door), of the ILK that
+/// speaks through it (docs/ich-and-identifiers-v1.md §5). It holds no address.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct IdentityIchOption {
+pub struct IdentityChannel {
     pub ich_id: String,
     pub channel_type: String,
-    pub address: String,
-    /// The namespace the address lives in (`tnt:<uuid>`): the tenant whose IO nodes look it up, or
-    /// the root tenant's for a Fluxbee Cloud account (docs/ilk-tenant-model-v1.md §2.1).
-    #[serde(default)]
+    /// The ILK that speaks through the channel: the ED its node works for, or the node itself.
+    pub ilk_id: String,
+    /// The node that operates the channel, by its full name (`IO.x@hive`).
+    pub node: String,
+    pub enabled: bool,
+}
+
+/// An identifier of a person: how a medium names them (an address, a workspace and its user, a
+/// number), in a scope (docs/ich-and-identifiers-v1.md §3).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PersonIdentifier {
+    /// The medium's type: `email`, `slack`, `phone`.
+    #[serde(rename = "type")]
+    pub id_type: String,
+    /// The identifier as it was written. A lookup ignores its letters' case.
+    pub identifier: String,
+    /// `installation` (`INSTALLATION_SCOPE`), or a tenant's id (`tnt:<uuid>`).
     pub scope: String,
-    pub is_primary: bool,
-    pub owner_l2_name: Option<String>,
-    pub enabled: bool,
+    /// `registration`, `edit` or `io` (`IDENTIFIER_SOURCE_*`).
+    pub source: String,
+    /// When it was written, in Unix milliseconds.
+    pub written_at_ms: u64,
+}
+
+/// What identity's shared memory holds of people and channels, read at once: the ILKs, the channels
+/// nodes connect, and each ILK's identifiers. For a reader that lists them or looks several things
+/// up in one go; one lookup has its own function (`who_writes_from_*`, `identifiers_of_from_*`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct IdentityDirectory {
+    #[serde(default)]
     pub ilks: Vec<IdentityIlkOption>,
+    #[serde(default)]
+    pub channels: Vec<IdentityChannel>,
+    /// Each ILK's identifiers, under its id (`ilk:<uuid>`, in lower case), in identity's order.
+    #[serde(default)]
+    pub identifiers: std::collections::BTreeMap<String, Vec<PersonIdentifier>>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct ResolvedIdentityOption {
-    pub ich_id: String,
-    pub channel_type: String,
-    pub address: String,
-    pub is_primary: bool,
-    pub owner_l2_name: Option<String>,
-    pub enabled: bool,
-    pub ilk: IdentityIlkOption,
+impl IdentityDirectory {
+    /// One ILK, by its id.
+    pub fn ilk(&self, ilk_id: &str) -> Option<&IdentityIlkOption> {
+        let wanted = ilk_id.trim();
+        self.ilks
+            .iter()
+            .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(wanted))
+    }
+
+    /// An ILK's identifiers, in identity's order; none for an ILK that has none.
+    pub fn identifiers_of(&self, ilk_id: &str) -> &[PersonIdentifier] {
+        self.identifiers
+            .get(&ilk_id.trim().to_ascii_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The ILK that holds an identifier in one scope: `installation` or a tenant's id. The
+    /// identifier is taken by its type's rule (`canonical_identifier`), its letters' case ignored.
+    pub fn holder(
+        &self,
+        id_type: &str,
+        identifier: &str,
+        scope: &str,
+    ) -> Option<&IdentityIlkOption> {
+        let id_type = id_type.trim();
+        let identifier = canonical_identifier(id_type, identifier)?;
+        let scope = scope.trim();
+        let (ilk_id, _) = self.identifiers.iter().find(|(_, held)| {
+            held.iter().any(|held| {
+                held.id_type.eq_ignore_ascii_case(id_type)
+                    && held.identifier.eq_ignore_ascii_case(&identifier)
+                    && held.scope.eq_ignore_ascii_case(scope)
+            })
+        })?;
+        self.ilk(ilk_id)
+    }
+
+    /// Who writes from an identifier, for an IO of `tenant_id` (docs/ich-and-identifiers-v1.md
+    /// §3.2): the ILK the installation answers for, else the ILK the tenant knows it as.
+    pub fn who_writes(
+        &self,
+        id_type: &str,
+        identifier: &str,
+        tenant_id: &str,
+    ) -> Option<&IdentityIlkOption> {
+        self.holder(id_type, identifier, INSTALLATION_SCOPE)
+            .or_else(|| self.holder(id_type, identifier, tenant_id))
+    }
+
+    /// The identifier of one medium an IO of `tenant_id` writes to a person at
+    /// (`identifier_to_write_to`).
+    pub fn identifier_of(&self, ilk_id: &str, id_type: &str, tenant_id: &str) -> Option<&str> {
+        identifier_to_write_to(self.identifiers_of(ilk_id), id_type, tenant_id)
+            .map(|held| held.identifier.as_str())
+    }
+
+    /// The channels an ILK speaks through.
+    pub fn channels_of<'a>(
+        &'a self,
+        ilk_id: &'a str,
+    ) -> impl Iterator<Item = &'a IdentityChannel> + 'a {
+        let wanted = ilk_id.trim();
+        self.channels
+            .iter()
+            .filter(move |channel| channel.ilk_id.eq_ignore_ascii_case(wanted))
+    }
+
+    /// One channel, by its id (`ich:<uuid>`).
+    pub fn channel(&self, ich_id: &str) -> Option<&IdentityChannel> {
+        let wanted = ich_id.trim();
+        self.channels
+            .iter()
+            .find(|channel| channel.ich_id.eq_ignore_ascii_case(wanted))
+    }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct IchSetEnabledResponse {
-    pub ich_id: String,
-    pub enabled: bool,
-    pub owner_l2_name: Option<String>,
-    pub trace_id: String,
+/// Which of a person's identifiers of one medium an IO of `tenant_id` writes to
+/// (docs/ich-and-identifiers-v1.md §3.5), among the ones that tenant sees, the installation's and
+/// its own: the installation's; then the one the person declared at a registration; then one a
+/// later edit added; then one an IO wrote; in each, the oldest. It is for writing to someone first:
+/// an answer goes out by its conversation.
+pub fn identifier_to_write_to<'a>(
+    identifiers: &'a [PersonIdentifier],
+    id_type: &str,
+    tenant_id: &str,
+) -> Option<&'a PersonIdentifier> {
+    let id_type = id_type.trim();
+    let tenant_id = tenant_id.trim();
+    identifiers
+        .iter()
+        .filter(|held| held.id_type.eq_ignore_ascii_case(id_type))
+        .filter_map(|held| {
+            let scope = if held.scope.eq_ignore_ascii_case(INSTALLATION_SCOPE) {
+                0u8
+            } else if held.scope.eq_ignore_ascii_case(tenant_id) {
+                1
+            } else {
+                return None;
+            };
+            let source = match held.source.as_str() {
+                IDENTIFIER_SOURCE_REGISTRATION => 0u8,
+                IDENTIFIER_SOURCE_EDIT => 1,
+                IDENTIFIER_SOURCE_IO => 2,
+                _ => 3,
+            };
+            Some((
+                (scope, source, held.written_at_ms, held.identifier.as_str()),
+                held,
+            ))
+        })
+        .min_by(|one, other| one.0.cmp(&other.0))
+        .map(|(_, held)| held)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -269,8 +377,8 @@ pub enum IdentityError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityShmError {
-    #[error("invalid channel input: channel_type/address must be non-empty")]
-    InvalidChannelInput,
+    #[error("invalid lookup input: a type, an identifier or an id is empty or malformed")]
+    InvalidLookupInput,
     #[error("invalid hive_id")]
     InvalidHiveId,
     #[error("invalid identity SHM name")]
@@ -303,12 +411,15 @@ struct IdentityRegionLimits {
 }
 
 impl IdentityRegionLimits {
+    /// One channel for each ILK (`src/shm/mod.rs` `IdentityRegionLimits::max_ichs`).
     fn max_ichs(self) -> u32 {
-        self.max_ilks.saturating_mul(4)
+        self.max_ilks
     }
 
-    fn max_ich_mappings(self) -> u32 {
-        self.max_ichs().saturating_mul(2)
+    /// The slots of the identifier table: twice the four identifiers for each ILK the region is
+    /// meant to hold (`src/shm/mod.rs` `IdentityRegionLimits::identifier_slots`).
+    fn identifier_slots(self) -> u32 {
+        self.max_ilks.saturating_mul(4).saturating_mul(2)
     }
 }
 
@@ -318,7 +429,7 @@ struct IdentityRegionLayout {
     tenant_offset: usize,
     ilk_offset: usize,
     ich_offset: usize,
-    ich_mapping_offset: usize,
+    identifier_offset: usize,
     ilk_alias_offset: usize,
     total_len: usize,
     limits: IdentityRegionLimits,
@@ -332,13 +443,13 @@ struct IdentityHeader {
     tenant_count: u32,
     ilk_count: u32,
     ich_count: u32,
-    ich_mapping_count: u32,
+    identifier_count: u32,
     vocabulary_count: u32,
     ilk_alias_count: u32,
     max_ilks: u32,
     max_tenants: u32,
     max_ichs: u32,
-    max_ich_mappings: u32,
+    identifier_slots: u32,
     max_vocabulary: u32,
     max_ilk_aliases: u32,
     updated_at: u64,
@@ -376,8 +487,8 @@ struct IlkEntry {
     tenant_id: [u8; 16],
     display_name: [u8; 128],
     handler_node: [u8; 128],
-    ich_offset: u32,
-    ich_count: u16,
+    first_identifier: u32,
+    identifier_count: u16,
     _pad0: [u8; 2],
     role_hash: [u8; 32],
     skill_hashes: [[u8; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -399,39 +510,116 @@ struct IlkEntry {
 // (go/fluxbee-go-sdk/testdata/identity_layout/ilk_entry.json holds them for all three copies).
 const _: () = {
     assert!(std::mem::size_of::<IlkEntry>() == 1184);
+    assert!(std::mem::offset_of!(IlkEntry, first_identifier) == 292);
+    assert!(std::mem::offset_of!(IlkEntry, identifier_count) == 296);
     assert!(std::mem::offset_of!(IlkEntry, personality_hash) == 1120);
     assert!(std::mem::offset_of!(IlkEntry, works_for) == 1152);
     assert!(std::mem::offset_of!(IlkEntry, work_role) == 1168);
     assert!(std::mem::offset_of!(IlkEntry, document_hash) == 1176);
 };
 
+/// `src/shm/mod.rs` `IchEntry`: a channel a node connects, of the ILK that speaks through it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct IchEntry {
     ich_id: [u8; 16],
     ilk_id: [u8; 16],
-    tenant_id: [u8; 16],
     channel_type: [u8; ICH_CHANNEL_TYPE_MAX_LEN],
-    address: [u8; ICH_ADDRESS_MAX_LEN],
+    node: [u8; ICH_NODE_MAX_LEN],
     flags: u16,
-    owner_l2_name: [u8; 128],
-    is_primary: u8,
     enabled: u8,
     _pad0: [u8; 5],
     added_at: u64,
 }
 
+/// `src/shm/mod.rs` `IdentifierEntry`: one slot of the identifier table, found from its key's hash;
+/// the rows of one ILK are chained from its entry (`IlkEntry::first_identifier`, `next`: a slot
+/// plus one, 0 for the end).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct IchMappingEntry {
+struct IdentifierEntry {
     hash: u64,
-    channel_type: [u8; ICH_CHANNEL_TYPE_MAX_LEN],
-    address: [u8; ICH_ADDRESS_MAX_LEN],
-    ich_id: [u8; 16],
-    ilk_id: [u8; 16],
+    id_type: [u8; IDENTIFIER_TYPE_MAX_LEN],
+    identifier: [u8; IDENTIFIER_MAX_LEN],
     tenant_id: [u8; 16],
+    ilk_id: [u8; 16],
+    written_at: u64,
     flags: u16,
-    _reserved: [u8; 38],
+    scope: u8,
+    source: u8,
+    next: u32,
+}
+
+// The layout of `src/shm/mod.rs`'s two entries, which asserts the same numbers
+// (go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json holds them for both copies).
+const _: () = {
+    assert!(std::mem::size_of::<IchEntry>() == 208);
+    assert!(std::mem::size_of::<IdentifierEntry>() == 344);
+    assert!(std::mem::offset_of!(IdentifierEntry, tenant_id) == 296);
+    assert!(std::mem::offset_of!(IdentifierEntry, next) == 340);
+};
+
+/// Where an identifier names its ILK: in the whole installation, or in one tenant
+/// (`src/shm/mod.rs` `IdentifierScope`).
+#[derive(Clone, Copy)]
+enum IdentifierScope {
+    Installation,
+    Tenant([u8; 16]),
+}
+
+impl IdentifierScope {
+    /// The scope's byte in an entry.
+    fn kind(self) -> u8 {
+        match self {
+            Self::Installation => SHM_IDENTIFIER_SCOPE_INSTALLATION,
+            Self::Tenant(_) => SHM_IDENTIFIER_SCOPE_TENANT,
+        }
+    }
+
+    /// The scope's tenant in an entry: all zeros for the installation.
+    fn tenant_id(self) -> [u8; 16] {
+        match self {
+            Self::Installation => [0u8; 16],
+            Self::Tenant(tenant_id) => tenant_id,
+        }
+    }
+}
+
+/// An identifier's key as its table holds it: the type in lower case, the identifier, the scope.
+struct IdentifierKey {
+    hash: u64,
+    id_type: [u8; IDENTIFIER_TYPE_MAX_LEN],
+    identifier: [u8; IDENTIFIER_MAX_LEN],
+    scope: IdentifierScope,
+}
+
+impl IdentifierKey {
+    /// The key of `identifier`, of the type `id_type` (in lower case), in `scope`. `None` for a
+    /// text that does not fit its field: the table holds none such.
+    fn new(id_type: &str, identifier: &str, scope: IdentifierScope) -> Option<Self> {
+        if id_type.len() > IDENTIFIER_TYPE_MAX_LEN || identifier.len() > IDENTIFIER_MAX_LEN {
+            return None;
+        }
+        let mut key = Self {
+            hash: compute_identifier_hash(id_type, identifier, scope),
+            id_type: [0u8; IDENTIFIER_TYPE_MAX_LEN],
+            identifier: [0u8; IDENTIFIER_MAX_LEN],
+            scope,
+        };
+        key.id_type[..id_type.len()].copy_from_slice(id_type.as_bytes());
+        key.identifier[..identifier.len()].copy_from_slice(identifier.as_bytes());
+        Some(key)
+    }
+
+    /// Whether a slot holds this key: the type, the identifier whatever its letters' case, and the
+    /// scope (`src/shm/mod.rs` `same_identifier_key`).
+    fn is_held_by(&self, entry: &IdentifierEntry) -> bool {
+        entry.hash == self.hash
+            && entry.scope == self.scope.kind()
+            && entry.tenant_id == self.scope.tenant_id()
+            && entry.id_type == self.id_type
+            && entry.identifier.eq_ignore_ascii_case(&self.identifier)
+    }
 }
 
 #[repr(C)]
@@ -458,30 +646,40 @@ struct VocabularyEntry {
     _reserved: [u8; 8],
 }
 
-/// Sends any identity action to `SY.identity@<hive>` and waits for
-/// Deterministic ICH id derived from `(tenant_id, channel_type, address)`. Used
-/// by callers that need to compute the same ICH UUID independently of any
-/// identity RPC round-trip.
-pub fn stable_ich_id(
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<String, IdentityError> {
+/// A channel's id, the same for whoever computes it: from its type and what names the channel
+/// outside (a mailbox's address, a Slack workspace and its bot user, `door` for SY.cloud's), both
+/// trimmed and in lower case (docs/ich-and-identifiers-v1.md §5). So one physical channel keeps its
+/// ICH when its node is made again, and SY.identity refuses a second node that is given the same
+/// channel.
+pub fn stable_ich_id(channel_type: &str, outside_name: &str) -> Result<String, IdentityError> {
     let channel_type = channel_type.trim().to_ascii_lowercase();
-    let address = address.trim().to_ascii_lowercase();
-    let tenant_id = tenant_id.trim().to_ascii_lowercase();
-    if channel_type.is_empty() || address.is_empty() || tenant_id.is_empty() {
+    let outside_name = outside_name.trim().to_ascii_lowercase();
+    if channel_type.is_empty() || outside_name.is_empty() {
         return Err(IdentityError::InvalidRequest(
-            "channel_type, address and tenant_id must be non-empty".to_string(),
+            "a channel's type and its outside name must be non-empty".to_string(),
         ));
     }
-    let key = format!("{tenant_id}:{channel_type}:{address}");
+    let key = format!("{channel_type}:{outside_name}");
     let uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, key.as_bytes());
     Ok(format!("ich:{uuid}"))
 }
 
-/// A phone as the key of its `phone` channel (docs/digital-executive-v1-layer-3.md §14, step 2's
-/// contract, point 1): its digits, with the `+` when it starts with one; spaces, dots, hyphens and
+/// An identifier as it is written and looked up, by its type's rule, written here once
+/// (docs/ich-and-identifiers-v1.md §3.1): a `phone` by `phone_key`, any other type trimmed. Its
+/// letters' case is kept, and a lookup ignores it. `None` for an empty one, one its type refuses,
+/// or one longer than identity's shared memory holds (256 bytes). SY.identity writes an identifier
+/// with it, and every lookup here reads with it.
+pub fn canonical_identifier(id_type: &str, raw: &str) -> Option<String> {
+    let identifier = if id_type.trim().eq_ignore_ascii_case(PHONE_IDENTIFIER_TYPE) {
+        phone_key(raw)?
+    } else {
+        raw.trim().to_string()
+    };
+    (!identifier.is_empty() && identifier.len() <= IDENTIFIER_MAX_LEN).then_some(identifier)
+}
+
+/// A phone as its `phone` identifier is written and looked up (docs/digital-executive-v1-layer-3.md
+/// §14, step 2's contract, point 1): its digits, with the `+` when it starts with one; spaces, dots, hyphens and
 /// brackets dropped. None for anything else, past `PHONE_MAX_BYTES`, or for fewer than
 /// `PHONE_DIGITS_MIN` or more than `PHONE_DIGITS_MAX` digits. Identity keys phones with it, and
 /// SY.cloud refuses a registration's phone with it before anything is created (FINDINGS A-495).
@@ -541,168 +739,125 @@ pub fn load_hive_id(config_dir: &Path) -> Result<String, IdentityShmError> {
     Ok(hive_id)
 }
 
-/// Resolve ILK from identity SHM by `(channel_type, address, tenant_id)`.
-/// Returns canonical external format (`ilk:<uuid-v4>`) when found.
-pub fn resolve_ilk_from_shm_name(
-    identity_shm_name: &str,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<String>, IdentityShmError> {
-    let normalized_channel = channel_type.trim().to_ascii_lowercase();
-    let normalized_address = address.trim().to_ascii_lowercase();
-    let normalized_tenant = tenant_id.trim().to_ascii_lowercase();
-    if normalized_channel.is_empty() || normalized_address.is_empty() {
-        return Err(IdentityShmError::InvalidChannelInput);
-    }
-    let reader = match open_identity_shm_reader(identity_shm_name) {
-        Ok(reader) => reader,
-        Err(err) if is_permission_lookup_unavailable(&err) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    let ilk = match reader.resolve_ich_mapping(
-        &normalized_channel,
-        &normalized_address,
-        &normalized_tenant,
-    ) {
-        Ok(ilk) => ilk,
-        Err(err) if is_permission_lookup_unavailable(&err) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    Ok(ilk.map(|ilk_id| format!("ilk:{}", Uuid::from_bytes(ilk_id))))
-}
-
-/// Resolve ILK via explicit hive id (`/jsr-identity-<hive_id>`).
-pub fn resolve_ilk_from_hive_id(
-    hive_id: &str,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<String>, IdentityShmError> {
-    let shm_name = identity_shm_name_for_hive(hive_id)?;
-    resolve_ilk_from_shm_name(&shm_name, channel_type, address, tenant_id)
-}
-
-/// Resolve ILK using `hive.yaml` from config dir.
-pub fn resolve_ilk_from_hive_config(
-    config_dir: &Path,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<String>, IdentityShmError> {
-    let hive_id = load_hive_id(config_dir)?;
-    resolve_ilk_from_hive_id(&hive_id, channel_type, address, tenant_id)
-}
-
-/// Resolve the full identity option from identity SHM by `(channel_type, address, tenant_id)`.
-/// Returns the matched ICH plus canonical ILK metadata when found.
+/// Who writes from an identifier, for an IO of `tenant_id` (docs/ich-and-identifiers-v1.md §3.2):
+/// the ILK the installation answers for (an ED's own identifier, the verified email of a Fluxbee
+/// Cloud account), else the ILK that tenant knows it as. `None` when nobody holds it: the IO then
+/// asks SY.identity for a temporary ILK (`ILK_PROVISION`), which follows the same rule. The
+/// identifier is taken by its type's rule (`canonical_identifier`), its letters' case ignored.
 ///
 /// LENIENT permission semantics (F-09): a present-but-unreadable SHM (EACCES/EPERM misinstall)
-/// degrades to `Ok(None)` — built for io.api's inbound path, where a miss falls through to
-/// provisioning. An AUTHORITATIVE read API must NOT report "does not exist" for a permission
-/// fault: use the `_strict` variant, which surfaces those errors as `Err`.
-pub fn resolve_identity_option_from_shm_name(
+/// degrades to `Ok(None)`. It is for an IO's inbound path, where a miss falls through to the
+/// provision. An authoritative read must not answer "nobody" for a permission fault:
+/// `identifier_holder_from_*` gives it as an `Err`.
+pub fn who_writes_from_shm_name(
     identity_shm_name: &str,
-    channel_type: &str,
-    address: &str,
+    id_type: &str,
+    identifier: &str,
     tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    resolve_identity_option_from_shm_name_impl(
-        identity_shm_name,
-        channel_type,
-        address,
-        tenant_id,
-        true,
-    )
-}
-
-/// [`resolve_identity_option_from_shm_name`] with STRICT permission semantics: an unreadable
-/// SHM is an `Err`, never a silent miss. For authoritative read APIs (SY.cloud's Cloud
-/// `get_ilk`-by-email) where `Ok(None)` means "this identity genuinely does not exist".
-pub fn resolve_identity_option_from_shm_name_strict(
-    identity_shm_name: &str,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    resolve_identity_option_from_shm_name_impl(
-        identity_shm_name,
-        channel_type,
-        address,
-        tenant_id,
-        false,
-    )
-}
-
-fn resolve_identity_option_from_shm_name_impl(
-    identity_shm_name: &str,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-    lenient_permissions: bool,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    let normalized_channel = channel_type.trim().to_ascii_lowercase();
-    let normalized_address = address.trim().to_ascii_lowercase();
-    let normalized_tenant = tenant_id.trim().to_ascii_lowercase();
-    if normalized_channel.is_empty() || normalized_address.is_empty() {
-        return Err(IdentityShmError::InvalidChannelInput);
-    }
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+    let tenant = parse_prefixed_uuid(tenant_id, "tnt")?.into_bytes();
+    let keys = identifier_keys(
+        id_type,
+        identifier,
+        &[
+            IdentifierScope::Installation,
+            IdentifierScope::Tenant(tenant),
+        ],
+    )?;
     let reader = match open_identity_shm_reader(identity_shm_name) {
         Ok(reader) => reader,
-        Err(err) if lenient_permissions && is_permission_lookup_unavailable(&err) => {
-            return Ok(None)
-        }
+        Err(err) if is_permission_lookup_unavailable(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
-    let resolved = match reader.resolve_identity_option(
-        &normalized_channel,
-        &normalized_address,
-        &normalized_tenant,
-    ) {
-        Ok(value) => value,
-        Err(err) if lenient_permissions && is_permission_lookup_unavailable(&err) => {
-            return Ok(None)
-        }
-        Err(err) => return Err(err),
-    };
-    Ok(resolved)
+    reader.identifier_holder(&keys)
 }
 
-/// Resolve the full identity option via explicit hive id (`/jsr-identity-<hive_id>`)
-/// using tenant-aware ICH lookup. Lenient permission semantics — see
-/// [`resolve_identity_option_from_shm_name`]; authoritative readers use the `_strict` variant.
-pub fn resolve_identity_option_from_hive_id(
+/// Who writes from an identifier, in one hive's identity SHM (`who_writes_from_shm_name`).
+pub fn who_writes_from_hive_id(
     hive_id: &str,
-    channel_type: &str,
-    address: &str,
+    id_type: &str,
+    identifier: &str,
     tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
     let shm_name = identity_shm_name_for_hive(hive_id)?;
-    resolve_identity_option_from_shm_name(&shm_name, channel_type, address, tenant_id)
+    who_writes_from_shm_name(&shm_name, id_type, identifier, tenant_id)
 }
 
-/// [`resolve_identity_option_from_hive_id`] with STRICT permission semantics (unreadable SHM
-/// = `Err`, never a silent miss). For authoritative read APIs.
-pub fn resolve_identity_option_from_hive_id_strict(
+/// The ILK that holds an identifier in one scope: `installation` (`INSTALLATION_SCOPE`) or a
+/// tenant's id (`tnt:<uuid>`). The identifier is taken by its type's rule (`canonical_identifier`),
+/// its letters' case ignored. STRICT permission semantics: an unreadable SHM is an `Err`, never
+/// "nobody". For an authoritative read (SY.cloud's `get_ilk` by email), where `Ok(None)` means
+/// that nobody holds it.
+pub fn identifier_holder_from_shm_name(
+    identity_shm_name: &str,
+    id_type: &str,
+    identifier: &str,
+    scope: &str,
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+    let keys = identifier_keys(id_type, identifier, &[parse_identifier_scope(scope)?])?;
+    open_identity_shm_reader(identity_shm_name)?.identifier_holder(&keys)
+}
+
+/// The ILK that holds an identifier in one scope, in one hive's identity SHM
+/// (`identifier_holder_from_shm_name`).
+pub fn identifier_holder_from_hive_id(
     hive_id: &str,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
+    id_type: &str,
+    identifier: &str,
+    scope: &str,
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
     let shm_name = identity_shm_name_for_hive(hive_id)?;
-    resolve_identity_option_from_shm_name_strict(&shm_name, channel_type, address, tenant_id)
+    identifier_holder_from_shm_name(&shm_name, id_type, identifier, scope)
 }
 
-/// Resolve the full identity option using `hive.yaml` from config dir
-/// using tenant-aware ICH lookup.
-pub fn resolve_identity_option_from_hive_config(
-    config_dir: &Path,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    let hive_id = load_hive_id(config_dir)?;
-    resolve_identity_option_from_hive_id(&hive_id, channel_type, address, tenant_id)
+/// An ILK's identifiers, in identity's order: where an IO writes to someone
+/// (`identifier_to_write_to` picks one). An empty list for an ILK the SHM does not hold, or one
+/// with none.
+pub fn identifiers_of_from_shm_name(
+    identity_shm_name: &str,
+    ilk_id: &str,
+) -> Result<Vec<PersonIdentifier>, IdentityShmError> {
+    let ilk = parse_prefixed_uuid(ilk_id, "ilk")?.into_bytes();
+    open_identity_shm_reader(identity_shm_name)?.identifiers_of(ilk)
+}
+
+/// An ILK's identifiers, in one hive's identity SHM (`identifiers_of_from_shm_name`).
+pub fn identifiers_of_from_hive_id(
+    hive_id: &str,
+    ilk_id: &str,
+) -> Result<Vec<PersonIdentifier>, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    identifiers_of_from_shm_name(&shm_name, ilk_id)
+}
+
+/// The keys of one identifier in each of `scopes`, the type in lower case and the identifier by
+/// its type's rule.
+fn identifier_keys(
+    id_type: &str,
+    identifier: &str,
+    scopes: &[IdentifierScope],
+) -> Result<Vec<IdentifierKey>, IdentityShmError> {
+    let id_type = id_type.trim().to_ascii_lowercase();
+    if id_type.is_empty() || id_type.len() > IDENTIFIER_TYPE_MAX_LEN {
+        return Err(IdentityShmError::InvalidLookupInput);
+    }
+    let identifier =
+        canonical_identifier(&id_type, identifier).ok_or(IdentityShmError::InvalidLookupInput)?;
+    Ok(scopes
+        .iter()
+        .filter_map(|scope| IdentifierKey::new(&id_type, &identifier, *scope))
+        .collect())
+}
+
+/// A scope from its text: `installation`, or a tenant's id (`tnt:<uuid>`).
+fn parse_identifier_scope(scope: &str) -> Result<IdentifierScope, IdentityShmError> {
+    let scope = scope.trim();
+    if scope.eq_ignore_ascii_case(INSTALLATION_SCOPE) {
+        return Ok(IdentifierScope::Installation);
+    }
+    Ok(IdentifierScope::Tenant(
+        parse_prefixed_uuid(scope, "tnt")?.into_bytes(),
+    ))
 }
 
 /// Check whether a tenant exists in identity SHM by canonical tenant id (`tnt:<uuid>`).
@@ -802,77 +957,28 @@ pub fn ilk_exists_in_hive_config(
     ilk_exists_in_hive_id(&hive_id, ilk_id)
 }
 
-/// List active ICH entries from identity SHM together with their candidate ILKs.
-pub fn list_ich_options_from_shm_name(
+/// The ILKs, the channels and every ILK's identifiers of identity SHM, in one read
+/// (`IdentityDirectory`).
+pub fn read_identity_directory_from_shm_name(
     identity_shm_name: &str,
-) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
-    let reader = open_identity_shm_reader(identity_shm_name)?;
-    reader.list_ich_options()
+) -> Result<IdentityDirectory, IdentityShmError> {
+    open_identity_shm_reader(identity_shm_name)?.directory()
 }
 
-/// List active ICH entries from identity SHM for one hive.
-pub fn list_ich_options_from_hive_id(
+/// The ILKs, the channels and every ILK's identifiers of one hive's identity SHM.
+pub fn read_identity_directory_from_hive_id(
     hive_id: &str,
-) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
+) -> Result<IdentityDirectory, IdentityShmError> {
     let shm_name = identity_shm_name_for_hive(hive_id)?;
-    list_ich_options_from_shm_name(&shm_name)
+    read_identity_directory_from_shm_name(&shm_name)
 }
 
-/// The channel of a mail address, in identity's entries.
-const EMAIL_CHANNEL_TYPE: &str = "email";
-
-/// A person's address in `channel`, from identity's ICH entries (`list_ich_options_*`), in
-/// SY.identity's order: the order an arrival's writer is found in, from the person to the address
-/// (docs/digital-executive-v1-writes-first.md §4). An ED's address, in the root scope; for mail, a
-/// Fluxbee Cloud account's login; then the address in `tenant`. Each held by `person`, enabled or
-/// not, as a writer is found: identity enables only an address an IO serves for an ED, never a
-/// person's (FINDINGS A-114). In each, the enabled first, then the primary, then the lowest
-/// `ich_id`, so the same entries always give the same address. An IO opens a conversation to it,
-/// and the ED that asks for the open names it.
-pub fn person_address(
-    options: &[IdentityIchOption],
-    channel: &str,
-    tenant: &str,
-    person: &str,
-) -> Option<String> {
-    let held = |channel: &str, scope: &str, fits: fn(&IdentityIlkOption) -> bool| {
-        options
-            .iter()
-            .filter(|option| {
-                option.channel_type.eq_ignore_ascii_case(channel)
-                    && option.scope.eq_ignore_ascii_case(scope)
-                    && option
-                        .ilks
-                        .iter()
-                        .any(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person) && fits(ilk))
-            })
-            .min_by(|a, b| {
-                (!a.enabled, !a.is_primary, &a.ich_id).cmp(&(!b.enabled, !b.is_primary, &b.ich_id))
-            })
-            .map(|option| option.address.clone())
-    };
-    let ed = held(channel, DEFAULT_ROOT_TENANT_ID, |ilk| ilk.is_virtual);
-    let login = || {
-        if channel.eq_ignore_ascii_case(EMAIL_CHANNEL_TYPE) {
-            held(
-                crate::cloud::CLOUD_DOOR_CHANNEL_TYPE,
-                DEFAULT_ROOT_TENANT_ID,
-                |ilk| ilk.ilk_type.trim() == "human",
-            )
-        } else {
-            None
-        }
-    };
-    ed.or_else(login)
-        .or_else(|| held(channel, tenant, |_| true))
-}
-
-/// List active ICH entries from identity SHM using `hive.yaml` from config dir.
-pub fn list_ich_options_from_hive_config(
+/// The ILKs, the channels and every ILK's identifiers, using `hive.yaml` from config dir.
+pub fn read_identity_directory_from_hive_config(
     config_dir: &Path,
-) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
+) -> Result<IdentityDirectory, IdentityShmError> {
     let hive_id = load_hive_id(config_dir)?;
-    list_ich_options_from_hive_id(&hive_id)
+    read_identity_directory_from_hive_id(&hive_id)
 }
 
 /// Read the current identity SHM sequence for one SHM name.
@@ -1148,46 +1254,25 @@ impl IdentityShmReader {
         read_ilk_aliases_from_region(header, self.mmap.as_ref(), &self.layout)
     }
 
-    fn resolve_ich_mapping(
+    fn identifier_holder(
         &self,
-        channel_type: &str,
-        address: &str,
-        tenant_id: &str,
-    ) -> Result<Option<[u8; 16]>, IdentityShmError> {
+        keys: &[IdentifierKey],
+    ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
         let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
             .ok_or(IdentityShmError::InvalidShmHeader)?;
-        resolve_ich_mapping_from_region(
-            header,
-            self.mmap.as_ref(),
-            &self.layout,
-            channel_type,
-            address,
-            tenant_id,
-        )
+        read_identifier_holder(header, self.mmap.as_ref(), &self.layout, keys)
     }
 
-    fn list_ich_options(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
+    fn identifiers_of(&self, ilk_id: [u8; 16]) -> Result<Vec<PersonIdentifier>, IdentityShmError> {
         let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
             .ok_or(IdentityShmError::InvalidShmHeader)?;
-        read_ich_options_from_region(header, self.mmap.as_ref(), &self.layout)
+        read_identifiers_of(header, self.mmap.as_ref(), &self.layout, ilk_id)
     }
 
-    fn resolve_identity_option(
-        &self,
-        channel_type: &str,
-        address: &str,
-        tenant_id: &str,
-    ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
+    fn directory(&self) -> Result<IdentityDirectory, IdentityShmError> {
         let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
             .ok_or(IdentityShmError::InvalidShmHeader)?;
-        read_resolved_identity_option_from_region(
-            header,
-            self.mmap.as_ref(),
-            &self.layout,
-            channel_type,
-            address,
-            tenant_id,
-        )
+        read_directory(header, self.mmap.as_ref(), &self.layout)
     }
 
     fn tenant_exists(&self, tenant_id: [u8; 16]) -> Result<bool, IdentityShmError> {
@@ -1274,101 +1359,153 @@ fn is_permission_lookup_unavailable(err: &IdentityShmError) -> bool {
     is_perm
 }
 
-fn resolve_ich_mapping_from_region(
+/// Reads the region while no write is under way: `read` runs on it, and its result is given once
+/// the region's sequence did not change across it. It gives up loudly after
+/// `SEQLOCK_READ_TIMEOUT_MS`: these reads back an IO's inbound path and SY.cloud's lookups, where a
+/// silent timeout reads as an outage nobody can place, while identity writes a lot.
+fn read_unchanged<T>(
     header: &IdentityHeader,
-    mmap: &[u8],
-    layout: &IdentityRegionLayout,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<[u8; 16]>, IdentityShmError> {
+    what: &'static str,
+    mut read: impl FnMut() -> Result<T, IdentityShmError>,
+) -> Result<T, IdentityShmError> {
     let start = StdInstant::now();
     let mut odd_seq_spins = 0u64;
     let mut seq_retry_count = 0u64;
-    let mut last_seq = 0u64;
     loop {
         if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
             tracing::warn!(
+                what,
                 elapsed_us = start.elapsed().as_micros() as u64,
                 odd_seq_spins,
                 seq_retry_count,
-                last_seq,
                 tenant_count = header.tenant_count,
                 ilk_count = header.ilk_count,
                 ich_count = header.ich_count,
-                ich_mapping_count = header.ich_mapping_count,
+                identifier_count = header.identifier_count,
                 ilk_alias_count = header.ilk_alias_count,
                 "sdk identity shm read timed out under seqlock"
             );
             return Err(IdentityShmError::SeqLockTimeout);
         }
         let s1 = header.seq.load(Ordering::Acquire);
-        last_seq = s1;
         if s1 & 1 != 0 {
             odd_seq_spins = odd_seq_spins.saturating_add(1);
             std::hint::spin_loop();
             continue;
         }
         atomic::fence(Ordering::Acquire);
-        let mappings = read_slice::<IchMappingEntry>(
-            mmap,
-            layout.ich_mapping_offset,
-            layout.limits.max_ich_mappings() as usize,
-        )
-        .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let resolved = resolve_ich_mapping_from_entries(mappings, channel_type, address, tenant_id);
+        let value = read()?;
         atomic::fence(Ordering::Acquire);
-        let s2 = header.seq.load(Ordering::Acquire);
-        if s1 == s2 {
-            return Ok(resolved);
+        if header.seq.load(Ordering::Acquire) == s1 {
+            return Ok(value);
         }
         seq_retry_count = seq_retry_count.saturating_add(1);
-        last_seq = s2;
     }
 }
 
-fn read_ich_options_from_region(
+/// The ILK entries the region uses.
+fn used_ilks<'a>(
+    header: &IdentityHeader,
+    mmap: &'a [u8],
+    layout: &IdentityRegionLayout,
+) -> Result<&'a [IlkEntry], IdentityShmError> {
+    let max_ilks = layout.limits.max_ilks as usize;
+    let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, max_ilks)
+        .ok_or(IdentityShmError::InvalidShmHeader)?;
+    Ok(&ilks[..usize::min(header.ilk_count as usize, max_ilks)])
+}
+
+/// The channel entries the region uses.
+fn used_ichs<'a>(
+    header: &IdentityHeader,
+    mmap: &'a [u8],
+    layout: &IdentityRegionLayout,
+) -> Result<&'a [IchEntry], IdentityShmError> {
+    let max_ichs = layout.limits.max_ichs() as usize;
+    let ichs = read_slice::<IchEntry>(mmap, layout.ich_offset, max_ichs)
+        .ok_or(IdentityShmError::InvalidShmHeader)?;
+    Ok(&ichs[..usize::min(header.ich_count as usize, max_ichs)])
+}
+
+/// The identifier table, every slot of it.
+fn identifier_table<'a>(
+    mmap: &'a [u8],
+    layout: &IdentityRegionLayout,
+) -> Result<&'a [IdentifierEntry], IdentityShmError> {
+    read_slice::<IdentifierEntry>(
+        mmap,
+        layout.identifier_offset,
+        layout.limits.identifier_slots() as usize,
+    )
+    .ok_or(IdentityShmError::InvalidShmHeader)
+}
+
+/// The active ILK that holds one of `keys`: the first of them the table holds.
+fn read_identifier_holder(
     header: &IdentityHeader,
     mmap: &[u8],
     layout: &IdentityRegionLayout,
-) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
-    let start = StdInstant::now();
-    loop {
-        if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
-            // Same loud timeout its sibling reader (resolve_ich_mapping) emits — this listing
-            // backs SY.cloud's first-login lookup by email, and a silent SeqLockTimeout there
-            // reads as an undiagnosable outage during identity write churn.
-            tracing::warn!(
-                elapsed_us = start.elapsed().as_micros() as u64,
-                ilk_count = header.ilk_count,
-                ich_count = header.ich_count,
-                "sdk identity shm ich-options read timed out under seqlock"
-            );
-            return Err(IdentityShmError::SeqLockTimeout);
-        }
-        let s1 = header.seq.load(Ordering::Acquire);
-        if s1 & 1 != 0 {
-            std::hint::spin_loop();
-            continue;
-        }
-        atomic::fence(Ordering::Acquire);
+    keys: &[IdentifierKey],
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+    read_unchanged(header, "an identifier's holder", || {
+        let table = identifier_table(mmap, layout)?;
+        let Some(ilk_id) = keys
+            .iter()
+            .find_map(|key| find_identifier(table, key))
+            .map(|held| held.ilk_id)
+        else {
+            return Ok(None);
+        };
+        Ok(used_ilks(header, mmap, layout)?
+            .iter()
+            .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == ilk_id)
+            .map(identity_ilk_option_from_entry))
+    })
+}
 
-        let max_ilks = usize::min(header.ilk_count as usize, layout.limits.max_ilks as usize);
-        let max_ichs = usize::min(header.ich_count as usize, layout.limits.max_ichs() as usize);
-        let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, layout.limits.max_ilks as usize)
-            .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let ichs =
-            read_slice::<IchEntry>(mmap, layout.ich_offset, layout.limits.max_ichs() as usize)
-                .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let ilk_snapshot = ilks[..max_ilks].to_vec();
-        let ich_snapshot = ichs[..max_ichs].to_vec();
+/// An active ILK's identifiers, in the order its entry reaches them.
+fn read_identifiers_of(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+) -> Result<Vec<PersonIdentifier>, IdentityShmError> {
+    let held = read_unchanged(header, "an ILK's identifiers", || {
+        let table = identifier_table(mmap, layout)?;
+        Ok(used_ilks(header, mmap, layout)?
+            .iter()
+            .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == ilk_id)
+            .map(|ilk| identifier_chain(table, ilk))
+            .unwrap_or_default())
+    })?;
+    Ok(held.iter().map(person_identifier_from_entry).collect())
+}
 
-        atomic::fence(Ordering::Acquire);
-        let s2 = header.seq.load(Ordering::Acquire);
-        if s1 == s2 {
-            return Ok(build_ich_options(&ilk_snapshot, &ich_snapshot));
-        }
-    }
+/// The active ILKs, the active channels and each of those ILKs' identifiers.
+fn read_directory(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+) -> Result<IdentityDirectory, IdentityShmError> {
+    let (ilks, ichs, identifiers) = read_unchanged(header, "the directory", || {
+        let table = identifier_table(mmap, layout)?;
+        let ilks: Vec<IlkEntry> = used_ilks(header, mmap, layout)?
+            .iter()
+            .filter(|entry| entry.flags & FLAG_ACTIVE != 0)
+            .copied()
+            .collect();
+        let ichs: Vec<IchEntry> = used_ichs(header, mmap, layout)?
+            .iter()
+            .filter(|entry| entry.flags & FLAG_ACTIVE != 0)
+            .copied()
+            .collect();
+        let identifiers: Vec<Vec<IdentifierEntry>> = ilks
+            .iter()
+            .map(|ilk| identifier_chain(table, ilk))
+            .collect();
+        Ok((ilks, ichs, identifiers))
+    })?;
+    Ok(build_directory(&ilks, &ichs, &identifiers))
 }
 
 fn read_ilk_options_from_region(
@@ -1446,54 +1583,6 @@ fn read_ilk_aliases_from_region(
                     expires_at_ms: entry.expires_at,
                 })
                 .collect());
-        }
-    }
-}
-
-fn read_resolved_identity_option_from_region(
-    header: &IdentityHeader,
-    mmap: &[u8],
-    layout: &IdentityRegionLayout,
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    let start = StdInstant::now();
-    loop {
-        if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
-            return Err(IdentityShmError::SeqLockTimeout);
-        }
-        let s1 = header.seq.load(Ordering::Acquire);
-        if s1 & 1 != 0 {
-            std::hint::spin_loop();
-            continue;
-        }
-        atomic::fence(Ordering::Acquire);
-
-        let mappings = read_slice::<IchMappingEntry>(
-            mmap,
-            layout.ich_mapping_offset,
-            layout.limits.max_ich_mappings() as usize,
-        )
-        .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let mapping =
-            resolve_ich_mapping_details_from_entries(mappings, channel_type, address, tenant_id);
-
-        let max_ilks = usize::min(header.ilk_count as usize, layout.limits.max_ilks as usize);
-        let max_ichs = usize::min(header.ich_count as usize, layout.limits.max_ichs() as usize);
-        let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, layout.limits.max_ilks as usize)
-            .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let ichs =
-            read_slice::<IchEntry>(mmap, layout.ich_offset, layout.limits.max_ichs() as usize)
-                .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let resolved = mapping.and_then(|(ich_id, ilk_id)| {
-            build_resolved_identity_option(&ilks[..max_ilks], &ichs[..max_ichs], ich_id, ilk_id)
-        });
-
-        atomic::fence(Ordering::Acquire);
-        let s2 = header.seq.load(Ordering::Acquire);
-        if s1 == s2 {
-            return Ok(resolved);
         }
     }
 }
@@ -1588,54 +1677,52 @@ fn is_region_valid(mmap: &[u8]) -> bool {
     }
 }
 
-fn resolve_ich_mapping_from_entries(
-    mappings: &[IchMappingEntry],
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Option<[u8; 16]> {
-    resolve_ich_mapping_details_from_entries(mappings, channel_type, address, tenant_id)
-        .map(|(_, ilk_id)| ilk_id)
-}
-
-fn resolve_ich_mapping_details_from_entries(
-    mappings: &[IchMappingEntry],
-    channel_type: &str,
-    address: &str,
-    tenant_id: &str,
-) -> Option<([u8; 16], [u8; 16])> {
-    if mappings.is_empty() {
+/// The slot that holds `key`, looked up from its hash's slot on: past the slots other keys hold and
+/// the ones an identifier was taken out of, up to the first free one (`src/shm/mod.rs`
+/// `find_identifier_slot`).
+fn find_identifier<'a>(
+    table: &'a [IdentifierEntry],
+    key: &IdentifierKey,
+) -> Option<&'a IdentifierEntry> {
+    let table_len = table.len();
+    if table_len == 0 {
         return None;
     }
-    let tenant_bytes = tenant_id_to_bytes(tenant_id);
-    let hash = compute_ich_hash(channel_type, address, tenant_bytes);
-    let table_len = mappings.len();
-    let mut idx = (hash as usize) % table_len;
-    for _ in 0..table_len {
-        let entry = mappings[idx];
+    let start = (key.hash as usize) % table_len;
+    for probe in 0..table_len {
+        let entry = &table[(start + probe) % table_len];
         if entry.flags == 0 {
             return None;
         }
-        if entry.flags & ICH_MAP_FLAG_TOMBSTONE != 0 {
-            idx = (idx + 1) % table_len;
-            continue;
+        if entry.flags & IDENTIFIER_FLAG_OCCUPIED != 0 && key.is_held_by(entry) {
+            return Some(entry);
         }
-        if entry.flags & ICH_MAP_FLAG_OCCUPIED != 0
-            && entry.hash == hash
-            && fixed_str_matches(&entry.channel_type, channel_type)
-            && fixed_str_matches(&entry.address, address)
-            && entry.tenant_id == tenant_bytes
-        {
-            return Some((entry.ich_id, entry.ilk_id));
-        }
-        idx = (idx + 1) % table_len;
     }
     None
 }
 
-fn fixed_str_matches(buf: &[u8], value: &str) -> bool {
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    std::str::from_utf8(&buf[..end]).unwrap_or("") == value
+/// The identifiers an ILK's entry reaches, in the chain's order (`src/shm/mod.rs`
+/// `identifier_chain`). The walk ends at the chain's end, after as many steps as the entry counts,
+/// or at a slot that is not this ILK's: a read taken while a write was under way is thrown away by
+/// its caller, and must end anyway.
+fn identifier_chain(table: &[IdentifierEntry], ilk: &IlkEntry) -> Vec<IdentifierEntry> {
+    let mut found = Vec::new();
+    let mut at = ilk.first_identifier;
+    for _ in 0..ilk.identifier_count {
+        let Some(slot) = (at as usize)
+            .checked_sub(1)
+            .filter(|slot| *slot < table.len())
+        else {
+            break;
+        };
+        let entry = &table[slot];
+        if entry.flags & IDENTIFIER_FLAG_OCCUPIED == 0 || entry.ilk_id != ilk.ilk_id {
+            break;
+        }
+        found.push(*entry);
+        at = entry.next;
+    }
+    found
 }
 
 fn fixed_str_to_string(buf: &[u8]) -> String {
@@ -1776,148 +1863,96 @@ fn registration_status_from_shm(value: u8) -> String {
     .to_string()
 }
 
-fn build_ich_options(ilks: &[IlkEntry], ichs: &[IchEntry]) -> Vec<IdentityIchOption> {
-    let mut ilk_map: std::collections::HashMap<[u8; 16], IdentityIlkOption> =
-        std::collections::HashMap::new();
-    for ilk in ilks {
-        if ilk.flags & FLAG_ACTIVE == 0 {
-            continue;
+fn person_identifier_from_entry(entry: &IdentifierEntry) -> PersonIdentifier {
+    PersonIdentifier {
+        id_type: fixed_str_to_string(&entry.id_type),
+        identifier: fixed_str_to_string(&entry.identifier),
+        scope: if entry.scope == SHM_IDENTIFIER_SCOPE_TENANT {
+            prefixed_uuid_from_bytes("tnt", entry.tenant_id)
+        } else {
+            INSTALLATION_SCOPE.to_string()
+        },
+        source: match entry.source {
+            SHM_IDENTIFIER_SOURCE_IO => IDENTIFIER_SOURCE_IO,
+            SHM_IDENTIFIER_SOURCE_EDIT => IDENTIFIER_SOURCE_EDIT,
+            SHM_IDENTIFIER_SOURCE_REGISTRATION => IDENTIFIER_SOURCE_REGISTRATION,
+            _ => "unknown",
         }
-        ilk_map.insert(ilk.ilk_id, identity_ilk_option_from_entry(ilk));
+        .to_string(),
+        written_at_ms: entry.written_at,
     }
-
-    let mut grouped: std::collections::BTreeMap<(String, String, String), IdentityIchOption> =
-        std::collections::BTreeMap::new();
-    for ich in ichs {
-        if ich.flags & FLAG_ACTIVE == 0 {
-            continue;
-        }
-        let ich_id = prefixed_uuid_from_bytes("ich", ich.ich_id);
-        let channel_type = fixed_str_to_string(&ich.channel_type);
-        let address = fixed_str_to_string(&ich.address);
-        if ich_id.is_empty() || channel_type.is_empty() || address.is_empty() {
-            continue;
-        }
-        let ilk = ilk_map.get(&ich.ilk_id).cloned();
-        let entry = grouped
-            .entry((ich_id.clone(), channel_type.clone(), address.clone()))
-            .or_insert_with(|| IdentityIchOption {
-                ich_id: ich_id.clone(),
-                channel_type: channel_type.clone(),
-                address: address.clone(),
-                scope: prefixed_uuid_from_bytes("tnt", ich.tenant_id),
-                is_primary: ich.is_primary != 0,
-                owner_l2_name: {
-                    let value = fixed_str_to_string(&ich.owner_l2_name);
-                    (!value.is_empty()).then_some(value)
-                },
-                enabled: ich.enabled != 0,
-                ilks: Vec::new(),
-            });
-        entry.is_primary = entry.is_primary || ich.is_primary != 0;
-        if entry.owner_l2_name.is_none() {
-            let value = fixed_str_to_string(&ich.owner_l2_name);
-            if !value.is_empty() {
-                entry.owner_l2_name = Some(value);
-            }
-        }
-        entry.enabled = entry.enabled || ich.enabled != 0;
-        if let Some(ilk) = ilk {
-            if !entry
-                .ilks
-                .iter()
-                .any(|candidate| candidate.ilk_id == ilk.ilk_id)
-            {
-                entry.ilks.push(ilk);
-            }
-        }
-    }
-
-    let mut out: Vec<_> = grouped.into_values().collect();
-    for option in &mut out {
-        option.ilks.sort_by(|a, b| {
-            a.ilk_id
-                .cmp(&b.ilk_id)
-                .then_with(|| a.display_name.cmp(&b.display_name))
-        });
-    }
-    out.sort_by(|a, b| {
-        a.channel_type
-            .cmp(&b.channel_type)
-            .then_with(|| a.address.cmp(&b.address))
-            .then_with(|| a.ich_id.cmp(&b.ich_id))
-    });
-    out
 }
 
-fn build_resolved_identity_option(
+fn identity_channel_from_entry(entry: &IchEntry) -> IdentityChannel {
+    IdentityChannel {
+        ich_id: prefixed_uuid_from_bytes("ich", entry.ich_id),
+        channel_type: fixed_str_to_string(&entry.channel_type),
+        ilk_id: prefixed_uuid_from_bytes("ilk", entry.ilk_id),
+        node: fixed_str_to_string(&entry.node),
+        enabled: entry.enabled != 0,
+    }
+}
+
+/// The directory of a read: `identifiers` holds each of `ilks`' rows, in the same order. The
+/// channels are listed by type, then by id.
+fn build_directory(
     ilks: &[IlkEntry],
     ichs: &[IchEntry],
-    ich_id: [u8; 16],
-    ilk_id: [u8; 16],
-) -> Option<ResolvedIdentityOption> {
-    let ilk = ilks
-        .iter()
-        .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.ilk_id == ilk_id)?;
-    let ich = ichs.iter().find(|entry| {
-        entry.flags & FLAG_ACTIVE != 0 && entry.ich_id == ich_id && entry.ilk_id == ilk_id
-    })?;
-    let channel_type = fixed_str_to_string(&ich.channel_type);
-    let address = fixed_str_to_string(&ich.address);
-    if channel_type.is_empty() || address.is_empty() {
-        return None;
+    identifiers: &[Vec<IdentifierEntry>],
+) -> IdentityDirectory {
+    let mut directory = IdentityDirectory::default();
+    for (ilk, held) in ilks.iter().zip(identifiers) {
+        let ilk = identity_ilk_option_from_entry(ilk);
+        if !held.is_empty() {
+            directory.identifiers.insert(
+                ilk.ilk_id.clone(),
+                held.iter().map(person_identifier_from_entry).collect(),
+            );
+        }
+        directory.ilks.push(ilk);
     }
-    Some(ResolvedIdentityOption {
-        ich_id: prefixed_uuid_from_bytes("ich", ich.ich_id),
-        channel_type,
-        address,
-        is_primary: ich.is_primary != 0,
-        owner_l2_name: {
-            let value = fixed_str_to_string(&ich.owner_l2_name);
-            (!value.is_empty()).then_some(value)
-        },
-        enabled: ich.enabled != 0,
-        ilk: identity_ilk_option_from_entry(ilk),
-    })
+    directory.channels = ichs.iter().map(identity_channel_from_entry).collect();
+    directory.channels.sort_by(|a, b| {
+        a.channel_type
+            .cmp(&b.channel_type)
+            .then_with(|| a.ich_id.cmp(&b.ich_id))
+    });
+    directory
 }
 
-fn compute_ich_hash(channel_type: &str, address: &str, tenant_id: [u8; 16]) -> u64 {
+/// The hash an identifier is found by (`src/shm/mod.rs` `compute_identifier_hash`): its type, the
+/// identifier and its scope, the two texts in lower case (ASCII). FNV-1a 64-bit;
+/// go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json holds values both copies must
+/// give.
+fn compute_identifier_hash(id_type: &str, identifier: &str, scope: IdentifierScope) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const FNV_PRIME: u64 = 0x100000001b3;
+
     let mut hash = FNV_OFFSET_BASIS;
-    for b in channel_type.as_bytes() {
-        hash ^= *b as u64;
+    let mut feed = |byte: u8| {
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);
+    };
+    for byte in id_type.bytes() {
+        feed(byte.to_ascii_lowercase());
     }
-    hash ^= 0xff;
-    hash = hash.wrapping_mul(FNV_PRIME);
-    for b in address.as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+    feed(0xff);
+    for byte in identifier.bytes() {
+        feed(byte.to_ascii_lowercase());
     }
-    hash ^= 0xfe;
-    hash = hash.wrapping_mul(FNV_PRIME);
-    for b in tenant_id {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+    feed(0xfe);
+    feed(scope.kind());
+    for byte in scope.tenant_id() {
+        feed(byte);
     }
     hash
-}
-
-/// Convert a prefixed UUID string (`tnt:<uuid>`) to raw bytes, or return zeroes.
-fn tenant_id_to_bytes(tenant_id: &str) -> [u8; 16] {
-    let s = tenant_id.trim();
-    let s = s.strip_prefix("tnt:").unwrap_or(s);
-    Uuid::parse_str(s)
-        .map(|u| *u.as_bytes())
-        .unwrap_or([0u8; 16])
 }
 
 fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let max_tenants = limits.max_tenants as usize;
     let max_ilks = limits.max_ilks as usize;
     let max_ichs = limits.max_ichs() as usize;
-    let max_ich_mappings = limits.max_ich_mappings() as usize;
+    let identifier_slots = limits.identifier_slots() as usize;
     let max_ilk_aliases = limits.max_ilk_aliases as usize;
     let max_vocabulary = limits.max_vocabulary as usize;
 
@@ -1925,7 +1960,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let tenant_size = size_of::<TenantEntry>() * max_tenants;
     let ilk_size = size_of::<IlkEntry>() * max_ilks;
     let ich_size = size_of::<IchEntry>() * max_ichs;
-    let mapping_size = size_of::<IchMappingEntry>() * max_ich_mappings;
+    let identifier_size = size_of::<IdentifierEntry>() * identifier_slots;
     let alias_size = size_of::<IlkAliasEntry>() * max_ilk_aliases;
     let vocabulary_size = size_of::<VocabularyEntry>() * max_vocabulary;
 
@@ -1933,8 +1968,8 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let tenant_offset = align_up(header_offset + header_size, REGION_ALIGNMENT);
     let ilk_offset = align_up(tenant_offset + tenant_size, REGION_ALIGNMENT);
     let ich_offset = align_up(ilk_offset + ilk_size, REGION_ALIGNMENT);
-    let ich_mapping_offset = align_up(ich_offset + ich_size, REGION_ALIGNMENT);
-    let ilk_alias_offset = align_up(ich_mapping_offset + mapping_size, REGION_ALIGNMENT);
+    let identifier_offset = align_up(ich_offset + ich_size, REGION_ALIGNMENT);
+    let ilk_alias_offset = align_up(identifier_offset + identifier_size, REGION_ALIGNMENT);
     let vocabulary_offset = align_up(ilk_alias_offset + alias_size, REGION_ALIGNMENT);
     let total_len = align_up(vocabulary_offset + vocabulary_size, REGION_ALIGNMENT);
 
@@ -1943,7 +1978,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
         tenant_offset,
         ilk_offset,
         ich_offset,
-        ich_mapping_offset,
+        identifier_offset,
         ilk_alias_offset,
         total_len,
         limits,
@@ -1987,118 +2022,279 @@ fn parse_prefixed_uuid(value: &str, prefix: &str) -> Result<Uuid, IdentityShmErr
     let trimmed = value.trim();
     let expected = format!("{prefix}:");
     if !trimmed.starts_with(&expected) {
-        return Err(IdentityShmError::InvalidChannelInput);
+        return Err(IdentityShmError::InvalidLookupInput);
     }
-    Uuid::parse_str(&trimmed[expected.len()..]).map_err(|_| IdentityShmError::InvalidChannelInput)
+    Uuid::parse_str(&trimmed[expected.len()..]).map_err(|_| IdentityShmError::InvalidLookupInput)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An entry held by `ilk`, disabled as identity makes every person's: it enables only an
-    /// address an IO serves for an ED.
-    fn ich(ich_id: &str, channel: &str, address: &str, scope: &str, ilk: &str) -> Value {
-        serde_json::json!({
-            "ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
-            "is_primary": false, "owner_l2_name": null, "enabled": false,
-            "ilks": [{"ilk_id": ilk, "tenant_id": scope, "display_name": null, "handler_node": null,
-                      "registration_status": "complete", "ilk_type": "human"}]
-        })
+    const TENANT_A: &str = "tnt:0f0e0d0c-0b0a-4908-8706-050403020100";
+    const TENANT_B: &str = "tnt:11111111-1111-4111-8111-111111111111";
+    const LAURA: &str = "ilk:5a5a5a5a-5a5a-45a5-85a5-5a5a5a5a5a5a";
+    const PEDRO_IN_A: &str = "ilk:550e8400-e29b-41d4-a716-446655440001";
+    const PEDRO_IN_B: &str = "ilk:550e8400-e29b-41d4-a716-446655440002";
+
+    fn identifier(
+        id_type: &str,
+        identifier: &str,
+        scope: &str,
+        source: &str,
+        written_at_ms: u64,
+    ) -> PersonIdentifier {
+        PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            written_at_ms,
+        }
     }
 
-    fn parsed(entries: Vec<Value>) -> Vec<IdentityIchOption> {
-        entries
-            .into_iter()
-            .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
-            .collect()
+    fn person(ilk_id: &str, tenant: &str, name: &str) -> IdentityIlkOption {
+        serde_json::from_value(serde_json::json!({
+            "ilk_id": ilk_id, "tenant_id": tenant, "display_name": name, "handler_node": null,
+            "registration_status": "complete", "ilk_type": "human",
+        }))
+        .expect("an ILK")
     }
 
-    /// A person's channels, none of them enabled (FINDINGS A-114): the primary one in the channel
-    /// and tenant, else the lowest `ich_id`.
+    /// docs/ich-and-identifiers-v1.md §3.5: the installation's; then the one declared at a
+    /// registration; then one a later edit added; then the oldest an IO wrote. Another tenant's is
+    /// not seen, and the rows' order changes nothing.
     #[test]
-    fn a_persons_address_is_the_primary_one_in_the_channel_and_tenant() {
-        let mut primary = ich("ich:b", "email", "ana@acme.example", "tnt:1", "ilk:ana");
-        primary["is_primary"] = serde_json::json!(true);
-        let options = parsed(vec![
-            ich(
-                "ich:a",
-                "email",
-                "ana.other@acme.example",
-                "tnt:1",
-                "ilk:ana",
-            ),
-            primary,
-            ich(
-                "ich:1",
-                "email",
-                "ana@elsewhere.example",
-                "tnt:2",
-                "ilk:ana",
-            ),
-            ich("ich:2", "whatsapp", "+5491100000000", "tnt:1", "ilk:ana"),
-            ich("ich:3", "email", "bob@acme.example", "tnt:1", "ilk:bob"),
-        ]);
-        let address = |person: &str| person_address(&options, "email", "tnt:1", person);
-        assert_eq!(address("ilk:ana").as_deref(), Some("ana@acme.example"));
-        assert_eq!(address("ilk:bob").as_deref(), Some("bob@acme.example"));
-        assert_eq!(address("ilk:carla"), None);
+    fn an_io_writes_to_the_installations_identifier_then_the_declared_then_the_oldest() {
+        let io_new = identifier("email", "ana.other@acme.example", TENANT_A, "io", 20);
+        let io_old = identifier("email", "ana.home@acme.example", TENANT_A, "io", 10);
+        let edit = identifier("email", "ana.second@acme.example", TENANT_A, "edit", 30);
+        let declared = identifier("email", "ana@acme.example", TENANT_A, "registration", 40);
+        let installation = identifier(
+            "email",
+            "ana@cloud.example",
+            INSTALLATION_SCOPE,
+            "registration",
+            50,
+        );
+        let elsewhere = identifier(
+            "email",
+            "ana@elsewhere.example",
+            TENANT_B,
+            "registration",
+            1,
+        );
+        let phone = identifier("phone", "+5491155550100", TENANT_A, "registration", 2);
+        let pick = |held: &[PersonIdentifier], id_type: &str| {
+            identifier_to_write_to(held, id_type, TENANT_A).map(|held| held.identifier.clone())
+        };
 
-        let no_primary: Vec<IdentityIchOption> = options
-            .iter()
-            .filter(|option| option.ich_id != "ich:b")
-            .cloned()
-            .collect();
+        let all = vec![
+            io_new.clone(),
+            io_old.clone(),
+            edit.clone(),
+            declared.clone(),
+            installation,
+            elsewhere.clone(),
+            phone,
+        ];
+        assert_eq!(pick(&all, "email").as_deref(), Some("ana@cloud.example"));
+        let mut reversed = all.clone();
+        reversed.reverse();
         assert_eq!(
-            person_address(&no_primary, "email", "tnt:1", "ilk:ana").as_deref(),
-            Some("ana.other@acme.example"),
-            "the lowest ich_id"
+            pick(&reversed, "email").as_deref(),
+            Some("ana@cloud.example")
+        );
+        assert_eq!(
+            pick(
+                &[
+                    io_new.clone(),
+                    io_old.clone(),
+                    edit.clone(),
+                    declared,
+                    elsewhere.clone()
+                ],
+                "email"
+            )
+            .as_deref(),
+            Some("ana@acme.example"),
+            "declared at the registration"
+        );
+        assert_eq!(
+            pick(
+                &[io_new.clone(), io_old.clone(), edit, elsewhere.clone()],
+                "email"
+            )
+            .as_deref(),
+            Some("ana.second@acme.example"),
+            "a later edit"
+        );
+        assert_eq!(
+            pick(&[io_new, io_old, elsewhere.clone()], "email").as_deref(),
+            Some("ana.home@acme.example"),
+            "the oldest an IO wrote"
+        );
+        assert_eq!(
+            pick(&[elsewhere], "email"),
+            None,
+            "another tenant's is not seen"
+        );
+        assert_eq!(pick(&all, " Phone ").as_deref(), Some("+5491155550100"));
+        assert_eq!(pick(&all, "slack"), None);
+    }
+
+    /// docs/ich-and-identifiers-v1.md §3.2, on a directory: the ILK the installation answers for,
+    /// whatever tenant asks; else the ILK the asking tenant knows the identifier as.
+    #[test]
+    fn a_directory_finds_who_writes_in_the_installation_then_in_the_tenant() {
+        let mut directory = IdentityDirectory {
+            ilks: vec![
+                person(LAURA, TENANT_A, "Laura"),
+                person(PEDRO_IN_A, TENANT_A, "Pedro"),
+                person(PEDRO_IN_B, TENANT_B, "Pedro"),
+            ],
+            channels: vec![IdentityChannel {
+                ich_id: "ich:550e8400-e29b-41d4-a716-446655440010".to_string(),
+                channel_type: "email".to_string(),
+                ilk_id: LAURA.to_string(),
+                node: "IO.mail.ed4qm7k2xa@worker1".to_string(),
+                enabled: true,
+            }],
+            identifiers: std::collections::BTreeMap::new(),
+        };
+        directory.identifiers.insert(
+            LAURA.to_string(),
+            vec![
+                identifier(
+                    "email",
+                    "Laura@ed.example",
+                    INSTALLATION_SCOPE,
+                    "registration",
+                    1,
+                ),
+                identifier("phone", "+5491155550100", TENANT_A, "registration", 2),
+            ],
+        );
+        directory.identifiers.insert(
+            PEDRO_IN_A.to_string(),
+            vec![identifier(
+                "slack",
+                "T0123ABCD/U0456EFGH",
+                TENANT_A,
+                "io",
+                3,
+            )],
+        );
+        directory.identifiers.insert(
+            PEDRO_IN_B.to_string(),
+            vec![identifier(
+                "slack",
+                "T0123ABCD/U0456EFGH",
+                TENANT_B,
+                "io",
+                4,
+            )],
+        );
+        let who = |id_type: &str, identifier: &str, tenant: &str| {
+            directory
+                .who_writes(id_type, identifier, tenant)
+                .map(|ilk| ilk.ilk_id.as_str())
+        };
+
+        assert_eq!(who("email", " laura@ED.example ", TENANT_A), Some(LAURA));
+        assert_eq!(who("Email", "laura@ed.example", TENANT_B), Some(LAURA));
+        assert_eq!(
+            who("slack", "t0123abcd/u0456efgh", TENANT_A),
+            Some(PEDRO_IN_A)
+        );
+        assert_eq!(
+            who("slack", "T0123ABCD/U0456EFGH", TENANT_B),
+            Some(PEDRO_IN_B)
+        );
+        assert_eq!(who("slack", "T0123ABCD/U0000NONE", TENANT_A), None);
+        assert_eq!(who("email", "T0123ABCD/U0456EFGH", TENANT_A), None);
+        // A phone is looked up by its key, however it is written; one the rule refuses is nobody's.
+        assert_eq!(
+            who("phone", " +54 9 (11) 5555-0100 ", TENANT_A),
+            Some(LAURA)
+        );
+        assert_eq!(who("phone", "not a phone", TENANT_A), None);
+        // One scope alone.
+        assert!(directory
+            .holder("email", "laura@ed.example", TENANT_A)
+            .is_none());
+        assert_eq!(
+            directory
+                .holder("slack", "T0123ABCD/U0456EFGH", TENANT_B)
+                .map(|ilk| ilk.ilk_id.as_str()),
+            Some(PEDRO_IN_B)
+        );
+
+        assert_eq!(
+            directory.identifier_of(LAURA, "email", TENANT_B),
+            Some("Laura@ed.example"),
+            "as it was written"
+        );
+        assert_eq!(directory.identifier_of(LAURA, "phone", TENANT_B), None);
+        assert_eq!(directory.identifiers_of(&LAURA.to_uppercase()).len(), 2);
+        assert!(directory
+            .identifiers_of("ilk:00000000-0000-4000-8000-000000000000")
+            .is_empty());
+        assert_eq!(directory.channels_of(LAURA).count(), 1);
+        assert_eq!(directory.channels_of(PEDRO_IN_A).count(), 0);
+        assert_eq!(
+            directory
+                .channel("ich:550e8400-e29b-41d4-a716-446655440010")
+                .map(|channel| channel.node.as_str()),
+            Some("IO.mail.ed4qm7k2xa@worker1")
+        );
+        let back: IdentityDirectory =
+            serde_json::from_value(serde_json::to_value(&directory).unwrap()).unwrap();
+        assert_eq!(back, directory);
+        assert_eq!(
+            serde_json::to_value(&directory).unwrap()["identifiers"][LAURA][0]["type"],
+            serde_json::json!("email")
         );
     }
 
-    /// SY.identity's order (docs/digital-executive-v1-writes-first.md §4): an ED's address in the
-    /// root scope, the one its IO serves (enabled) first, then a Fluxbee Cloud login for mail, then
-    /// the tenant's.
+    /// A channel's id comes from its type and its outside name alone, whatever their case.
     #[test]
-    fn an_eds_address_and_a_cloud_login_come_before_the_tenants() {
-        const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
-        let mut ed = ich("ich:9", "email", "laura@ed.example", ROOT, "ilk:laura");
-        ed["ilks"][0]["virtual"] = serde_json::json!(true);
-        ed["enabled"] = serde_json::json!(true);
-        let mut unserved = ich("ich:8", "email", "laura.old@ed.example", ROOT, "ilk:laura");
-        unserved["ilks"][0]["virtual"] = serde_json::json!(true);
-        let options = parsed(vec![
-            ich("ich:1", "email", "laura@acme.example", "tnt:1", "ilk:laura"),
-            ed,
-            unserved,
-            ich(
-                "ich:2",
-                "email",
-                "juan.home@acme.example",
-                "tnt:1",
-                "ilk:juan",
-            ),
-            ich("ich:5", "cloud", "juan@acme.example", ROOT, "ilk:juan"),
-            ich("ich:0", "email", "juan@root.example", ROOT, "ilk:juan"),
-            ich("ich:6", "cloud", "pedro@acme.example", ROOT, "ilk:pedro"),
-        ]);
-        let address =
-            |channel: &str, person: &str| person_address(&options, channel, "tnt:1", person);
+    fn a_channels_id_comes_from_its_type_and_its_outside_name() {
+        let door = stable_ich_id("cloud", "door").unwrap();
+        assert!(door.starts_with("ich:"));
+        assert_eq!(stable_ich_id(" Cloud ", " DOOR ").unwrap(), door);
+        assert_ne!(stable_ich_id("email", "door").unwrap(), door);
+        assert_ne!(
+            stable_ich_id("email", "laura@ed.example").unwrap(),
+            stable_ich_id("email", "ana@ed.example").unwrap()
+        );
+        assert!(stable_ich_id("email", " ").is_err());
+        assert!(stable_ich_id("", "door").is_err());
+    }
+
+    /// Each type's rule (docs/ich-and-identifiers-v1.md §3.1): a phone by `phone_key`; any other
+    /// trimmed, its letters' case kept.
+    #[test]
+    fn an_identifier_is_taken_by_its_types_rule() {
         assert_eq!(
-            address("email", "ilk:laura").as_deref(),
-            Some("laura@ed.example"),
-            "an ED's address, the one its IO serves"
+            canonical_identifier("phone", " +54 9 (11) 5555-0100 ").as_deref(),
+            Some("+5491155550100")
+        );
+        assert_eq!(canonical_identifier("Phone", "not a phone"), None);
+        assert_eq!(
+            canonical_identifier("email", "  Ana@Acme.Example ").as_deref(),
+            Some("Ana@Acme.Example")
         );
         assert_eq!(
-            address("email", "ilk:juan").as_deref(),
-            Some("juan@acme.example"),
-            "a Fluxbee Cloud login; a root address that is no ED's is not one"
+            canonical_identifier("slack", "T0123ABCD/U0456EFGH").as_deref(),
+            Some("T0123ABCD/U0456EFGH")
         );
+        assert_eq!(canonical_identifier("email", "   "), None);
         assert_eq!(
-            address("email", "ilk:pedro").as_deref(),
-            Some("pedro@acme.example")
+            canonical_identifier("email", &"a".repeat(IDENTIFIER_MAX_LEN + 1)),
+            None
         );
-        assert_eq!(address("whatsapp", "ilk:pedro"), None, "a login is mail");
+        assert!(canonical_identifier("email", &"a".repeat(IDENTIFIER_MAX_LEN)).is_some());
     }
 
     /// Shared with the Go SDK (go/fluxbee-go-sdk/testdata/system_ilk): a node that derives its own
@@ -2193,8 +2389,8 @@ mod tests {
             tenant_id: [0; 16],
             display_name: encode_fixed::<128>("IO.wapp.ed4qm7k2xa@worker1"),
             handler_node: encode_fixed::<128>("IO.wapp.ed4qm7k2xa@worker1"),
-            ich_offset: 0,
-            ich_count: 0,
+            first_identifier: 0,
+            identifier_count: 0,
             _pad0: [0; 2],
             role_hash: [0; 32],
             skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -2267,8 +2463,8 @@ mod tests {
             tenant_id: [0; 16],
             display_name: encode_fixed::<128>("Laura Gómez"),
             handler_node: [0; 128],
-            ich_offset: 0,
-            ich_count: 0,
+            first_identifier: 0,
+            identifier_count: 0,
             _pad0: [0; 2],
             role_hash: [0; 32],
             skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -2323,8 +2519,8 @@ mod tests {
             tenant_id: [0; 16],
             display_name: encode_fixed::<128>("Laura"),
             handler_node: [0; 128],
-            ich_offset: 0,
-            ich_count: 0,
+            first_identifier: 0,
+            identifier_count: 0,
             _pad0: [0; 2],
             role_hash: [0; 32],
             skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -2357,135 +2553,208 @@ mod tests {
         assert_eq!(ILK_FLAG_VIRTUAL & 0x001f, 0);
     }
 
+    /// The layout shared with `src/shm` (go/fluxbee-go-sdk/testdata/identity_layout): the channels'
+    /// table, the identifiers' table, their codes, how many of each an ILK has room for, and the
+    /// hash an identifier is found by.
     #[test]
-    fn build_ich_options_groups_candidates_by_ich_entry() {
-        let ilk_a = IlkEntry {
-            ilk_id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000")
-                .unwrap()
-                .into_bytes(),
-            ilk_type: SHM_ILK_TYPE_HUMAN,
-            registration_status: SHM_REG_STATUS_COMPLETE,
-            flags: FLAG_ACTIVE,
-            tenant_id: [0; 16],
-            display_name: encode_fixed::<128>("Alice"),
-            handler_node: encode_fixed::<128>("SY.frontdesk.gov@motherbee"),
-            ich_offset: 0,
-            ich_count: 0,
-            _pad0: [0; 2],
-            role_hash: [0; 32],
-            skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
-            skill_count: 0,
-            handbook_count: 0,
-            handbook_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_HANDBOOKS],
-            created_at: 0,
-            updated_at: 0,
-            personality_hash: [0; 32],
-            works_for: [0u8; 16],
-            work_role: 0,
-            _pad1: [0u8; 7],
-            document_hash: [0; 8],
+    fn the_channel_and_identifier_layout_matches_the_fixture_shared_with_src_shm() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json");
+        let raw = std::fs::read_to_string(path).expect("read the layout");
+        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("decode the layout");
+        let check = |section: &serde_json::Value, offsets: &[(&str, usize)]| {
+            assert_eq!(
+                section.as_object().expect("offsets").len(),
+                offsets.len(),
+                "{section}"
+            );
+            for (field, offset) in offsets {
+                assert_eq!(section[*field], serde_json::json!(offset), "{field}");
+            }
         };
-        let mut skill_hashes = [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS];
-        skill_hashes[0] = [0xcd; 32];
-        let mut handbook_hashes = [[0; 32]; IDENTITY_DEFINITION_MAX_HANDBOOKS];
-        handbook_hashes[0] = [0xef; 32];
-        let ilk_b = IlkEntry {
-            ilk_id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440001")
-                .unwrap()
-                .into_bytes(),
-            ilk_type: SHM_ILK_TYPE_AGENT,
-            registration_status: SHM_REG_STATUS_PARTIAL,
-            flags: FLAG_ACTIVE,
-            tenant_id: [0; 16],
-            display_name: encode_fixed::<128>("Support bot"),
-            handler_node: encode_fixed::<128>("AI.helper@motherbee"),
-            ich_offset: 0,
-            ich_count: 0,
-            _pad0: [0; 2],
-            role_hash: [0xab; 32],
-            skill_hashes,
-            skill_count: 1,
-            handbook_count: 1,
-            handbook_hashes,
-            created_at: 0,
-            updated_at: 0,
-            personality_hash: [0; 32],
-            works_for: [0u8; 16],
-            work_role: 0,
-            _pad1: [0u8; 7],
-            document_hash: [0; 8],
-        };
-        let ich_primary = IchEntry {
-            ich_id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440010")
-                .unwrap()
-                .into_bytes(),
-            ilk_id: ilk_a.ilk_id,
-            tenant_id: [0; 16],
-            channel_type: encode_fixed::<ICH_CHANNEL_TYPE_MAX_LEN>("whatsapp"),
-            address: encode_fixed::<ICH_ADDRESS_MAX_LEN>("5491112345678"),
-            flags: FLAG_ACTIVE,
-            owner_l2_name: encode_fixed::<128>("IO.whatsapp@motherbee"),
-            is_primary: 1,
-            enabled: 1,
-            _pad0: [0; 5],
-            added_at: 0,
-        };
-        let ich_same = IchEntry {
-            ich_id: ich_primary.ich_id,
-            ilk_id: ilk_b.ilk_id,
-            tenant_id: [0; 16],
-            channel_type: encode_fixed::<ICH_CHANNEL_TYPE_MAX_LEN>("whatsapp"),
-            address: encode_fixed::<ICH_ADDRESS_MAX_LEN>("5491112345678"),
-            flags: FLAG_ACTIVE,
-            owner_l2_name: encode_fixed::<128>("IO.whatsapp@motherbee"),
-            is_primary: 0,
-            enabled: 1,
-            _pad0: [0; 5],
-            added_at: 0,
-        };
-
-        let options = build_ich_options(&[ilk_a, ilk_b], &[ich_primary, ich_same]);
-        assert_eq!(options.len(), 1);
-        assert_eq!(options[0].channel_type, "whatsapp");
-        assert_eq!(options[0].address, "5491112345678");
-        assert!(options[0].is_primary);
-        assert_eq!(
-            options[0].owner_l2_name.as_deref(),
-            Some("IO.whatsapp@motherbee")
-        );
-        assert!(options[0].enabled);
-        assert_eq!(options[0].ilks.len(), 2);
-        assert_eq!(
-            options[0].ilks[0].ilk_id,
-            "ilk:550e8400-e29b-41d4-a716-446655440000"
+        assert_eq!(fixture["version"], serde_json::json!(IDENTITY_VERSION));
+        check(
+            &fixture["ilk_entry"],
+            &[
+                (
+                    "first_identifier",
+                    std::mem::offset_of!(IlkEntry, first_identifier),
+                ),
+                (
+                    "identifier_count",
+                    std::mem::offset_of!(IlkEntry, identifier_count),
+                ),
+            ],
         );
         assert_eq!(
-            options[0].ilks[1].ilk_id,
-            "ilk:550e8400-e29b-41d4-a716-446655440001"
+            fixture["ich_entry"]["size"],
+            serde_json::json!(size_of::<IchEntry>())
         );
-        let expected_role_hash = "ab".repeat(32);
+        check(
+            &fixture["ich_entry"]["offsets"],
+            &[
+                ("ich_id", std::mem::offset_of!(IchEntry, ich_id)),
+                ("ilk_id", std::mem::offset_of!(IchEntry, ilk_id)),
+                ("channel_type", std::mem::offset_of!(IchEntry, channel_type)),
+                ("node", std::mem::offset_of!(IchEntry, node)),
+                ("flags", std::mem::offset_of!(IchEntry, flags)),
+                ("enabled", std::mem::offset_of!(IchEntry, enabled)),
+                ("added_at", std::mem::offset_of!(IchEntry, added_at)),
+            ],
+        );
         assert_eq!(
-            options[0].ilks[1].role_hash.as_deref(),
-            Some(expected_role_hash.as_str())
+            fixture["identifier_entry"]["size"],
+            serde_json::json!(size_of::<IdentifierEntry>())
         );
-        assert_eq!(options[0].ilks[1].skill_hashes, vec!["cd".repeat(32)]);
-        assert_eq!(options[0].ilks[1].handbook_hashes, vec!["ef".repeat(32)]);
+        check(
+            &fixture["identifier_entry"]["offsets"],
+            &[
+                ("hash", std::mem::offset_of!(IdentifierEntry, hash)),
+                ("id_type", std::mem::offset_of!(IdentifierEntry, id_type)),
+                (
+                    "identifier",
+                    std::mem::offset_of!(IdentifierEntry, identifier),
+                ),
+                (
+                    "tenant_id",
+                    std::mem::offset_of!(IdentifierEntry, tenant_id),
+                ),
+                ("ilk_id", std::mem::offset_of!(IdentifierEntry, ilk_id)),
+                (
+                    "written_at",
+                    std::mem::offset_of!(IdentifierEntry, written_at),
+                ),
+                ("flags", std::mem::offset_of!(IdentifierEntry, flags)),
+                ("scope", std::mem::offset_of!(IdentifierEntry, scope)),
+                ("source", std::mem::offset_of!(IdentifierEntry, source)),
+                ("next", std::mem::offset_of!(IdentifierEntry, next)),
+            ],
+        );
+        assert_eq!(
+            fixture["flags"]["occupied"],
+            serde_json::json!(IDENTIFIER_FLAG_OCCUPIED)
+        );
+        check(
+            &fixture["scopes"],
+            &[
+                ("installation", SHM_IDENTIFIER_SCOPE_INSTALLATION as usize),
+                ("tenant", SHM_IDENTIFIER_SCOPE_TENANT as usize),
+            ],
+        );
+        check(
+            &fixture["sources"],
+            &[
+                ("io", SHM_IDENTIFIER_SOURCE_IO as usize),
+                ("edit", SHM_IDENTIFIER_SOURCE_EDIT as usize),
+                ("registration", SHM_IDENTIFIER_SOURCE_REGISTRATION as usize),
+            ],
+        );
+        let one_ilk = IdentityRegionLimits {
+            max_ilks: 1,
+            max_tenants: 1,
+            max_vocabulary: 0,
+            max_ilk_aliases: 0,
+        };
+        assert_eq!(
+            fixture["per_ilk"]["channels"],
+            serde_json::json!(one_ilk.max_ichs())
+        );
+        assert_eq!(
+            fixture["per_ilk"]["identifier_slots"],
+            serde_json::json!(one_ilk.identifier_slots())
+        );
+        let hashes = fixture["hashes"].as_array().expect("hashes");
+        assert!(!hashes.is_empty());
+        for case in hashes {
+            let scope = match case["tenant"].as_str() {
+                Some(tenant) => {
+                    IdentifierScope::Tenant(Uuid::parse_str(tenant).expect("a tenant").into_bytes())
+                }
+                None => IdentifierScope::Installation,
+            };
+            let hash = compute_identifier_hash(
+                case["type"].as_str().expect("type"),
+                case["identifier"].as_str().expect("identifier"),
+                scope,
+            );
+            assert_eq!(
+                format!("{hash:016x}"),
+                case["hash"].as_str().expect("hash"),
+                "{case}"
+            );
+        }
     }
 
-    #[test]
-    fn build_resolved_identity_option_returns_exact_match_metadata() {
-        let ilk = IlkEntry {
-            ilk_id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000")
-                .unwrap()
-                .into_bytes(),
-            ilk_type: SHM_ILK_TYPE_HUMAN,
-            registration_status: SHM_REG_STATUS_TEMPORARY,
-            flags: FLAG_ACTIVE,
+    fn free_slot() -> IdentifierEntry {
+        IdentifierEntry {
+            hash: 0,
+            id_type: [0; IDENTIFIER_TYPE_MAX_LEN],
+            identifier: [0; IDENTIFIER_MAX_LEN],
             tenant_id: [0; 16],
-            display_name: encode_fixed::<128>("Alice"),
-            handler_node: encode_fixed::<128>("SY.frontdesk.gov@motherbee"),
-            ich_offset: 0,
-            ich_count: 0,
+            ilk_id: [0; 16],
+            written_at: 0,
+            flags: 0,
+            scope: 0,
+            source: 0,
+            next: 0,
+        }
+    }
+
+    /// The slot `key` fills, as `src/shm/mod.rs` writes one.
+    fn slot_of(
+        key: &IdentifierKey,
+        ilk_id: [u8; 16],
+        source: u8,
+        written_at: u64,
+    ) -> IdentifierEntry {
+        IdentifierEntry {
+            hash: key.hash,
+            id_type: key.id_type,
+            identifier: key.identifier,
+            tenant_id: key.scope.tenant_id(),
+            ilk_id,
+            written_at,
+            flags: IDENTIFIER_FLAG_OCCUPIED,
+            scope: key.scope.kind(),
+            source,
+            next: 0,
+        }
+    }
+
+    /// Puts an identifier in the table as `src/shm/mod.rs` does: in the first free slot from its
+    /// hash's on, at the head of its ILK's chain.
+    fn put_identifier(
+        table: &mut [IdentifierEntry],
+        ilk: &mut IlkEntry,
+        id_type: &str,
+        identifier: &str,
+        scope: IdentifierScope,
+        source: u8,
+        written_at: u64,
+    ) {
+        let key = IdentifierKey::new(id_type, identifier, scope).expect("a key");
+        let start = (key.hash as usize) % table.len();
+        let slot = (0..table.len())
+            .map(|probe| (start + probe) % table.len())
+            .find(|slot| table[*slot].flags == 0)
+            .expect("a free slot");
+        table[slot] = slot_of(&key, ilk.ilk_id, source, written_at);
+        table[slot].next = ilk.first_identifier;
+        ilk.first_identifier = slot as u32 + 1;
+        ilk.identifier_count += 1;
+    }
+
+    fn ilk_entry(ilk_id: &str, tenant_id: &str, name: &str, flags: u16, status: u8) -> IlkEntry {
+        IlkEntry {
+            ilk_id: parse_prefixed_uuid(ilk_id, "ilk").unwrap().into_bytes(),
+            ilk_type: SHM_ILK_TYPE_HUMAN,
+            registration_status: status,
+            flags,
+            tenant_id: parse_prefixed_uuid(tenant_id, "tnt").unwrap().into_bytes(),
+            display_name: encode_fixed::<128>(name),
+            handler_node: [0; 128],
+            first_identifier: 0,
+            identifier_count: 0,
             _pad0: [0; 2],
             role_hash: [0; 32],
             skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -2495,42 +2764,301 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             personality_hash: [0; 32],
-            works_for: [0u8; 16],
+            works_for: [0; 16],
             work_role: 0,
-            _pad1: [0u8; 7],
+            _pad1: [0; 7],
             document_hash: [0; 8],
+        }
+    }
+
+    fn region_header(
+        limits: IdentityRegionLimits,
+        ilk_count: u32,
+        ich_count: u32,
+        identifier_count: u32,
+    ) -> IdentityHeader {
+        IdentityHeader {
+            magic: IDENTITY_MAGIC,
+            version: IDENTITY_VERSION,
+            seq: AtomicU64::new(0),
+            tenant_count: 0,
+            ilk_count,
+            ich_count,
+            identifier_count,
+            vocabulary_count: 0,
+            ilk_alias_count: 0,
+            max_ilks: limits.max_ilks,
+            max_tenants: limits.max_tenants,
+            max_ichs: limits.max_ichs(),
+            identifier_slots: limits.identifier_slots(),
+            max_vocabulary: limits.max_vocabulary,
+            max_ilk_aliases: limits.max_ilk_aliases,
+            updated_at: 0,
+            heartbeat: 0,
+            owner_uuid: [0; 16],
+            owner_pid: 0,
+            is_primary: 1,
+            _pad0: [0; 3],
+            hive_id: [0; 64],
+            hive_id_len: 0,
+            _reserved: [0; 6],
+        }
+    }
+
+    /// A region as SY.identity writes it, read the three ways: who holds an identifier (the
+    /// installation's first, then the asking tenant's), an ILK's identifiers in its chain's order,
+    /// and the directory. A marked ILK holds nothing for a reader.
+    #[test]
+    fn a_region_is_read_by_identifier_by_ilk_and_as_a_directory() {
+        let limits = IdentityRegionLimits {
+            max_ilks: 3,
+            max_tenants: 1,
+            max_vocabulary: 0,
+            max_ilk_aliases: 0,
         };
-        let ich = IchEntry {
+        let layout = layout_identity(limits);
+        let tenant_a = parse_prefixed_uuid(TENANT_A, "tnt").unwrap().into_bytes();
+        let tenant_b = parse_prefixed_uuid(TENANT_B, "tnt").unwrap().into_bytes();
+        let mut table = vec![free_slot(); limits.identifier_slots() as usize];
+        let mut laura = ilk_entry(
+            LAURA,
+            TENANT_A,
+            "Laura",
+            FLAG_ACTIVE | ILK_FLAG_VIRTUAL,
+            SHM_REG_STATUS_COMPLETE,
+        );
+        let mut pedro = ilk_entry(
+            PEDRO_IN_A,
+            TENANT_A,
+            "Pedro",
+            FLAG_ACTIVE,
+            SHM_REG_STATUS_TEMPORARY,
+        );
+        // Marked deleted: its entry stays in the region, without the active flag.
+        let mut gone = ilk_entry(PEDRO_IN_B, TENANT_B, "Gone", 0, SHM_REG_STATUS_COMPLETE);
+        put_identifier(
+            &mut table,
+            &mut laura,
+            "slack",
+            "T0123ABCD/U0BOT0001",
+            IdentifierScope::Installation,
+            SHM_IDENTIFIER_SOURCE_IO,
+            20,
+        );
+        put_identifier(
+            &mut table,
+            &mut laura,
+            "email",
+            "Laura@ed.example",
+            IdentifierScope::Installation,
+            SHM_IDENTIFIER_SOURCE_REGISTRATION,
+            10,
+        );
+        put_identifier(
+            &mut table,
+            &mut pedro,
+            "slack",
+            "T0123ABCD/U0456EFGH",
+            IdentifierScope::Tenant(tenant_a),
+            SHM_IDENTIFIER_SOURCE_IO,
+            30,
+        );
+        put_identifier(
+            &mut table,
+            &mut gone,
+            "email",
+            "gone@acme.example",
+            IdentifierScope::Tenant(tenant_b),
+            SHM_IDENTIFIER_SOURCE_EDIT,
+            40,
+        );
+        let mailbox = IchEntry {
             ich_id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440010")
                 .unwrap()
                 .into_bytes(),
-            ilk_id: ilk.ilk_id,
-            tenant_id: [0; 16],
-            channel_type: encode_fixed::<ICH_CHANNEL_TYPE_MAX_LEN>("api"),
-            address: encode_fixed::<ICH_ADDRESS_MAX_LEN>("crm:123"),
+            ilk_id: laura.ilk_id,
+            channel_type: encode_fixed::<ICH_CHANNEL_TYPE_MAX_LEN>("email"),
+            node: encode_fixed::<ICH_NODE_MAX_LEN>("IO.mail.ed4qm7k2xa@worker1"),
             flags: FLAG_ACTIVE,
-            owner_l2_name: encode_fixed::<128>("IO.api@motherbee"),
-            is_primary: 1,
             enabled: 1,
             _pad0: [0; 5],
             added_at: 0,
         };
+        let header = region_header(limits, 3, 1, 4);
+        let mut mmap = vec![0u8; layout.total_len];
+        write_struct(&mut mmap, layout.header_offset, &header);
+        for (index, ilk) in [laura, pedro, gone].iter().enumerate() {
+            write_struct(
+                &mut mmap,
+                layout.ilk_offset + index * size_of::<IlkEntry>(),
+                ilk,
+            );
+        }
+        write_struct(&mut mmap, layout.ich_offset, &mailbox);
+        for (slot, entry) in table.iter().enumerate() {
+            write_struct(
+                &mut mmap,
+                layout.identifier_offset + slot * size_of::<IdentifierEntry>(),
+                entry,
+            );
+        }
 
-        let resolved = build_resolved_identity_option(&[ilk], &[ich], ich.ich_id, ilk.ilk_id)
-            .expect("resolved");
-
-        assert_eq!(resolved.ich_id, "ich:550e8400-e29b-41d4-a716-446655440010");
-        assert_eq!(resolved.channel_type, "api");
-        assert_eq!(resolved.address, "crm:123");
-        assert!(resolved.is_primary);
-        assert!(resolved.enabled);
-        assert_eq!(resolved.owner_l2_name.as_deref(), Some("IO.api@motherbee"));
+        let holder = |id_type: &str, identifier: &str, scopes: &[IdentifierScope]| {
+            let keys = identifier_keys(id_type, identifier, scopes).expect("keys");
+            read_identifier_holder(&header, &mmap, &layout, &keys)
+                .expect("a read")
+                .map(|ilk| ilk.ilk_id)
+        };
+        let asked_by = |tenant: [u8; 16]| {
+            [
+                IdentifierScope::Installation,
+                IdentifierScope::Tenant(tenant),
+            ]
+        };
+        // The installation answers for Laura, whatever tenant asks and however it is written.
+        for tenant in [tenant_a, tenant_b] {
+            assert_eq!(
+                holder("Email", " LAURA@ed.example ", &asked_by(tenant)).as_deref(),
+                Some(LAURA)
+            );
+        }
         assert_eq!(
-            resolved.ilk.ilk_id,
-            "ilk:550e8400-e29b-41d4-a716-446655440000"
+            holder("slack", "t0123abcd/u0bot0001", &asked_by(tenant_b)).as_deref(),
+            Some(LAURA)
         );
-        assert_eq!(resolved.ilk.registration_status, "temporary");
-        assert_eq!(resolved.ilk.display_name.as_deref(), Some("Alice"));
+        // Pedro is known in tenant A alone.
+        assert_eq!(
+            holder("slack", "T0123ABCD/U0456EFGH", &asked_by(tenant_a)).as_deref(),
+            Some(PEDRO_IN_A)
+        );
+        assert_eq!(
+            holder("slack", "T0123ABCD/U0456EFGH", &asked_by(tenant_b)),
+            None
+        );
+        assert_eq!(
+            holder(
+                "slack",
+                "T0123ABCD/U0456EFGH",
+                &[IdentifierScope::Installation]
+            ),
+            None
+        );
+        // A marked ILK's identifier stays in the table and names nobody.
+        assert_eq!(
+            holder("email", "gone@acme.example", &asked_by(tenant_b)),
+            None
+        );
+        assert!(identifier_keys("email", "  ", &asked_by(tenant_a)).is_err());
+        assert!(identifier_keys(" ", "ana@acme.example", &asked_by(tenant_a)).is_err());
+
+        // An ILK's identifiers, the last one put first, as the chain holds them.
+        let lauras = read_identifiers_of(&header, &mmap, &layout, laura.ilk_id).expect("a read");
+        assert_eq!(
+            lauras,
+            vec![
+                identifier(
+                    "email",
+                    "Laura@ed.example",
+                    INSTALLATION_SCOPE,
+                    "registration",
+                    10
+                ),
+                identifier("slack", "T0123ABCD/U0BOT0001", INSTALLATION_SCOPE, "io", 20),
+            ]
+        );
+        assert_eq!(
+            read_identifiers_of(&header, &mmap, &layout, pedro.ilk_id).expect("a read"),
+            vec![identifier(
+                "slack",
+                "T0123ABCD/U0456EFGH",
+                TENANT_A,
+                "io",
+                30
+            )]
+        );
+        assert!(read_identifiers_of(&header, &mmap, &layout, gone.ilk_id)
+            .expect("a read")
+            .is_empty());
+        assert!(read_identifiers_of(&header, &mmap, &layout, [7u8; 16])
+            .expect("a read")
+            .is_empty());
+
+        let directory = read_directory(&header, &mmap, &layout).expect("a read");
+        assert_eq!(
+            directory
+                .ilks
+                .iter()
+                .map(|ilk| ilk.ilk_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![LAURA, PEDRO_IN_A]
+        );
+        assert_eq!(directory.identifiers_of(LAURA), lauras.as_slice());
+        assert_eq!(directory.identifiers.len(), 2);
+        assert_eq!(
+            directory.channels,
+            vec![IdentityChannel {
+                ich_id: "ich:550e8400-e29b-41d4-a716-446655440010".to_string(),
+                channel_type: "email".to_string(),
+                ilk_id: LAURA.to_string(),
+                node: "IO.mail.ed4qm7k2xa@worker1".to_string(),
+                enabled: true,
+            }]
+        );
+        assert_eq!(
+            directory
+                .who_writes("slack", "T0123ABCD/U0456EFGH", TENANT_A)
+                .map(|ilk| ilk.registration_status.as_str()),
+            Some("temporary")
+        );
+        assert!(directory.ilk(LAURA).is_some_and(|ilk| ilk.is_virtual));
+    }
+
+    /// A lookup goes on past the slots other keys hold and the ones an identifier was taken out
+    /// of, and stops at a free one, as `src/shm/mod.rs` writes the table (FINDINGS A-467's rule: a
+    /// removal never hides the keys put after it).
+    #[test]
+    fn a_lookup_passes_taken_out_slots_and_stops_at_a_free_one() {
+        const SLOTS: usize = 4;
+        let keys: Vec<IdentifierKey> = (0..=SLOTS)
+            .map(|n| {
+                IdentifierKey::new("slack", &format!("T1/U{n}"), IdentifierScope::Installation)
+                    .expect("a key")
+            })
+            .collect();
+        // Two keys that start at the same slot: there are more keys than slots.
+        let (first, second) = keys
+            .iter()
+            .enumerate()
+            .find_map(|(index, one)| {
+                keys[index + 1..]
+                    .iter()
+                    .find(|other| other.hash as usize % SLOTS == one.hash as usize % SLOTS)
+                    .map(|other| (one, other))
+            })
+            .expect("two keys of one slot");
+        let start = first.hash as usize % SLOTS;
+        let next = (start + 1) % SLOTS;
+        let mut table = vec![free_slot(); SLOTS];
+        table[start] = slot_of(first, [1; 16], SHM_IDENTIFIER_SOURCE_IO, 1);
+        table[next] = slot_of(second, [2; 16], SHM_IDENTIFIER_SOURCE_IO, 2);
+        let holder = |table: &[IdentifierEntry], key: &IdentifierKey| {
+            find_identifier(table, key).map(|held| held.ilk_id)
+        };
+
+        assert_eq!(holder(&table, first), Some([1; 16]));
+        assert_eq!(holder(&table, second), Some([2; 16]), "past another key");
+        // The first is taken out: its slot is no longer occupied, and not free either.
+        table[start].flags = 0x0002;
+        assert_eq!(holder(&table, first), None);
+        assert_eq!(
+            holder(&table, second),
+            Some([2; 16]),
+            "past a taken-out slot"
+        );
+        // A free slot ends the lookup.
+        table[start] = free_slot();
+        assert_eq!(holder(&table, second), None);
+        assert_eq!(holder(&[], first), None);
     }
 
     #[test]
@@ -2542,13 +3070,13 @@ mod tests {
             tenant_count: 1,
             ilk_count: 0,
             ich_count: 0,
-            ich_mapping_count: 0,
+            identifier_count: 0,
             vocabulary_count: 0,
             ilk_alias_count: 0,
             max_ilks: 1,
             max_tenants: 1,
-            max_ichs: 4,
-            max_ich_mappings: 8,
+            max_ichs: 1,
+            identifier_slots: 8,
             max_vocabulary: 0,
             max_ilk_aliases: 0,
             updated_at: 0,
@@ -2616,13 +3144,13 @@ mod tests {
             tenant_count: 0,
             ilk_count: 1,
             ich_count: 0,
-            ich_mapping_count: 0,
+            identifier_count: 0,
             vocabulary_count: 0,
             ilk_alias_count: 0,
             max_ilks: 1,
             max_tenants: 1,
-            max_ichs: 4,
-            max_ich_mappings: 8,
+            max_ichs: 1,
+            identifier_slots: 8,
             max_vocabulary: 0,
             max_ilk_aliases: 0,
             updated_at: 0,
@@ -2645,8 +3173,8 @@ mod tests {
             tenant_id: [0; 16],
             display_name: encode_fixed::<128>("Alice"),
             handler_node: [0; 128],
-            ich_offset: 0,
-            ich_count: 0,
+            first_identifier: 0,
+            identifier_count: 0,
             _pad0: [0; 2],
             role_hash: [0; 32],
             skill_hashes: [[0; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -2686,13 +3214,13 @@ mod tests {
             tenant_count: 0,
             ilk_count: 0,
             ich_count: 0,
-            ich_mapping_count: 0,
+            identifier_count: 0,
             vocabulary_count: 0,
             ilk_alias_count: 2,
             max_ilks: 1,
             max_tenants: 1,
-            max_ichs: 4,
-            max_ich_mappings: 8,
+            max_ichs: 1,
+            identifier_slots: 8,
             max_vocabulary: 0,
             max_ilk_aliases: 3,
             updated_at: 0,

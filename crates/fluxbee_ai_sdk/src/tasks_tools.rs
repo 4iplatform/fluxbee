@@ -28,11 +28,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fluxbee_sdk::identity::IdentityIchOption;
+use fluxbee_sdk::identity::IdentityDirectory;
 use fluxbee_sdk::{
-    list_ich_options_from_hive_id, timer_node_name, MissedPolicy, RouterDispatcher, TimerClient,
-    TimerClientConfig, TimerClientError, TimerListFilter, TimerSchedulePayload, TimerStatus,
-    TimerStatusFilter, TIMER_LIST_MAX_LIMIT,
+    read_identity_directory_from_hive_id, timer_node_name, MissedPolicy, RouterDispatcher,
+    TimerClient, TimerClientConfig, TimerClientError, TimerListFilter, TimerSchedulePayload,
+    TimerStatus, TimerStatusFilter, TIMER_LIST_MAX_LIMIT,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use crate::cases::{AlarmKept, CaseAlarm, CaseId, Cases};
 use crate::cases_tools::{
     case_named, cases_unavailable_error, no_such_case_error, not_forwardable,
-    not_forwardable_error, opened_sentence, read_entries, refusal_error, reopened_sentence,
+    not_forwardable_error, opened_sentence, read_directory, refusal_error, reopened_sentence,
     room_for_a_case, store_error, too_many_cases_error, turn_case, CASE_INPUT,
 };
 use crate::ed_time::EdZone;
@@ -256,20 +256,20 @@ fn timer_failure(err: &TimerClientError) -> TimerFailure {
 /// The ED's tasks as SY.timer keeps them (§3.1): the conscious's own one-shots marked as tasks, on
 /// the SY.timer of its hive, reached with the SDK's `TimerClient` over the node's dispatcher, as
 /// `get_current_time` reaches it. The node keeps one, and makes the tools with it per turn; the
-/// case tools reach identity's entries and the ED's mailbox through it too.
+/// case tools reach identity's directory and the ED's mailbox through it too.
 pub struct TaskTimers {
     router: Arc<RouterDispatcher>,
     node_name: String,
     /// `SY.timer@<the node's hive>`.
     timer: String,
-    /// Identity's entries, read from the shared memory of the node's hive when a case tool finds a
-    /// person (`crate::write_first`, `crate::cases_tools`); the tests' own in the tests.
-    entries: IdentityEntries,
+    /// Identity's directory (its ILKs, the channels nodes connect and each ILK's identifiers), read
+    /// from the shared memory of the node's hive when a case tool finds a person
+    /// (`crate::write_first`, `crate::cases_tools`); the tests' own in the tests.
+    directory: IdentityRead,
 }
 
-/// Reads identity's ICH entries, or why not.
-type IdentityEntries =
-    Arc<dyn Fn() -> std::result::Result<Vec<IdentityIchOption>, String> + Send + Sync>;
+/// Reads identity's directory, or why not.
+type IdentityRead = Arc<dyn Fn() -> std::result::Result<IdentityDirectory, String> + Send + Sync>;
 
 impl TaskTimers {
     /// The tasks of the node named `node_name` (`AI.ed4qm7k2xa@worker1`), its own timers on
@@ -282,13 +282,14 @@ impl TaskTimers {
             .filter(|hive| !hive.is_empty())?;
         let timer = timer_node_name(hive).ok()?;
         let shared = hive.to_string();
-        let entries: IdentityEntries =
-            Arc::new(move || list_ich_options_from_hive_id(&shared).map_err(|err| err.to_string()));
+        let directory: IdentityRead = Arc::new(move || {
+            read_identity_directory_from_hive_id(&shared).map_err(|err| err.to_string())
+        });
         Some(Self {
             router,
             node_name,
             timer,
-            entries,
+            directory,
         })
     }
 
@@ -297,9 +298,9 @@ impl TaskTimers {
         &self.node_name
     }
 
-    /// Identity's entries, read now from the shared memory of the node's hive.
-    pub(crate) fn entries(&self) -> std::result::Result<Vec<IdentityIchOption>, String> {
-        (self.entries)()
+    /// Identity's directory, read now from the shared memory of the node's hive.
+    pub(crate) fn directory(&self) -> std::result::Result<IdentityDirectory, String> {
+        (self.directory)()
     }
 
     /// The node's dispatcher, which a conversation is opened over (`crate::write_first`).
@@ -1100,8 +1101,8 @@ impl AgentTool for TaskAddTool {
                 }),
             None => {
                 let ed = access.ed.as_deref().unwrap_or_default();
-                let entries = read_entries(&access.timers);
-                let (mut new, for_label) = turn_case(&entries, ed, &access.origin, &what);
+                let directory = read_directory(&access.timers);
+                let (mut new, for_label) = turn_case(&directory, ed, &access.origin, &what);
                 new.alarm = Some(CaseAlarm {
                     task: task.id.clone(),
                     due_ms: due,
@@ -1480,10 +1481,12 @@ impl AgentTool for TaskMoveTool {
 pub(crate) mod tests {
     use std::sync::Mutex;
 
+    use fluxbee_sdk::identity::{IdentityChannel, IdentityIlkOption, PersonIdentifier};
     use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
     use fluxbee_sdk::{
         OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcherTestHarness, TimerId,
-        TimerInfo, TimerKind, DEFAULT_ROOT_TENANT_ID, MSG_TIMER_RESPONSE,
+        TimerInfo, TimerKind, IDENTIFIER_SOURCE_IO, IDENTIFIER_SOURCE_REGISTRATION,
+        INSTALLATION_SCOPE, MSG_TIMER_RESPONSE,
     };
 
     use super::*;
@@ -1498,7 +1501,7 @@ pub(crate) mod tests {
     pub(crate) const NODE: &str = "AI.ed4qm7k2xa@worker1";
     pub(crate) const ED: &str = "ilk:7a1f0c3e-1111-4c2b-9d3e-0123456789ab";
     pub(crate) const BUENOS_AIRES: &str = "America/Argentina/Buenos_Aires";
-    /// The ED's tenant, and its mailbox: the IO node that owns its address.
+    /// The ED's tenant, and its mailbox: the IO node that connects its mail.
     pub(crate) const TENANT: &str = "tnt:7a1f0c3e-2222-4c2b-9d3e-0123456789ab";
     pub(crate) const MAILBOX: &str = "IO.imap.ed4qm7k2xa@worker1";
     /// Pedro Ruiz, of the ED's tenant: the person of the turn's conversation.
@@ -1536,8 +1539,8 @@ pub(crate) mod tests {
         clashes: usize,
         /// How many timers a list page holds at most, as a frame cuts one.
         page: usize,
-        /// Identity's entries, as the tools read them when they name or find a person.
-        pub(crate) entries: Vec<IdentityIchOption>,
+        /// Identity's directory, as the tools read it when they name or find a person.
+        pub(crate) directory: IdentityDirectory,
         /// What the ED's mailbox answers a `CONVERSATION_OPEN` with, when scripted; else it opens a
         /// conversation with whom the request names (`opened`).
         pub(crate) open: Option<Value>,
@@ -1563,7 +1566,7 @@ pub(crate) mod tests {
             Self {
                 state: Arc::new(Mutex::new(SyTimerState {
                     page: 1_000,
-                    entries: entries(),
+                    directory: directory(),
                     ..SyTimerState::default()
                 })),
                 cases: Arc::new(Cases::new(dir)),
@@ -1610,7 +1613,7 @@ pub(crate) mod tests {
         }
 
         /// The conscious's `TaskTimers` over a dispatcher this SY.timer answers, reading identity's
-        /// entries from its state.
+        /// directory from its state.
         pub(crate) fn timers(&self) -> Arc<TaskTimers> {
             let (router, mut harness) = RouterDispatcherTestHarness::new(NODE, profile());
             let sy_timer = self.clone();
@@ -1626,7 +1629,7 @@ pub(crate) mod tests {
             });
             let mut timers = TaskTimers::new(router, NODE).expect("timers");
             let identity = self.clone();
-            timers.entries = Arc::new(move || Ok(identity.state().entries.clone()));
+            timers.directory = Arc::new(move || Ok(identity.state().directory.clone()));
             Arc::new(timers)
         }
 
@@ -1652,7 +1655,7 @@ pub(crate) mod tests {
                 let answer = state
                     .open
                     .clone()
-                    .unwrap_or_else(|| opened(&state.entries, &request.payload));
+                    .unwrap_or_else(|| opened(&state.directory, &request.payload));
                 return Some(open_response(request, answer));
             }
             let refused = |code: &str| json!({"ok": false, "verb": verb, "error": {"code": code, "message": "scripted"}});
@@ -1790,14 +1793,12 @@ pub(crate) mod tests {
     }
 
     /// A new conversation the mailbox opens with whom `request` names: the person, the holder of
-    /// the address in `entries`, or the one it provisions for an address nobody registered
+    /// the address in `directory`, or the one it provisions for an address nobody registered
     /// (docs/io/io-skeleton-v1-stage-2.md §4).
-    fn opened(entries: &[IdentityIchOption], request: &Value) -> Value {
+    fn opened(directory: &IdentityDirectory, request: &Value) -> Value {
         let holder = request["address"].as_str().and_then(|address| {
-            entries
-                .iter()
-                .find(|entry| entry.address.eq_ignore_ascii_case(address))
-                .and_then(|entry| entry.ilks.first())
+            directory
+                .who_writes("email", address, TENANT)
                 .map(|ilk| ilk.ilk_id.as_str())
         });
         json!({
@@ -1813,29 +1814,70 @@ pub(crate) mod tests {
         })
     }
 
-    /// Identity's entries: the ED's own address, which its mailbox owns, and Pedro Ruiz's and Ana
-    /// López's, of the ED's tenant.
-    pub(crate) fn entries() -> Vec<IdentityIchOption> {
-        let holder = |ilk: &str, name: &str, is_virtual: bool| {
-            json!({"ilk_id": ilk, "tenant_id": TENANT, "display_name": name,
-                   "handler_node": null, "registration_status": "complete",
-                   "ilk_type": "human", "virtual": is_virtual})
+    /// A person of the ED's tenant, as identity holds their ILK.
+    pub(crate) fn person(ilk: &str, name: Option<&str>, is_virtual: bool) -> IdentityIlkOption {
+        serde_json::from_value(json!({
+            "ilk_id": ilk, "tenant_id": TENANT, "display_name": name, "handler_node": null,
+            "registration_status": "complete", "ilk_type": "human", "virtual": is_virtual,
+        }))
+        .expect("an ILK")
+    }
+
+    /// One more identifier of the ILK `ilk` in `directory`, written after the ones it holds.
+    pub(crate) fn identify(
+        directory: &mut IdentityDirectory,
+        ilk: &str,
+        id_type: &str,
+        identifier: &str,
+        scope: &str,
+        source: &str,
+    ) {
+        let held = directory
+            .identifiers
+            .entry(ilk.to_ascii_lowercase())
+            .or_default();
+        let written_at_ms = held.len() as u64 + 1;
+        held.push(PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            written_at_ms,
+        });
+    }
+
+    /// Identity's directory: the ED, with the channel its mailbox connects and its own address,
+    /// the installation's; and Pedro Ruiz and Ana López, of the ED's tenant, each with the address
+    /// an IO wrote of theirs there.
+    pub(crate) fn directory() -> IdentityDirectory {
+        let mut directory = IdentityDirectory {
+            ilks: vec![
+                person(ED, Some("Laura Gómez"), true),
+                person(PEDRO, Some("Pedro Ruiz"), false),
+                person(ANA, Some("Ana López"), false),
+            ],
+            channels: vec![IdentityChannel {
+                ich_id: "ich:laura".to_string(),
+                channel_type: "email".to_string(),
+                ilk_id: ED.to_string(),
+                node: MAILBOX.to_string(),
+                enabled: true,
+            }],
+            ..IdentityDirectory::default()
         };
-        [
-            json!({"ich_id": "ich:laura", "channel_type": "email", "address": "laura@acme.example",
-                   "scope": DEFAULT_ROOT_TENANT_ID, "is_primary": true, "owner_l2_name": MAILBOX,
-                   "enabled": true, "ilks": [holder(ED, "Laura Gómez", true)]}),
-            json!({"ich_id": "ich:pedro", "channel_type": "email",
-                   "address": "pedro@client.example", "scope": TENANT, "is_primary": true,
-                   "owner_l2_name": null, "enabled": false,
-                   "ilks": [holder(PEDRO, "Pedro Ruiz", false)]}),
-            json!({"ich_id": "ich:ana", "channel_type": "email", "address": "ana@papelera.example",
-                   "scope": TENANT, "is_primary": true, "owner_l2_name": null,
-                   "enabled": false, "ilks": [holder(ANA, "Ana López", false)]}),
-        ]
-        .into_iter()
-        .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
-        .collect()
+        for (ilk, address, scope, source) in [
+            (
+                ED,
+                "laura@acme.example",
+                INSTALLATION_SCOPE,
+                IDENTIFIER_SOURCE_REGISTRATION,
+            ),
+            (PEDRO, "pedro@client.example", TENANT, IDENTIFIER_SOURCE_IO),
+            (ANA, "ana@papelera.example", TENANT, IDENTIFIER_SOURCE_IO),
+        ] {
+            identify(&mut directory, ilk, "email", address, scope, source);
+        }
+        directory
     }
 
     /// The router's UNREACHABLE for `request`: SY.timer is not there.

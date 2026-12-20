@@ -26,8 +26,7 @@ use json_router::shm::{
 use json_router::solution_package::RUNTIME_VERSION_CURRENT;
 
 use crate::world::{
-    AddressHolder, AdminApi, AdminCall, AdminOutcome, Capacity, DocumentRead, HiveRoom, IlkView,
-    World,
+    AdminApi, AdminCall, AdminOutcome, Capacity, DocumentRead, HiveRoom, IlkView, World,
 };
 
 /// The admin SY.deploy asks for every step, and the only one it takes orders from.
@@ -132,25 +131,6 @@ impl World for MotherbeeWorld {
                 skill_hashes: ilk.skill_hashes,
                 handbook_hashes: ilk.handbook_hashes,
                 personality_hash: ilk.personality_hash,
-            })
-            .collect())
-    }
-
-    /// Every active channel of the SHM with that address (`list_ich_options_from_hive_id`), each
-    /// with the ILK that holds it: read once per order of a connection.
-    fn address_holders(&self, address: &str) -> Result<Vec<AddressHolder>, String> {
-        let address = address.trim();
-        let channels = fluxbee_sdk::identity::list_ich_options_from_hive_id(&self.hive_id)
-            .map_err(|err| err.to_string())?;
-        Ok(channels
-            .into_iter()
-            .filter(|channel| channel.address.trim().eq_ignore_ascii_case(address))
-            .flat_map(|channel| {
-                channel.ilks.into_iter().map(move |ilk| AddressHolder {
-                    ilk_id: ilk.ilk_id,
-                    channel_type: channel.channel_type.trim().to_ascii_lowercase(),
-                    scope: channel.scope.trim().to_ascii_lowercase(),
-                })
             })
             .collect())
     }

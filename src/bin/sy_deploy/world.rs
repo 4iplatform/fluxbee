@@ -59,16 +59,6 @@ pub struct IlkView {
     pub personality_hash: Option<String>,
 }
 
-/// A channel the identity SHM holds with an address: the active ILK that holds it, the channel's
-/// type and its scope (a tenant's id, or the root tenant's for the installation's scope: an ED's
-/// address, a Fluxbee Cloud login).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressHolder {
-    pub ilk_id: String,
-    pub channel_type: String,
-    pub scope: String,
-}
-
 /// A worker's room, as the motherbee's router sees it (design §5.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiveRoom {
@@ -98,10 +88,6 @@ pub enum DocumentRead {
 pub trait World: Send + Sync {
     /// The identity SHM's active ILKs.
     fn identity(&self) -> Result<Vec<IlkView>, String>;
-    /// The channels the identity SHM holds with `address`, of any type and in any scope, letter
-    /// case not counting (docs/digital-executive-v1-stage-4.md §2.3: a connection's address is
-    /// checked before anything).
-    fn address_holders(&self, address: &str) -> Result<Vec<AddressHolder>, String>;
     /// A tenant's status in the identity SHM (`active`, `pending`, `suspended`); `None` when it is
     /// not there.
     fn tenant_status(&self, tenant_id: &str) -> Result<Option<String>, String>;
@@ -150,12 +136,13 @@ pub mod fake {
         pub started_with: Value,
     }
 
-    /// A channel identity holds: its ILK, type, address and scope.
+    /// An identifier identity holds of a person: its ILK, the medium's type, the identifier and
+    /// its scope (`installation`, or a tenant's id).
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FakeChannel {
+    pub struct FakeIdentifier {
         pub ilk_id: String,
-        pub channel_type: String,
-        pub address: String,
+        pub id_type: String,
+        pub identifier: String,
         pub scope: String,
     }
 
@@ -166,8 +153,8 @@ pub mod fake {
         /// The ILKs identity holds marked (a retire's, a delete's): out of the SHM, keeping their
         /// names and relations until a restore takes them back; a purge removes them.
         pub marked: BTreeMap<String, IlkView>,
-        /// The channels identity holds, as its SHM shows them.
-        pub channels: Vec<FakeChannel>,
+        /// The identifiers identity holds, a marked ILK's too: it keeps them until a purge.
+        pub identifiers: Vec<FakeIdentifier>,
         pub tenants: BTreeMap<String, String>,
         pub workers: Vec<HiveRoom>,
         pub runtimes: BTreeMap<String, String>,
@@ -369,9 +356,11 @@ pub mod fake {
             self.state.lock().expect("fake").calls.clear();
         }
 
-        /// The operator's purge of a marked ILK: identity holds it no more.
+        /// The operator's purge of a marked ILK: identity holds it no more, nor its identifiers.
         pub fn purge(&self, ilk_id: &str) {
-            self.state.lock().expect("fake").marked.remove(ilk_id);
+            let mut state = self.state.lock().expect("fake");
+            state.marked.remove(ilk_id);
+            state.identifiers.retain(|held| held.ilk_id != ilk_id);
         }
 
         /// The routers' next hello: each rewrites its own hive's link state, which lists the nodes
@@ -412,21 +401,28 @@ pub mod fake {
                 payload: Value::Null,
             };
             match call.action.as_str() {
-                // As SY.identity: an email held in any other form is ADDRESS_TAKEN; the person's
-                // own is kept as its email channel in the installation's scope.
+                // As SY.identity: an email that another ILK holds as its identifier, in any
+                // scope, is ADDRESS_TAKEN, and ILK_DELETED while a marked ILK keeps it; the
+                // person's own is kept as its `email` identifier in the installation's scope
+                // (docs/ich-and-identifiers-v1.md §4).
                 "create_virtual_person" => {
                     let ilk_id = text("ilk_id");
                     let email = params["email"].as_str().map(str::to_ascii_lowercase);
                     if let Some(email) = &email {
-                        let taken = state.channels.iter().any(|channel| {
-                            channel.ilk_id != ilk_id
-                                && channel.address.eq_ignore_ascii_case(email)
-                                && (channel.channel_type == "email"
-                                    || (channel.channel_type == "cloud"
-                                        && channel.scope
-                                            == fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID))
-                        });
-                        if taken {
+                        let holders: Vec<String> = state
+                            .identifiers
+                            .iter()
+                            .filter(|held| {
+                                held.ilk_id != ilk_id
+                                    && held.id_type == "email"
+                                    && held.identifier.eq_ignore_ascii_case(email)
+                            })
+                            .map(|held| held.ilk_id.clone())
+                            .collect();
+                        if holders.iter().any(|ilk| state.marked.contains_key(ilk)) {
+                            return refused("ILK_DELETED");
+                        }
+                        if !holders.is_empty() {
                             return refused("ADDRESS_TAKEN");
                         }
                     }
@@ -443,11 +439,11 @@ pub mod fake {
                             },
                         );
                         if let Some(email) = &email {
-                            state.channels.push(FakeChannel {
+                            state.identifiers.push(FakeIdentifier {
                                 ilk_id: ilk_id.clone(),
-                                channel_type: "email".to_string(),
-                                address: email.clone(),
-                                scope: fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID.to_string(),
+                                id_type: "email".to_string(),
+                                identifier: email.clone(),
+                                scope: fluxbee_sdk::identity::INSTALLATION_SCOPE.to_string(),
                             });
                         }
                     }
@@ -939,24 +935,6 @@ pub mod fake {
                 .ilks
                 .values()
                 .cloned()
-                .collect())
-        }
-        /// The channels of the active ILKs, as the SHM holds them: a marked or retired ILK's
-        /// are not there.
-        fn address_holders(&self, address: &str) -> Result<Vec<AddressHolder>, String> {
-            let state = self.state.lock().expect("fake");
-            Ok(state
-                .channels
-                .iter()
-                .filter(|channel| {
-                    channel.address.eq_ignore_ascii_case(address.trim())
-                        && state.ilks.contains_key(&channel.ilk_id)
-                })
-                .map(|channel| AddressHolder {
-                    ilk_id: channel.ilk_id.clone(),
-                    channel_type: channel.channel_type.clone(),
-                    scope: channel.scope.clone(),
-                })
                 .collect())
         }
         fn tenant_status(&self, tenant_id: &str) -> Result<Option<String>, String> {

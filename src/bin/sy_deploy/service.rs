@@ -31,9 +31,13 @@
 //! executive's order makes the ED alone, its person born with the email of the blank its person
 //! names (a blank of type email). Every connection, the email's too, is a later order into the
 //! ED's grouping, as a capability of one ED is (stage 4 §2.4); an email connection carries the
-//! ED's email. The ED's email and a connection's address are checked before anything, by one rule:
-//! in identity's shared memory and in SY.deploy's own deployments (`ADDRESS_TAKEN`). Fluxbee Cloud
-//! proves the user holds the email before it orders the birth; SY.deploy trusts its order.
+//! ED's email. The ED's email and a connection's address are checked before anything against
+//! SY.deploy's own deployments (`ADDRESS_TAKEN`). SY.deploy reads no address in identity
+//! (docs/ich-and-identifiers-v1.md §5.6): SY.identity, which holds every person's identifiers,
+//! answers for the rest. At a birth, `create_virtual_person` refuses an email somebody holds, and
+//! the run fails at that step with identity's code; for a connection, identity refuses the address
+//! when its IO registers the channel, and the IO's status says so. Fluxbee Cloud proves the user
+//! holds the email before it orders the birth; SY.deploy trusts its order.
 //!
 //! A deployment into a grouping that is there already whose node names only removed deployments
 //! of the grouping left (a capability or a connection removed and added again, FINDINGS A-373)
@@ -100,9 +104,10 @@ pub const RUNTIME_NOT_AVAILABLE: &str = "RUNTIME_NOT_AVAILABLE";
 pub const BUSY: &str = "BUSY";
 pub const DEPLOYMENT_NOT_REMOVABLE: &str = "DEPLOYMENT_NOT_REMOVABLE";
 /// An address's and a connection's codes (docs/digital-executive-v1-stage-4.md §2.4,
-/// docs/digital-executive-v1.md §61): an address another holds (the email an ED is born with, a
-/// connection's address), in identity or in SY.deploy's deployments; a second email connection of
-/// one ED; an email connection of an ED that carries another email than the ED's.
+/// docs/digital-executive-v1.md §61): an address another deployment holds (the email an ED is born
+/// with, a connection's address), in SY.deploy's own records, which are all it checks
+/// (docs/ich-and-identifiers-v1.md §5.6); a second email connection of one ED; an email connection
+/// of an ED that carries another email than the ED's.
 pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
 pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
 pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
@@ -1305,8 +1310,9 @@ impl Deployer {
         // The keys: each agent's provider key, and each credential the blanks name.
         self.check_keys(&tenant_id, &part).await?;
 
-        // The address: the email an ED is born with, or a connection's; free in identity and in
-        // SY.deploy's deployments; an email connection carries its ED's email.
+        // The address: the email an ED is born with, or a connection's; free in SY.deploy's
+        // deployments (identity answers for whoever else holds it, at the step that writes it); an
+        // email connection carries its ED's email.
         let ed = grouping.as_ref().map(|grouping| grouping.id.clone());
         let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref())?;
 
@@ -1500,13 +1506,14 @@ impl Deployer {
     /// The address an order holds, before anything (stage 4 §2.4, docs/digital-executive-v1.md
     /// §61): an executive's, the email its ED is born with (the blank of type email its person
     /// names); a connection's, its address, and an email connection of an ED carries the email the
-    /// ED was born with (`ADDRESS_NOT_THE_EDS`). One rule for both: no other deployment that
-    /// holds one has the address in its family, nor another ED as its email; and an email is held
-    /// by no other ILK in identity's SHM, as any channel's of type email in any scope (an ED's
-    /// address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED a
-    /// connection is for, whose own holding is no other's; none at a birth. The address, for the
-    /// record; `None` for a package that holds none, as a connection whose channel learns it once
-    /// connected: identity keeps that one unique when the IO registers it (FINDINGS A-512).
+    /// ED was born with (`ADDRESS_NOT_THE_EDS`). One rule for both, in SY.deploy's own records: no
+    /// other deployment that holds one has the address in its family, nor another ED as its email
+    /// (`ADDRESS_TAKEN`). Who else holds it is identity's to say, never read here
+    /// (docs/ich-and-identifiers-v1.md §5.6): at a birth `create_virtual_person` refuses it, and
+    /// identity keeps a connection's address unique when its IO registers the channel (FINDINGS
+    /// A-512). `ed` is the ED a connection is for, whose own holding is no other's; none at a
+    /// birth. The address, for the record; `None` for a package that holds none, as a connection
+    /// whose channel learns it once connected.
     fn check_address(
         &self,
         part: &Part,
@@ -1573,30 +1580,6 @@ impl Deployer {
                 ADDRESS_TAKEN,
                 "another deployment holds that address",
             ));
-        }
-        if email {
-            let holders = self.world.address_holders(&address).map_err(|err| {
-                error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
-            })?;
-            let root = fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID;
-            let held = holders.iter().find(|holder| {
-                Some(holder.ilk_id.as_str()) != ed
-                    && (holder.channel_type == FAMILY_EMAIL
-                        || (holder.channel_type == "cloud" && holder.scope == root))
-            });
-            if let Some(holder) = held {
-                let form = if holder.channel_type == "cloud" {
-                    "a Fluxbee Cloud login"
-                } else if holder.scope == root {
-                    "an ED's address"
-                } else {
-                    "a person's email in a tenant"
-                };
-                return Err(error_answer(
-                    ADDRESS_TAKEN,
-                    format!("another ILK holds that address in identity: {form}"),
-                ));
-            }
         }
         Ok(Some(address))
     }

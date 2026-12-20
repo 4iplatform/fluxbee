@@ -19,7 +19,7 @@ Source: `nodes/sy/cloud/src/main.rs`. Its config contract is
 | Role | motherbee only |
 | systemd unit | `sy-cloud.service` (`Restart=always`, `RestartSec=5`, `ExecCondition` on `role: motherbee`) |
 | Listens on | the local router socket only; no TCP port. Cloud's requests come through SY.edge |
-| Door channel | type `cloud`, address `door`, on its system ILK, in the root tenant's scope (`CLOUD_DOOR_CHANNEL_TYPE`, `CLOUD_DOOR_ADDRESS`) |
+| Door channel | type `cloud`, outside name `door` (`CLOUD_DOOR_CHANNEL_TYPE`, `CLOUD_DOOR_NAME`), on its own system ILK. Its id comes from both (`stable_ich_id`), `ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e` on every installation. It holds no address |
 | Config | `/var/lib/fluxbee/nodes/SY/SY.cloud@motherbee/config.json`; one field, `io.edge_node` |
 
 ## Where it runs, and how it starts
@@ -29,9 +29,11 @@ another role, and its unit does not start there. The package installs it, and SY
 starts it with the motherbee's other SY services and keeps it running (`src/release_settings.rs`
 lists it). A Fluxbee upgrade brings its new version with the rest of the core.
 
-At its start it connects to the router, then registers its door channel on its own ILK in
-SY.identity and enables it, asked again while the mesh is still starting
-(`ensure_own_channel_with_retry`). When every try fails it exits, and its unit starts it again.
+At its start it connects to the router, then writes its door channel on its own ILK in
+SY.identity (`ILK_ADD_CHANNEL`) and enables it when identity holds it disabled, as a new one is
+born (`ICH_SET_ENABLED`; `ensure_own_ich` in `nodes/sy/common/src/provision.rs`). It asks again
+while the mesh is still starting (`ensure_own_channel_with_retry`). When every try fails it
+exits, and its unit starts it again.
 It never opens the door itself: SY.admin's `publish_cloud_endpoint` does, on the edge the
 operator names ([SY.admin](sy-admin.md), [the contract](../io-cloud-api.md) §7).
 
@@ -46,8 +48,10 @@ operator names ([SY.admin](sy-admin.md), [the contract](../io-cloud-api.md) §7)
   SY.admin admits them from `SY.cloud@motherbee` alone and checks their content again
   ([Cloud relay rules](sy-admin.md#cloud-relay-rules)).
 - **Its own ops** (`CLOUD_LOCAL_OPS`): `get_ilk` and `list_ilks`, read from identity's shared
-  memory; `list_cloud_actions`, from the SDK's catalog; `register_human`, which provisions a
-  temporary person and hands it to `SY.frontdesk.gov`.
+  memory; `list_cloud_actions`, from the SDK's catalog; `register_human`, which provisions the
+  person by their email (`ILK_PROVISION` of the `email` identifier in the installation's scope:
+  the ILK that holds it, or a new temporary person) and hands a temporary one to
+  `SY.frontdesk.gov`.
 - **One request at a time,** each waited for as the contract says (§6).
 
 ## Configuration

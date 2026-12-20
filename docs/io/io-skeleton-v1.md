@@ -66,8 +66,9 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
   | a provider's or a technology's crate (R4) | `nodes/io/<provider or technology>` | `nodes/io/google`, `io-google` |
 
   - Each part is one word of lowercase letters and digits.
-  - The contract's channel is the address's type in identity, the message family
-    (`io.<channel>.inbound.v1`) and `meta.context.io.channel`. It is the function's word when every
+  - The contract's channel is, in identity, the type of the node's channel and of a writer's
+    identifier. It is also the message family (`io.<channel>.inbound.v1`) and
+    `meta.context.io.channel`. It is the function's word when every
     node of the function reaches every address, as any mailbox reaches any mail address: a person's
     address is one, whichever node brought it. An address that is good in one network alone takes that
     network's word, so `io.chat.slack`'s is `slack` (the operator, 2026-12-15,
@@ -115,7 +116,8 @@ pub trait Channel: Sized + Send + Sync + 'static {
     async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
     /// The node's own address in its channel (a room, a number, a mailbox) when the channel knows it
     /// from its config. `None` when it learns it once connected, as a Slack app's bot learns its own
-    /// user: it tells it then with `Listen::address`. The address stays in the node (row 10).
+    /// user: it tells it then with `Listen::address`. The node's channel in identity is named by its
+    /// ICH and holds no address (row 10).
     fn address(&self) -> Option<String>;
     /// What a person has to do for the channel to connect, while its credential is missing or
     /// refused (row 5): config fields only, no credential, no I/O. By default: nothing to ask.
@@ -187,7 +189,8 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
 **The types:**
 
 - **`Contract`:**
-  - the channel's name, which is `meta.ich`'s scheme and the identity channel's type;
+  - the channel's name, which is `meta.ich`'s scheme and, in identity, the type of the node's
+    channel and of a writer's identifier;
   - its config key;
   - typed fields: text, number, yes/no, list or object;
   - credentials, each with its vault resource type;
@@ -309,14 +312,15 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `fingerprint`, `subject` and `issuer`. These are the fields SY.deploy reads. While the channel
     waits for a credential SY.vault does not hold (at boot, after a `CONFIG_SET`, or after it was
     deleted), `state` is `waiting_credential` and `detail` says why
-    ([stage 2](io-skeleton-v1-stage-2.md) §6). Once identity refused the node's address, `listen`
-    is stopped and `state` is `address_refused` (row 10). While it is `waiting_credential`,
-    `auth_failed` or `address_refused`, `setup` carries what the channel asks of a person for it to
-    connect (`Channel::setup`, row 5), when it asks something.
+    ([stage 2](io-skeleton-v1-stage-2.md) §6). Once identity refused the node's channel, `listen`
+    is stopped, `state` is `address_refused` and `detail` carries identity's code (row 10). While it
+    is `waiting_credential`, `auth_failed` or `address_refused`, `setup` carries what the channel
+    asks of a person for it to connect (`Channel::setup`, row 5), when it asks something.
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
-    waits on, and once the node's address is registered on the person, its `ich`: the status names
-    the address by its ICH, never as the channel writes it (row 10). `address_refused` carries
-    identity's code when it refused it.
+    waits on.
+  - `extensions.ich`, for every IO, with a person or none, once identity holds the node's channel:
+    its ICH (`ich:<uuid>`). The status names the node's address by it, never as the channel writes
+    it (row 10). It is left out until then, and while identity refuses the channel.
   - `extensions.sends`, how the channel's sends go (FINDINGS A-440): `state` (`ok` or `failing`),
     `sent` and `failed` since the node started, `sent_in_a_row` and `failed_in_a_row`,
     `last_sent_ms_ago` and `last_failed_ms_ago`, and `last_failure`: its `reason`, the channel's
@@ -360,7 +364,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     between arrivals taken is counted and marks nothing. It lives in memory.
   - **No address yet:** a channel that learns its address once connected reads `DEGRADED` with
     `no_address` until it tells it (row 10).
-  - **An address identity refused** (FINDINGS A-512): `DEGRADED` with `address_refused`, its message
+  - **A channel identity refused** (FINDINGS A-512): `DEGRADED` with `address_refused`, its message
     carrying identity's code, until a new credential, the same one saved again, or a new config
     (row 10).
   - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
@@ -408,7 +412,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - `unreachable` and `untrusted_certificate` are tried again as before, from 5 to 60 s: they lock
     out no one, and an outage or a renewed certificate heals them alone.
 - **What a person has to do** (the Slack IO's topic 5, docs/io/io-slack-v1.md): while a credential
-  is missing or refused, or its address refused (row 10), the status carries the channel's `setup` in `extensions.connection.setup`
+  is missing or refused, or identity refused the node's channel (row 10), the status carries the channel's `setup` in `extensions.connection.setup`
   (row 4), for Fluxbee Cloud to guide the person: for Slack, the app's definition and its steps. The
   node owns what it says; Cloud makes the link and keeps the keys. It is built from the config's
   fields and the name of the person the IO works for, read in identity's shared memory: never from a
@@ -441,13 +445,18 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - inside a window, the same text again, with no file, is dropped. With no window (whole messages)
     two arrivals with the same text are two messages.
 - **The writer** is resolved on a window's first message (on each whole message):
-  - looked up in the hive's identity shared memory, in SY.identity's order
-    ([stage 4](../digital-executive-v1-stage-4.md) §1.3; FINDINGS A-455): an ED's address; for a mail
-    address, a Fluxbee Cloud login; then the address in the node's tenant, where a stranger's first
-    message leaves a temporary person. So whoever is registered after writing is known from then on;
+  - looked up in the hive's identity shared memory by its identifier: the writer's address as the
+    channel gave it, its type the contract's channel. One rule finds it, the SDK's
+    `who_writes_from_hive_id` ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md)
+    §3.2): the ILK the installation answers for (an ED's own identifier, a Fluxbee Cloud account's
+    verified email), else the ILK the node's tenant knows that identifier by, where a stranger's
+    first message leaves a temporary person. So whoever is registered after writing is known from
+    then on;
   - or remembered for a minute after its provision, while that memory catches up;
-  - or provisioned by `ILK_PROVISION` to SY.identity@motherbee in the IO's tenant (its cost
-    center), with the stable ICH id and the writer's kind (a person or an agent).
+  - or provisioned by `ILK_PROVISION` to SY.identity@motherbee: `{type, identifier, tenant_id,
+    ilk_type}`, the IO's tenant (its cost center) and the writer's kind (a person or an agent).
+    Identity finds the writer by the same rule, or makes a temporary ILK in the tenant with the
+    identifier in that tenant's scope. The request names no channel: a writer has none.
 
   When identity does not answer, the arrival is not taken (`identity_unavailable`), and the channel
   brings it again. A message never goes with no writer.
@@ -471,7 +480,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     are `invalid_arrival`, `identity_refused: ILK_DELETED` (its writer is a deleted person), and
     `not_built` (no message can be made of it).
   - **For the moment, tried again:** `router_down`, `identity_unavailable`, `person_unconfirmed`,
-    `blob_failed` and `stopped`; every other refusal of identity (`TENANT_DELETED`, a scope's), since
+    `blob_failed` and `stopped`; every other refusal of identity (`TENANT_DELETED`), since
     those refuse every arrival alike; and `undelivered: <reason>`, the router's (`NODE_NOT_FOUND`) or
     the node's (`node_busy`), except `FRAME_TOO_LARGE`, which is lasting: the message never fits.
   - **The wait before it is brought again** (FINDINGS A-454): 5 s after the first refusal, then 10,
@@ -532,10 +541,12 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
   `CONVERSATION_OPEN`, a `system` message, with a person's ILK (`person_ilk`) or, since 0.1.197, an
   address (`address`), one of the two.
-  - A person's address is read from identity's shared memory, in SY.identity's order: an ED's
-    address, in the root scope; for mail, a Fluxbee Cloud account's login; then the address in the
-    IO's tenant. In each, of the channel's type, enabled, with that ILK; the primary first, then the
-    lowest `ich_id`.
+  - A person's address is one of their identifiers, read from identity's shared memory and never
+    asked of SY.identity: of the channel's type, among the ones the IO's tenant sees. The SDK's
+    `identifier_to_write_to` picks it
+    ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §3.5): the installation's
+    first, then the IO's tenant's; in each, one declared at a registration, then one a later edit
+    added, then one an IO wrote; in each, the oldest. With none, `no_address`.
   - An address, at most 255 bytes with no space or control character, has its holder found as a
     writer's is, or registered as a new writer is (`ILK_PROVISION` in the IO's tenant), by the send
     worker, before the channel opens.
@@ -631,30 +642,43 @@ With `io.person_ilk` (the operator, 2026-12-01):
   person is confirmed, for a channel that shows a name with each message, as a mail's `From`
   (FINDINGS A-444). A channel never keeps it in its config, a second place for the ED's data. Not
   confirmed, or with no name: none.
-- **Once confirmed,** and once the channel has its address, the node's address is registered on the
-  person: `ILK_ADD_CHANNEL` to SY.identity, in the installation's scope, then `ICH_SET_ENABLED` when
-  the answer says it is not enabled.
+- **Once confirmed,** and once the channel has its address, the node's channel is written on the
+  person, once: `ILK_ADD_CHANNEL {ilk_id, ich_id, channel_type, identifier}` to SY.identity, then
+  `ICH_SET_ENABLED` when the answer says it is not enabled
+  ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §5).
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
-    once connected, as a Slack app's bot does, when it tells it (`Listen::address`): registered at
-    once then. Until then nothing is taken (`no_address`) and nothing is sent; the status reads
-    `DEGRADED` with `no_address` (since the Slack IO's stage 1).
-  - **The address stays in the node** (the operator, 2026-12-17): inside Fluxbee the person holds
-    it as one more ICH, and the status names that ICH, never the address. What the skeleton still
-    carries of a channel's addresses in its messages is FINDINGS A-513.
+    once connected, as a Slack app's bot does, when it tells it (`Listen::address`): the channel is
+    written at once then. Until then nothing is taken (`no_address`) and nothing is sent; the status
+    reads `DEGRADED` with `no_address` (since the Slack IO's stage 1).
+  - **The channel's id** (`ich_id`, `ich:<uuid>`) comes from the channel's type and the node's
+    address (the SDK's `stable_ich_id`), so the same mailbox or app keeps its ICH when its node is
+    made again. Identity's record of the channel is its id, its type, the node that operates it
+    and whether it is enabled: it holds no address, and the status names the node's address by its
+    ICH (`extensions.ich`), never as the channel writes it.
+  - **The address goes with it as the ED's own identifier** (`identifier`), which the node's login
+    proved. Identity writes it on the ED in the installation's scope, so every IO knows the ED
+    when it writes (rows 6 and 7). One the ED already holds there, as the email it was born with,
+    is kept as it is: an ED born with its email and no connector takes its IO later this way. What
+    the skeleton still carries of a channel's addresses in its messages is FINDINGS A-513.
   - Tried again at each check while identity does not answer.
-  - **A refusal** (another person holds the address, as another ED given the same keys) stops the
-    channel, as a refused login does (row 5, FINDINGS A-512): the person's check ends, `listen` is
-    stopped (for Slack, its connection closes, so the app's events go to the ED that holds the
-    address), nothing is taken (`address_refused`) and nothing is sent. The node reads `DEGRADED`
-    with `address_refused`, its message carrying identity's code, and `extensions.connection`
-    says `address_refused` with the channel's `setup`. `listen` is not started again until a new
-    instance: a new credential, the same one saved again (SY.vault's notice), or a new config. The
-    15-minute check and a router reconnect start none.
-  - If the ED already holds that address (the email it was born with), identity makes this IO its
-    owner, with no second record (docs/digital-executive-v1-stage-4.md §1.2). An ED born with its
-    email and no connector takes its IO later this way.
+  - **A refusal** stops the channel, as a refused login does (row 5, FINDINGS A-512). Identity
+    refuses a channel another ILK holds, as another ED given the same keys; one another node
+    operates, until that node is retired; and an identifier somebody else holds. The person's check
+    ends, `listen` is stopped (for Slack, its connection closes, so the app's events go to the ED
+    that holds the channel), nothing is taken (`address_refused`) and nothing is sent. The node
+    reads `DEGRADED` with `address_refused`, its message carrying identity's code, and
+    `extensions.connection` says `address_refused` with the channel's `setup`. `listen` is not
+    started again until a new instance: a new credential, the same one saved again (SY.vault's
+    notice), or a new config. The 15-minute check and a router reconnect start none.
+  - A channel the ED already holds, whose node is this one or is retired, is this node's: a node
+    made again takes its channel back, enabled or not as it was.
 - **The status** carries `extensions.person_ilk`: `{ilk, confirmed, reason}`, which SY.deploy waits
-  on, with `ich` once the address is registered and `address_refused` when identity refused it.
+  on, and `extensions.ich` once identity holds the channel (row 4).
+
+With no `io.person_ilk`, the IO works for nobody and its channel is written on its own ILK, which
+speaks through it: the same `ILK_ADD_CHANNEL`, with no `identifier`, once the channel has its
+address. It is tried again every 10 s while identity does not answer, and a refusal stops the
+channel the same way. Its status carries `extensions.ich` and no `person_ilk`.
 
 The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious reads in
 `meta.context.io.notice`, are the channel's own data ([stage 2](io-skeleton-v1-stage-2.md) §3), not the
@@ -734,7 +758,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 - **SY.admin and `mesh_access`:** no new action; `externalize` exists.
 - **Router and policy:** no change. The node repeats the control plane's checks of the system policy,
   as the AI nodes do.
-- **Identity:** `ILK_PROVISION` and `ILK_ADD_CHANNEL`, as SY.identity defines them.
+- **Identity:** `ILK_PROVISION`, `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED`, as SY.identity defines
+  them ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §11.1), and its shared
+  memory, read through the SDK.
 - **Vault:** `VAULT_GET` and `VAULT_SECRET_CHANGED`. No new resource type.
 - **SY.deploy:** reads `extensions.connection` and `extensions.person_ilk`, with the fields of row 4.
 - **Archi** reads `CONFIG_GET`'s contract and the status. **Cloud** reads the status alone, in
@@ -761,8 +787,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   and its credentials; a refused config leaves the running one.
 - **Credentials:** one not there yet, one that changes or goes, a refused login that waits.
 - **Arrivals:** the window that joins a writer's pieces; a message id remembered and claimed; which
-  refusals are lasting; the writer looked up in SY.identity's order; the channel's own data; the person
-  confirmed, and its name.
+  refusals are lasting; a writer's provision and the node's channel, for a person and for none, in
+  the shape identity reads; the channel's own data; the person confirmed, and its name. The rule
+  that finds a writer is the SDK's, tested there.
 - **Sending:** what is for the channel and what is a notice; only its `io.dst_node` makes it send;
   `Retry`, `Later` and `Failed`.
 - **What did not reach its node:** a whole message given back to its channel; one sent again, with its
@@ -770,7 +797,8 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 - **The stop:** nothing new taken, what is in hand waited for, and given back past its time.
 - **Status:** the connection's state, also between two tries; three failed sends or refused arrivals
   in a row, and what clears them; an arrival that waits in its channel; what a channel says of itself.
-- **Writing first and calls in:** the person's address, a conversation opened, a call answered once.
+- **Writing first and calls in:** the person's identifier to write to, a conversation opened, a call
+  answered once.
 
 No test runs the node whole, with a router. That is the live gates' part.
 

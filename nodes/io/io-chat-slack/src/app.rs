@@ -43,7 +43,7 @@ pub struct Slack {
     state: Arc<Mutex<State>>,
 }
 
-/// What the status says of the connection (no Slack id: the address stays in the node).
+/// What the status says of the connection (no Slack id: no status carries the address).
 #[derive(Debug, Default)]
 struct State {
     /// The workspace's name, as `auth.test` gave it.

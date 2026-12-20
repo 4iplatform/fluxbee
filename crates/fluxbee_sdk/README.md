@@ -283,8 +283,8 @@ assert_eq!(out.status, "ok");
 - **`params`** must be a JSON object or null. The answer is an `AdminCommandResult`: `status`,
   `action`, `payload`, `error_code`, `error_detail`, `request_id`, `trace_id`.
 - **SY.admin checks the caller of some actions** by its router-stamped name. For example,
-  `externalize` is only for the IO node that owns the channel, and IO.cloud may relay only its Cloud
-  actions.
+  `externalize` is only for the node that operates the channel, and SY.cloud may relay only its
+  Cloud actions.
 - **Actions on other nodes go through SY.admin.** A node does not command another node's control
   plane: `CONFIG_SET`, `SPAWN_NODE` and `SYSTEM_SYNC_HINT` are protected system actions, and the router
   delivers them only from an authorized origin.
@@ -400,7 +400,7 @@ router. The router keeps a short, best-effort log and delivers it in batches to 
 | --- | --- | --- |
 | Protocol | `fluxbee_sdk::protocol` | `Message`, `Routing`, `Destination`, `Meta`, `MemoryPackage`, the message-name constants |
 | Text payload | `fluxbee_sdk::payload::TextV1Payload` | `text/v1`: `content` or `content_ref`, plus `attachments` |
-| Identity lookup | `fluxbee_sdk::{resolve_ilk_from_hive_id, resolve_ilk_from_shm_name, resolve_ilk_from_hive_config}` | `(channel_type, address, tenant_id)` to `ilk:<uuid>`, from the hive's identity SHM (`/jsr-identity-<hive>`) |
+| Identity lookup | `fluxbee_sdk::{who_writes_from_hive_id, who_writes_from_shm_name}`; also `identifier_holder_from_*`, `identifiers_of_from_*`, `read_identity_directory_from_*` | who writes from an identifier: `(type, identifier, tenant_id)` to the ILK the installation answers for, else the one that tenant knows, from the hive's identity SHM (`/jsr-identity-<hive>`). Also the ILK that holds an identifier in one scope, an ILK's identifiers, and the ILKs with the channels and the identifiers in one read |
 | Thread id | `fluxbee_sdk::{compute_thread_id, ThreadIdInput}` | the canonical `thread_id` of a conversation |
 | Vault | `fluxbee_sdk::VaultClient` | `VaultClient::for_primary(dispatcher, VaultCallerOwned::new(ilk, node_name))`; `resolve_resource(resource_type, tenant, timeout)` returns the node's own key, else one assigned to it, else its tenant's general key |
 | Timer | `fluxbee_sdk::TimerClient` | SY.timer: `TimerClient::new_with_dispatcher(dispatcher, TimerClientConfig::default())`; see `examples/timer_client.rs`. `list` follows SY.timer's pages up to its limit and hands back `next_cursor` while timers follow; `list_page` is one page; give the cursor back as the filter's `cursor` for the next ([SY.timer §7.6](../../docs/sy-timer.md#76-timer_list), FINDINGS A-278) |
@@ -410,5 +410,9 @@ router. The router keeps a short, best-effort log and delivers it in batches to 
 
 A channel IO provisions the ILK of whoever writes to it (`ILK_PROVISION` to SY.identity) through the
 IO skeleton (`nodes/io/skeleton`), and SY.cloud a signup's through `nodes/sy/common`
-(`provision_ilk`); the SDK holds only the message names and types. The caller declares the
-`ilk_type`, `human` or `agent`, because only it knows; SY.identity refuses `system`.
+(`provision_ilk`). The request names who wrote by the medium's type and the identifier the medium
+gives, never by a channel. The SDK holds the message names and types and the rules both sides
+share: how an identifier is written (`canonical_identifier`, `phone_key`), which of a person's
+identifiers to write to (`identifier_to_write_to`), and the id of a channel a node connects
+(`stable_ich_id`). The caller declares the `ilk_type`, `human` or `agent`, because only it knows;
+SY.identity refuses `system`.

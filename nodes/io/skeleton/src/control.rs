@@ -144,7 +144,7 @@ pub(crate) struct ListenHealth {
     /// The server refused the channel's login: `listen` is not started again until a new instance
     /// (row 5, FINDINGS A-441).
     pub refused_login: bool,
-    /// Identity refused the node's address on its person, with its code: `listen` was stopped, and
+    /// Identity refused the node's channel, with its code: `listen` was stopped, and
     /// is not started again until a new instance (row 10, FINDINGS A-512).
     pub address_refused: Option<String>,
 }
@@ -496,9 +496,9 @@ impl<C: Channel> Control<C> {
                 }
             })
         };
-        let person = self.sink.start_person(&origin, ends.address.clone());
-        let person_task = person.as_ref().map(JoinHandle::abort_handle);
-        let refusal = person.map(|person| self.stop_when_refused(person, &supervisor, &health));
+        let in_identity = self.sink.start_channel(&origin, ends.address.clone());
+        let in_identity_task = in_identity.as_ref().map(JoinHandle::abort_handle);
+        let refusal = in_identity.map(|task| self.stop_when_refused(task, &supervisor, &health));
         let sink = Arc::clone(&self.sink);
         let address = ends.address.clone();
         let arrivals = tokio::spawn(async move {
@@ -522,7 +522,7 @@ impl<C: Channel> Control<C> {
             tasks: [
                 Some(supervisor.abort_handle()),
                 Some(arrivals.abort_handle()),
-                person_task,
+                in_identity_task,
                 refusal.map(|refusal| refusal.abort_handle()),
             ]
             .into_iter()
@@ -531,14 +531,14 @@ impl<C: Channel> Control<C> {
         }
     }
 
-    /// Stops `listen` once the person's check (`person`) ends, which it does only when identity
-    /// refuses the node's address (FINDINGS A-512): a channel given by mistake to two EDs (one Slack
-    /// app's keys) is left to the ED that holds the address. As a refused login (A-441), it is not
-    /// started again until a new instance: a new credential, the same one saved again, or a new
-    /// config.
+    /// Stops `listen` once the instance's task in identity (`in_identity`) ends, which it does
+    /// only when identity refuses the node's channel (FINDINGS A-512): a channel given by mistake
+    /// to two EDs (one Slack app's keys), or to two IOs, is left to the ILK that holds it. As a
+    /// refused login (A-441), it is not started again until a new instance: a new credential, the
+    /// same one saved again, or a new config.
     fn stop_when_refused(
         &self,
-        person: JoinHandle<()>,
+        in_identity: JoinHandle<()>,
         listen: &JoinHandle<()>,
         health: &Arc<Mutex<ListenHealth>>,
     ) -> JoinHandle<()> {
@@ -547,7 +547,7 @@ impl<C: Channel> Control<C> {
         let health = Arc::clone(health);
         let node = self.settings.node_name.clone();
         tokio::spawn(async move {
-            if person.await.is_err() {
+            if in_identity.await.is_err() {
                 return;
             }
             listen.abort();
@@ -555,7 +555,7 @@ impl<C: Channel> Control<C> {
                 .address_refused()
                 .unwrap_or_else(|| "no code".to_string());
             tracing::warn!(node_name = %node, code = %code,
-                "identity refused the node's address on its person: listen stops until a new credential, the same one saved again, or a new config");
+                "identity refused the node's channel: listen stops until a new credential, the same one saved again, or a new config");
             let mut health = lock(&health);
             health.running = false;
             health.address_refused = Some(code);
@@ -799,7 +799,7 @@ impl<C: Channel> Control<C> {
             ));
         }
         if let Some(code) = self.sink.address_refused() {
-            // Another person holds it, as another ED with the same keys (FINDINGS A-512); its
+            // Another ILK holds it, as another ED with the same keys (FINDINGS A-512); its
             // `listen` is being stopped.
             return Some(address_refused(&code));
         }
@@ -904,6 +904,9 @@ impl<C: Channel> Control<C> {
         }
         if let Some(person) = self.sink.person_status() {
             payload["extensions"]["person_ilk"] = person;
+        }
+        if let Some(ich) = self.sink.ich() {
+            payload["extensions"]["ich"] = json!(ich);
         }
         payload
     }
@@ -1076,14 +1079,19 @@ impl<C: Channel> Control<C> {
     }
 }
 
-/// Why the channel does not run once identity refused the node's address, with identity's `code`.
+/// Why the channel does not run once identity refused the node's channel, with identity's `code`:
+/// who holds it, for the two codes that say somebody does.
 fn address_refused(code: &str) -> ControlPlaneErrorInfo {
+    let held = match code {
+        "ICH_ID_CONFLICT" => ": another ILK or another node holds the channel",
+        "ADDRESS_TAKEN" => ": another ILK holds the channel's address",
+        _ => "",
+    };
     problem(
         ADDRESS_REFUSED,
         format!(
-            "identity refused the node's address on the person it works for ({code}): the channel \
-             takes and sends nothing until a new credential, the same one saved again, or a new \
-             config"
+            "identity refused the node's channel ({code}){held}. The channel takes and sends \
+             nothing until a new credential, the same one saved again, or a new config"
         ),
     )
 }
@@ -1110,7 +1118,7 @@ mod tests {
     use crate::open::open_through;
     use crate::outbound::own_reply;
     use crate::runtime::not_running;
-    use fluxbee_sdk::identity::IdentityIchOption;
+    use fluxbee_sdk::identity::PersonIdentifier;
     use std::path::{Path, PathBuf};
 
     struct NoInbound;
@@ -1120,7 +1128,7 @@ mod tests {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
         }
-        fn start_person(
+        fn start_channel(
             &self,
             _origin: &Origin,
             _address: tokio::sync::watch::Receiver<Option<String>>,
@@ -1128,6 +1136,9 @@ mod tests {
             None
         }
         fn person_status(&self) -> Option<Value> {
+            None
+        }
+        fn ich(&self) -> Option<String> {
             None
         }
         fn person_name(&self) -> Option<String> {
@@ -1141,8 +1152,9 @@ mod tests {
         }
     }
 
-    /// A sink whose identity refuses the node's address at its first instance, as when another ED
-    /// holds it (FINDINGS A-512): its person's check ends at once. Later instances are not refused.
+    /// A sink whose identity refuses the node's channel at its first instance, as when another ED
+    /// holds it (FINDINGS A-512): its task in identity ends at once. Later instances are not
+    /// refused, and their channel is written.
     #[derive(Default)]
     struct AddressTaken {
         starts: std::sync::atomic::AtomicUsize,
@@ -1154,7 +1166,7 @@ mod tests {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
         }
-        fn start_person(
+        fn start_channel(
             &self,
             _origin: &Origin,
             _address: tokio::sync::watch::Receiver<Option<String>>,
@@ -1171,8 +1183,12 @@ mod tests {
             }))
         }
         fn person_status(&self) -> Option<Value> {
-            let refused = lock(&self.refused).clone();
-            Some(json!({"ilk": "ilk:ana", "confirmed": true, "address_refused": refused}))
+            Some(json!({"ilk": "ilk:ana", "confirmed": true}))
+        }
+        fn ich(&self) -> Option<String> {
+            lock(&self.refused)
+                .is_none()
+                .then(|| "ich:taken-room".to_string())
         }
         fn person_name(&self) -> Option<String> {
             None
@@ -1612,9 +1628,9 @@ mod tests {
         let status = control.status_payload();
         assert_eq!(status["health_state"], "DEGRADED");
         assert_eq!(status["last_error"]["code"], "address_refused");
-        assert_eq!(
-            status["extensions"]["person_ilk"]["address_refused"],
-            "ADDRESS_TAKEN"
+        assert!(
+            status["extensions"].get("ich").is_none(),
+            "a refused channel has no ICH: {status}"
         );
         assert_eq!(
             status["extensions"]["connection"]["setup"]["room"], "taken-room",
@@ -1635,6 +1651,11 @@ mod tests {
         })
         .await;
         until("connected", || control.channel_problem().is_none()).await;
+        assert_eq!(
+            control.status_payload()["extensions"]["ich"],
+            "ich:taken-room",
+            "the status names the node's channel by its ICH"
+        );
         control.stop();
     }
 
@@ -1725,17 +1746,25 @@ mod tests {
         msg
     }
 
-    /// Identity's entries: Ana's address in the fake channel, in the node's tenant, disabled as
-    /// identity makes every person's.
-    fn ana_in_fake() -> Result<Vec<IdentityIchOption>, String> {
-        let entry = json!({
-            "ich_id": "ich:1", "channel_type": "fake", "address": "ana@acme.example",
-            "scope": "tnt:1", "is_primary": true, "owner_l2_name": null, "enabled": false,
-            "ilks": [{"ilk_id": "ilk:ana", "tenant_id": "tnt:1", "display_name": null,
-                      "handler_node": null, "registration_status": "complete", "ilk_type": "human"}]
-        });
+    const ANA: &str = "ilk:550e8400-e29b-41d4-a716-4466554400a1";
+    const BOB: &str = "ilk:550e8400-e29b-41d4-a716-4466554400b0";
+
+    /// A person's identifiers as identity holds them: Ana's address in the fake channel, which an
+    /// IO wrote in the node's tenant, and one of another medium. Anyone else has none.
+    fn ana_in_fake(person: &str) -> Result<Vec<PersonIdentifier>, String> {
+        if person != ANA {
+            return Ok(Vec::new());
+        }
+        let held = |id_type: &str, identifier: &str| PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
+            scope: "tnt:1".to_string(),
+            source: "io".to_string(),
+            written_at_ms: 1,
+        };
         Ok(vec![
-            serde_json::from_value(entry).map_err(|error| error.to_string())?
+            held("other", "ana-elsewhere"),
+            held("fake", "ana@acme.example"),
         ])
     }
 
@@ -1748,22 +1777,22 @@ mod tests {
         assert_eq!(applied["ok"], true, "{applied}");
 
         let request = control
-            .open_request(&open_from("AI.sales@motherbee", "ilk:ana"), ana_in_fake)
+            .open_request(&open_from("AI.sales@motherbee", ANA), ana_in_fake)
             .expect("an open");
         assert_eq!(request.address, "ana@acme.example");
-        assert_eq!(request.person.as_deref(), Some("ilk:ana"));
+        assert_eq!(request.person.as_deref(), Some(ANA));
         let (instance, own) = control.current_instance().expect("the channel runs");
         let payload = open_through(
             &*instance,
             &own,
             "fake",
             &request.address,
-            "ilk:ana",
+            ANA,
             Duration::from_secs(5),
         )
         .await;
         assert_eq!(payload["ok"], true, "{payload}");
-        assert_eq!(payload["person_ilk"], "ilk:ana", "{payload}");
+        assert_eq!(payload["person_ilk"], ANA, "{payload}");
         assert!(payload["thread_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty()));
@@ -1775,13 +1804,19 @@ mod tests {
         assert_eq!(reply.address, "ana@acme.example");
 
         let other = control
-            .open_request(&open_from("AI.other@motherbee", "ilk:ana"), ana_in_fake)
+            .open_request(&open_from("AI.other@motherbee", ANA), ana_in_fake)
             .unwrap_err();
         assert_eq!(other.code, "not_allowed");
         let nobody = control
-            .open_request(&open_from("AI.sales@motherbee", "ilk:bob"), ana_in_fake)
+            .open_request(&open_from("AI.sales@motherbee", BOB), ana_in_fake)
             .unwrap_err();
         assert_eq!(nobody.code, "no_address");
+        let unread = control
+            .open_request(&open_from("AI.sales@motherbee", ANA), |_| {
+                Err("no region".to_string())
+            })
+            .unwrap_err();
+        assert_eq!(unread.code, "identity_unavailable");
 
         // An address nobody may hold yet passes the door: the send worker finds who holds it, or
         // registers it (docs/digital-executive-v1-writes-first.md §4).
@@ -1791,15 +1826,16 @@ mod tests {
                     "AI.sales@motherbee",
                     json!({"address": " ventas@papelera.example "}),
                 ),
-                || Err("never read".to_string()),
+                |_| Err("never read".to_string()),
             )
             .expect("an open to an address");
         assert_eq!(unheld.address, "ventas@papelera.example");
         assert_eq!(unheld.person, None);
         for payload in [
             json!({}),
-            json!({"person_ilk": "ilk:ana", "address": "ana@acme.example"}),
+            json!({"person_ilk": ANA, "address": "ana@acme.example"}),
             json!({"person_ilk": "ana"}),
+            json!({"person_ilk": "ilk:ana"}),
             json!({"address": "ana @acme.example"}),
             json!({"address": "a".repeat(ADDRESS_MAX_BYTES + 1)}),
         ] {

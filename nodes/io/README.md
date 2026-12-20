@@ -19,9 +19,9 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 function over several providers is several nodes, never one node with modes.
 
 - the runtime: `io.<function>.<provider or technology>`, as `io.email.imap` and `io.email.gmail`;
-- the contract's channel, which is the address's type in identity: the function when every node of it
-  reaches every address, as `email`; the provider when an address is good there alone, as `slack` for
-  io.chat.slack;
+- the contract's channel, which is, in identity, the type of the node's channel and of a writer's
+  identifier: the function when every node of it reaches every address, as `email`; the provider when
+  an address is good there alone, as `slack` for io.chat.slack;
 - its connection package: `<function>-<provider or technology>`, as `email-imap`;
 - a node's name, as its package makes it: `IO.<provider or technology>.<short id>@<hive>`;
 - each part one word of lowercase letters and digits.
@@ -148,8 +148,8 @@ fn main() { io_skeleton::run::<Chat>() }
 **4. What the skeleton does for it** (the spec's §4): its config (`CONFIG_GET`, `CONFIG_SET`), its
 status, its credentials from SY.vault, the writer's ILK, the consolidation of a writer's pieces
 (for a channel whose messages arrive in pieces), blobs, the messages out (only for the node its
-`io.dst_node` names), the notices of what nothing took, and the person of an IO that works for a
-Digital Executive.
+`io.dst_node` names), the notices of what nothing took, the node's channel in identity (its ICH),
+and the person of an IO that works for a Digital Executive.
 
 **5. Its proof:** unit tests for the channel's own parsing and building; the real proof is the node
 running on the whole system, on 8.x.

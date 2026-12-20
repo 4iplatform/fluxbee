@@ -7,7 +7,7 @@
 //!   has not reached the hive (on a worker, some seconds after identity names it).
 //! - **The people** are identity's, from the same SHM: a holder that is no active person there is
 //!   gone, and their position reads as vacant (§5). A person's emails and phones are their
-//!   channels there (step 2's contract, point 1).
+//!   identifiers there (step 2's contract, point 1; docs/ich-and-identifiers-v1.md §3).
 //! - **The turn** carries the ED's place (`OrgChart::place_block`): its positions, their
 //!   responsibilities with their limits and approvers, its boss and the chain above, and whom it is
 //!   the boss of. And what the writer of the message is to it (`OrgChart::writer_relation`).
@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use fluxbee_sdk::identity::{
-    legal_entity_ilk_id, list_ich_options_from_hive_id, list_ilks_from_hive_id, person_address,
-    IdentityIchOption, IdentityIlkOption, IdentityIlkSnapshot,
+    legal_entity_ilk_id, list_ilks_from_hive_id, read_identity_directory_from_hive_id,
+    IdentityDirectory, IdentityIlkOption, IdentityIlkSnapshot, INSTALLATION_SCOPE,
+    PHONE_IDENTIFIER_TYPE,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -49,10 +50,10 @@ const QUERY_MAX_CHARS: usize = 200;
 /// The shortest word of a query that is matched: shorter ones (*"de"*, *"la"*) would match all.
 const QUERY_WORD_MIN_CHARS: usize = 3;
 
-/// The identity ILK type of a legal entity, and the channel of a person's phone.
+/// The identity ILK type of a legal entity, and the type of a mail address among a person's
+/// identifiers (a phone's is the SDK's `PHONE_IDENTIFIER_TYPE`).
 const LEGAL_ENTITY_TYPE: &str = "legal_entity";
-const PHONE_CHANNEL: &str = "phone";
-const EMAIL_CHANNEL: &str = "email";
+const EMAIL_TYPE: &str = "email";
 
 /// What `org_chart` names its refusals with (its card's `errors`).
 const NO_LEGAL_ENTITY: &str = "no_legal_entity";
@@ -114,11 +115,12 @@ pub struct Person {
     pub name: Option<String>,
     /// A Digital Executive: a virtual person.
     pub is_ed: bool,
-    /// Their emails: first the one an IO writes to them (`person_address`), an ED's own or a
-    /// person's login; then a person's other emails, their channels `email` of the tenant's scope
-    /// (FINDINGS A-503), each once.
+    /// Their emails: first the one an IO of the tenant writes to them at
+    /// (`IdentityDirectory::identifier_of`), an ED's own or a person's Fluxbee Cloud account's;
+    /// then their other emails, their identifiers `email` the tenant sees (FINDINGS A-503), each
+    /// once.
     pub emails: Vec<String>,
-    /// Their phones: their channels `phone` of the tenant's scope.
+    /// Their phones: their identifiers `phone` the tenant sees.
     pub phones: Vec<String>,
 }
 
@@ -155,38 +157,36 @@ fn key(ilk: &str) -> String {
     ilk.trim().to_ascii_lowercase()
 }
 
-/// The addresses of `channel` that the person `ilk` holds in the scope of `tenant`, sorted, each
-/// once.
-fn held_in_tenant(
-    ichs: &[IdentityIchOption],
-    channel: &str,
+/// The identifiers of the type `id_type` that the person `ilk` holds in a scope `tenant` sees, the
+/// installation's or its own, sorted, each once.
+fn seen_by_tenant(
+    directory: &IdentityDirectory,
+    id_type: &str,
     tenant: &str,
     ilk: &str,
 ) -> Vec<String> {
-    let mut addresses: Vec<String> = ichs
+    let mut identifiers: Vec<String> = directory
+        .identifiers_of(ilk)
         .iter()
-        .filter(|option| {
-            option.channel_type.eq_ignore_ascii_case(channel)
-                && option.scope.eq_ignore_ascii_case(tenant)
-                && option
-                    .ilks
-                    .iter()
-                    .any(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
+        .filter(|held| {
+            held.id_type.eq_ignore_ascii_case(id_type)
+                && (held.scope.eq_ignore_ascii_case(INSTALLATION_SCOPE)
+                    || held.scope.eq_ignore_ascii_case(tenant))
         })
-        .map(|option| option.address.clone())
+        .map(|held| held.identifier.clone())
         .collect();
-    addresses.sort();
-    addresses.dedup();
-    addresses
+    identifiers.sort();
+    identifiers.dedup();
+    identifiers
 }
 
 impl OrgChart {
     /// The structure `document`, with the people of `ilks` (the active ILKs of the identity SHM)
-    /// and their channels in `ichs`, of `tenant`.
+    /// and their identifiers in `directory`, of `tenant`.
     pub fn new(
         document: LegalEntityDocument,
         ilks: &[IdentityIlkOption],
-        ichs: &[IdentityIchOption],
+        directory: &IdentityDirectory,
         tenant: &str,
     ) -> Self {
         let by_id = document
@@ -204,11 +204,12 @@ impl OrgChart {
             .iter()
             .filter(|ilk| ilk.ilk_type.trim() == "human" && holders.contains(&key(&ilk.ilk_id)))
             .map(|ilk| {
-                let mut emails: Vec<String> =
-                    person_address(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id)
-                        .into_iter()
-                        .collect();
-                for other in held_in_tenant(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id) {
+                let mut emails: Vec<String> = directory
+                    .identifier_of(&ilk.ilk_id, EMAIL_TYPE, tenant)
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect();
+                for other in seen_by_tenant(directory, EMAIL_TYPE, tenant, &ilk.ilk_id) {
                     if !emails
                         .iter()
                         .any(|email| email.eq_ignore_ascii_case(&other))
@@ -226,7 +227,7 @@ impl OrgChart {
                         .map(ToString::to_string),
                     is_ed: ilk.is_virtual,
                     emails,
-                    phones: held_in_tenant(ichs, PHONE_CHANNEL, tenant, &ilk.ilk_id),
+                    phones: seen_by_tenant(directory, PHONE_IDENTIFIER_TYPE, tenant, &ilk.ilk_id),
                 };
                 (key(&ilk.ilk_id), person)
             })
@@ -791,10 +792,11 @@ pub enum OrgChartRead {
     Read(Box<OrgChart>),
 }
 
-/// Reads the identity SHM of the node's hive: its active ILKs, and its channels.
+/// Reads the identity SHM of the node's hive: its active ILKs, and its directory, which holds each
+/// ILK's identifiers.
 pub type IlksRead = Arc<dyn Fn() -> std::result::Result<IdentityIlkSnapshot, String> + Send + Sync>;
-pub type IchsRead =
-    Arc<dyn Fn() -> std::result::Result<Vec<IdentityIchOption>, String> + Send + Sync>;
+pub type DirectoryRead =
+    Arc<dyn Fn() -> std::result::Result<IdentityDirectory, String> + Send + Sync>;
 
 /// Where an ED's conscious reads its legal entity's structure: the people folder of its hive, and
 /// its identity SHM. It keeps the last document read, by its hash.
@@ -802,7 +804,7 @@ pub struct OrgChartSource {
     people_dir: PathBuf,
     tenant: Option<String>,
     ilks: IlksRead,
-    ichs: IchsRead,
+    directory: DirectoryRead,
     kept: Mutex<Option<(String, LegalEntityDocument)>>,
 }
 
@@ -824,7 +826,7 @@ impl OrgChartSource {
                 })
             }),
             Arc::new(move || {
-                list_ich_options_from_hive_id(&hive)
+                read_identity_directory_from_hive_id(&hive)
                     .map_err(|err| format!("the identity SHM of hive {hive} cannot be read: {err}"))
             }),
         )
@@ -834,7 +836,7 @@ impl OrgChartSource {
         people_dir: PathBuf,
         tenant: Option<String>,
         ilks: IlksRead,
-        ichs: IchsRead,
+        directory: DirectoryRead,
     ) -> Self {
         Self {
             people_dir,
@@ -842,7 +844,7 @@ impl OrgChartSource {
                 .map(|tenant| tenant.trim().to_string())
                 .filter(|tenant| !tenant.is_empty()),
             ilks,
-            ichs,
+            directory,
             kept: Mutex::default(),
         }
     }
@@ -876,11 +878,11 @@ impl OrgChartSource {
         let Some(document) = document else {
             return Ok(OrgChartRead::NotOnThisHiveYet);
         };
-        let ichs = (self.ichs)()?;
+        let directory = (self.directory)()?;
         Ok(OrgChartRead::Read(Box::new(OrgChart::new(
             document,
             &snapshot.ilks,
-            &ichs,
+            &directory,
             tenant,
         ))))
     }
@@ -1076,10 +1078,14 @@ impl AgentTool for OrgChartTool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use fluxbee_sdk::identity::{
+        PersonIdentifier, IDENTIFIER_SOURCE_EDIT, IDENTIFIER_SOURCE_IO,
+        IDENTIFIER_SOURCE_REGISTRATION,
+    };
+
     use super::*;
 
     const TENANT: &str = "tnt:77f601f7-c045-44dc-bb97-5aab22b067a4";
-    const ROOT: &str = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
     const MARTA: &str = "ilk:00000000-0000-4000-8000-000000000001";
     const DIEGO: &str = "ilk:00000000-0000-4000-8000-000000000002";
     pub(crate) const CARLOS: &str = "ilk:00000000-0000-4000-8000-000000000003";
@@ -1099,21 +1105,31 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn ich(
-        channel: &str,
-        address: &str,
+    /// One more identifier of the person `ilk` in `directory`, written by `source` after the ones
+    /// they hold.
+    fn hold(
+        directory: &mut IdentityDirectory,
+        ilk: &str,
+        id_type: &str,
+        identifier: &str,
         scope: &str,
-        holder: IdentityIlkOption,
-    ) -> IdentityIchOption {
-        serde_json::from_value(json!({
-            "ich_id": format!("ich:{address}"), "channel_type": channel, "address": address,
-            "scope": scope, "is_primary": false, "owner_l2_name": null, "enabled": false,
-            "ilks": [holder],
-        }))
-        .unwrap()
+        source: &str,
+    ) {
+        let held = directory.identifiers.entry(key(ilk)).or_default();
+        let written_at_ms = held.len() as u64 + 1;
+        held.push(PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            written_at_ms,
+        });
     }
 
-    fn people() -> (Vec<IdentityIlkOption>, Vec<IdentityIchOption>) {
+    /// The people, and their identifiers as their registrations wrote them: a person's Fluxbee
+    /// Cloud account's email and an ED's own address, the installation's; a person's phones, the
+    /// tenant's.
+    fn people() -> (Vec<IdentityIlkOption>, IdentityDirectory) {
         let ilks = vec![
             ilk(MARTA, "Marta Ruiz", false),
             ilk(DIEGO, "Diego Paz", false),
@@ -1123,16 +1139,29 @@ pub(crate) mod tests {
             ilk(PEDRO, "Pedro Prueba", true),
             ilk(CLIENT, "Ana Cliente", false),
         ];
-        let ichs = vec![
-            ich("cloud", "marta@lab.test", ROOT, ilks[0].clone()),
-            ich("cloud", "diego@lab.test", ROOT, ilks[1].clone()),
-            ich("phone", "+541155550102", TENANT, ilks[1].clone()),
-            ich("phone", "+541155550103", TENANT, ilks[1].clone()),
-            ich("cloud", "carlos@lab.test", ROOT, ilks[2].clone()),
-            ich("phone", "+541155550101", TENANT, ilks[2].clone()),
-            ich("email", "laura@ed.example", ROOT, ilks[3].clone()),
-        ];
-        (ilks, ichs)
+        let mut directory = IdentityDirectory {
+            ilks: ilks.clone(),
+            ..IdentityDirectory::default()
+        };
+        for (whose, id_type, identifier, scope) in [
+            (MARTA, EMAIL_TYPE, "marta@lab.test", INSTALLATION_SCOPE),
+            (DIEGO, EMAIL_TYPE, "diego@lab.test", INSTALLATION_SCOPE),
+            (DIEGO, PHONE_IDENTIFIER_TYPE, "+541155550102", TENANT),
+            (DIEGO, PHONE_IDENTIFIER_TYPE, "+541155550103", TENANT),
+            (CARLOS, EMAIL_TYPE, "carlos@lab.test", INSTALLATION_SCOPE),
+            (CARLOS, PHONE_IDENTIFIER_TYPE, "+541155550101", TENANT),
+            (LAURA, EMAIL_TYPE, "laura@ed.example", INSTALLATION_SCOPE),
+        ] {
+            hold(
+                &mut directory,
+                whose,
+                id_type,
+                identifier,
+                scope,
+                IDENTIFIER_SOURCE_REGISTRATION,
+            );
+        }
+        (ilks, directory)
     }
 
     fn document() -> LegalEntityDocument {
@@ -1176,7 +1205,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("org-chart-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let hash = write_document(&dir, &document_json());
-        let (mut ilks, ichs) = people();
+        let (mut ilks, directory) = people();
         let mut entity: IdentityIlkOption = serde_json::from_value(json!({
             "ilk_id": legal_entity_ilk_id(TENANT), "tenant_id": TENANT, "display_name": "Papeles del Sur S.A.",
             "handler_node": null, "registration_status": "complete", "ilk_type": "legal_entity",
@@ -1198,13 +1227,13 @@ pub(crate) mod tests {
             dir,
             Some(TENANT.to_string()),
             Arc::new(move || Ok(snapshot.clone())),
-            Arc::new(move || Ok(ichs.clone())),
+            Arc::new(move || Ok(directory.clone())),
         ))
     }
 
     fn chart() -> OrgChart {
-        let (ilks, ichs) = people();
-        OrgChart::new(document(), &ilks, &ichs, TENANT)
+        let (ilks, directory) = people();
+        OrgChart::new(document(), &ilks, &directory, TENANT)
     }
 
     #[test]
@@ -1375,24 +1404,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_persons_other_emails_follow_their_login_each_once() {
-        let (ilks, mut ichs) = people();
-        // Carlos's other emails (FINDINGS A-503), and his login written as a channel of the tenant
-        // too, as a merged contact leaves it.
-        for address in [
-            "c.medina@gmail.com",
-            "carlos@lab.test",
-            "a.carlos@home.example",
+        let (ilks, mut directory) = people();
+        // Carlos's other emails (FINDINGS A-503), and his account's email written in the tenant's
+        // scope too, as a merged contact leaves it.
+        for (address, source) in [
+            ("c.medina@gmail.com", IDENTIFIER_SOURCE_EDIT),
+            ("carlos@lab.test", IDENTIFIER_SOURCE_IO),
+            ("a.carlos@home.example", IDENTIFIER_SOURCE_EDIT),
         ] {
-            ichs.push(ich("email", address, TENANT, ilks[2].clone()));
+            hold(&mut directory, CARLOS, EMAIL_TYPE, address, TENANT, source);
         }
         // An email of another tenant's scope is not his here.
-        ichs.push(ich(
-            "email",
+        hold(
+            &mut directory,
+            CARLOS,
+            EMAIL_TYPE,
             "carlos@other.example",
             "tnt:00000000-0000-4000-8000-0000000000ff",
-            ilks[2].clone(),
-        ));
-        let chart = OrgChart::new(document(), &ilks, &ichs, TENANT);
+            IDENTIFIER_SOURCE_IO,
+        );
+        let chart = OrgChart::new(document(), &ilks, &directory, TENANT);
         let found = chart.search(Some("entregas"), None);
         assert_eq!(
             found["positions"][0]["holder"]["email"],
@@ -1410,7 +1441,7 @@ pub(crate) mod tests {
 
     #[test]
     fn org_chart_pages_by_its_bytes_in_the_order_of_the_ids() {
-        let (ilks, ichs) = people();
+        let (ilks, directory) = people();
         let mut document = document();
         for n in 0..40 {
             document.positions.push(Position {
@@ -1426,7 +1457,7 @@ pub(crate) mod tests {
                 }],
             });
         }
-        let chart = OrgChart::new(document, &ilks, &ichs, TENANT);
+        let chart = OrgChart::new(document, &ilks, &directory, TENANT);
         let mut seen = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -1448,7 +1479,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_place_block_stays_within_its_bound() {
-        let (ilks, ichs) = people();
+        let (ilks, directory) = people();
         let mut document = document();
         let laura = document
             .positions
@@ -1463,7 +1494,7 @@ pub(crate) mod tests {
                 approver: None,
             });
         }
-        let block = OrgChart::new(document, &ilks, &ichs, TENANT).place_block(LAURA);
+        let block = OrgChart::new(document, &ilks, &directory, TENANT).place_block(LAURA);
         assert!(block.len() <= PLACE_PROMPT_MAX_BYTES, "{}", block.len());
         assert!(block.ends_with(
             "[The rest of your place is left out here: org_chart reads your positions.]"
@@ -1471,7 +1502,7 @@ pub(crate) mod tests {
     }
 
     fn source_in(dir: &std::path::Path, hash: Option<&str>) -> OrgChartSource {
-        let (mut ilks, ichs) = people();
+        let (mut ilks, directory) = people();
         let mut entity: IdentityIlkOption = serde_json::from_value(json!({
             "ilk_id": legal_entity_ilk_id(TENANT), "tenant_id": TENANT, "display_name": "Papeles del Sur S.A.",
             "handler_node": null, "registration_status": "complete", "ilk_type": "legal_entity",
@@ -1484,7 +1515,7 @@ pub(crate) mod tests {
             dir.to_path_buf(),
             Some(TENANT.to_string()),
             Arc::new(move || Ok(snapshot.clone())),
-            Arc::new(move || Ok(ichs.clone())),
+            Arc::new(move || Ok(directory.clone())),
         )
     }
 
@@ -1557,7 +1588,7 @@ pub(crate) mod tests {
             people_dir: dir.clone(),
             tenant: Some(TENANT.to_string()),
             ilks: source_in(&dir, Some("aaaaaaaaaaaaaaaa")).ilks,
-            ichs: Arc::new(|| Ok(people().1)),
+            directory: Arc::new(|| Ok(people().1)),
             kept: Mutex::new(kept.kept.lock().unwrap().clone()),
         };
         let OrgChartRead::Read(chart) = moved.read().unwrap() else {

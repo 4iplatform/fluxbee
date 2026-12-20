@@ -72,7 +72,7 @@ Archi must stay on loopback: the orchestrator's watchdog reports a non-loopback 
 | `POST /api/attachments` | chat attachments (up to 8 files, 10 MiB each) |
 | `GET/POST/DELETE /api/agent-assets` | agent assets |
 | `GET /api/messages`, `GET /api/messages/stream`, `GET /api/messages/<dedupe_key>` | the Messages page |
-| `GET /api/identity/ich-options` | channels from the local identity SHM |
+| `GET /api/identity/directory` | the ILKs and the channels of the local identity SHM, apart, for the impersonation chat: who writes, and the connection it comes by; no identifier of a person |
 
 The global body limit is 132 MiB (`ARCHITECT_MAX_MULTIPART_UPLOAD_BYTES`); the per-route limits
 above are in `dynamic_handler`.

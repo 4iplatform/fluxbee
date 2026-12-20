@@ -76,7 +76,6 @@ const STORAGE_DB_READINESS_REQUEST_TIMEOUT_SECS: u64 = 3;
 const RPC_CH_ADMIN: &str = "admin";
 const RPC_CH_SYSTEM: &str = "system";
 const MSG_ILK_REGISTER: &str = "ILK_REGISTER";
-const MSG_ILK_UPDATE: &str = "ILK_UPDATE";
 const MSG_ILK_DELETE: &str = "ILK_DELETE";
 /// Since 2026-09-28 ILK_DELETE only MARKS (reversible, keys reserved); tearing a node down for
 /// good needs the purge too -- otherwise its node_name stays reserved and a re-spawn under the
@@ -28220,67 +28219,6 @@ fn resolve_identity_primary_hive_id(
     Ok(PRIMARY_HIVE_ID.to_string())
 }
 
-fn resolve_identity_change_reason(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("identity_change_reason")
-        .or_else(|| payload.get("change_reason"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(|v| v.to_string())
-}
-
-fn identity_update_requested(payload: &serde_json::Value) -> bool {
-    payload
-        .get("add_channels")
-        .and_then(|v| v.as_array())
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
-        || resolve_identity_change_reason(payload).is_some()
-}
-
-fn identity_add_channels_from_payload(
-    payload: &serde_json::Value,
-) -> Result<Vec<serde_json::Value>, OrchestratorError> {
-    let Some(raw) = payload.get("add_channels") else {
-        return Ok(Vec::new());
-    };
-    let channels = raw
-        .as_array()
-        .ok_or_else(|| "invalid add_channels: expected array".to_string())?;
-    let mut out = Vec::new();
-    for channel in channels {
-        let obj = channel
-            .as_object()
-            .ok_or_else(|| "invalid add_channels entry: expected object".to_string())?;
-        let ich_id = obj
-            .get("ich_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "invalid add_channels entry: missing ich_id".to_string())?;
-        parse_prefixed_uuid(ich_id, "ich")?;
-        let channel_type = obj
-            .get("type")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "invalid add_channels entry: missing type".to_string())?;
-        let address = obj
-            .get("address")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "invalid add_channels entry: missing address".to_string())?;
-        out.push(serde_json::json!({
-            "ich_id": ich_id,
-            "type": channel_type,
-            "address": address,
-        }));
-    }
-    Ok(out)
-}
-
 /// `request_msg` to `destination`, and its answer's payload. A failed call's error is the
 /// `RpcError` itself, so a caller can tell a timeout (`RpcError::is_timeout`) from a request that
 /// was never delivered without reading its text (`group_runtime_usage`); it reads as the same text.
@@ -28669,47 +28607,6 @@ async fn ensure_node_identity_registered(
         "ilk_type": ilk_type,
         "target": identity_target,
         "identity_persist_failed": identity_persist_failed,
-    })))
-}
-
-async fn apply_node_identity_update(
-    state: &OrchestratorState,
-    payload: &serde_json::Value,
-    identity_primary_hive_id: &str,
-    ilk_id: &str,
-) -> Result<Option<serde_json::Value>, OrchestratorError> {
-    let ilk_id = canonical_prefixed_id(ilk_id, "ilk")?;
-    let add_channels = identity_add_channels_from_payload(payload)?;
-    let change_reason = resolve_identity_change_reason(payload);
-
-    let has_changes = !add_channels.is_empty() || change_reason.is_some();
-    if !has_changes {
-        return Ok(Some(serde_json::json!({
-            "status": "skipped",
-            "reason": "no_changes",
-        })));
-    }
-
-    let request_payload = serde_json::json!({
-        "ilk_id": &ilk_id,
-        "add_channels": add_channels,
-        "change_reason": change_reason,
-    });
-    let identity_target = format!("SY.identity@{}", identity_primary_hive_id);
-    let update_result = orchestrator_identity_system_call_ok(
-        state,
-        &identity_target,
-        MSG_ILK_UPDATE,
-        request_payload,
-        system_forward_timeout(),
-    )
-    .await;
-    let _ = map_identity_action_result("update", update_result)?;
-
-    Ok(Some(serde_json::json!({
-        "status": "ok",
-        "ilk_id": ilk_id,
-        "target": identity_target,
     })))
 }
 
@@ -30468,58 +30365,11 @@ async fn run_node_flow(
         .and_then(|value| value.as_str())
         .map(str::to_string);
     let identity_tenant_id = resolve_tenant_id_for_node(payload);
-    let identity_update = match identity_ilk_id.as_deref() {
-        Some(ilk_id) => {
-            match apply_node_identity_update(state, payload, &identity_primary_hive_id, ilk_id)
-                .await
-            {
-                Ok(value) => value,
-                Err(err) => {
-                    let identity_rollback = rollback_node_identity_after_failed_spawn(
-                        state,
-                        payload,
-                        &identity_primary_hive_id,
-                        &node_name,
-                        preexisting_ilk_id.as_deref(),
-                        &identity_register,
-                    )
-                    .await;
-                    return serde_json::json!({
-                        "status": "error",
-                        "error_code": "IDENTITY_UPDATE_FAILED",
-                        "message": err.to_string(),
-                        "target": target_hive,
-                        "node_name": node_name,
-                        "unit": unit,
-                        "identity_register": identity_register,
-                        "identity_rollback": identity_rollback,
-                    });
-                }
-            }
-        }
-        None => {
-            if identity_update_requested(payload) {
-                return serde_json::json!({
-                    "status": "error",
-                    "error_code": "IDENTITY_UPDATE_FAILED",
-                    "message": "identity update requested but no ilk_id is available",
-                    "target": target_hive,
-                    "node_name": node_name,
-                    "unit": unit,
-                });
-            }
-            Some(serde_json::json!({
-                "status": "skipped",
-                "reason": "missing_ilk_id",
-            }))
-        }
-    };
     let identity = serde_json::json!({
         "requested_hive": target_hive,
         "identity_primary_hive_id": identity_primary_hive_id,
         "identity_target": format!("SY.identity@{}", identity_primary_hive_id),
         "register": identity_register,
-        "update": identity_update,
     });
     // (config preflight already done above, before identity mutation — SO-03)
     let package_path = entrypoint.runtime_base.as_ref().map(|_| {
@@ -56824,14 +56674,14 @@ blob:
     #[test]
     fn identity_error_code_and_message_maps_action_timeout() {
         let err = IdentityError::ActionTimeout {
-            action: MSG_ILK_UPDATE.to_string(),
+            action: MSG_ILK_REGISTER.to_string(),
             trace_id: "trace-123".to_string(),
             target: "SY.identity@motherbee".to_string(),
             timeout_ms: 2500,
         };
         let (code, message) = identity_error_code_and_message(&err);
         assert_eq!(code, "TIMEOUT");
-        assert!(message.contains("action=ILK_UPDATE"));
+        assert!(message.contains("action=ILK_REGISTER"));
         assert!(message.contains("trace_id=trace-123"));
     }
 
@@ -56857,18 +56707,18 @@ blob:
     }
 
     #[test]
-    fn map_identity_action_result_formats_update_error() {
+    fn map_identity_action_result_formats_a_timeout() {
         let err = IdentityError::ActionTimeout {
-            action: MSG_ILK_UPDATE.to_string(),
+            action: MSG_ILK_DELETE.to_string(),
             trace_id: "trace-999".to_string(),
             target: "SY.identity@motherbee".to_string(),
             timeout_ms: 5000,
         };
-        let out = map_identity_action_result("update", Err(err)).expect_err("must fail");
+        let out = map_identity_action_result("delete", Err(err)).expect_err("must fail");
         let message = out.to_string();
-        assert!(message.contains("identity update failed"));
+        assert!(message.contains("identity delete failed"));
         assert!(message.contains("code=TIMEOUT"));
-        assert!(message.contains("action=ILK_UPDATE"));
+        assert!(message.contains("action=ILK_DELETE"));
     }
 
     #[test]

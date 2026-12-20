@@ -62,7 +62,7 @@ pub const PERSON_NOT_CONFIRMED: &str = "PERSON_NOT_CONFIRMED";
 pub const NODE_ABSENT: &str = "NODE_ABSENT";
 
 /// Whether an IO's `extensions.person_ilk` says identity confirms `person`: `confirmed`, for that
-/// person (io-common's `PersonAssignmentStatus`, `{ilk, confirmed, reason?}`).
+/// person (the IO skeleton's status: `{ilk, confirmed}`, and `reason` while not confirmed).
 pub fn person_confirmed(said: &Value, person: &str) -> bool {
     said["confirmed"] == json!(true)
         && said["ilk"]

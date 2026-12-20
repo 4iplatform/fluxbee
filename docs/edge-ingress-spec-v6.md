@@ -4,15 +4,15 @@
 
 **What changed from v5 (the model was corrected against the code):**
 - The public URL **is an `ICH`** — the channel identity that already exists in `SY.identity`
-  (`IchEntry`, deterministic `ich:uuid` from `(tenant, channel_type, address)`, with the owning
-  node's `owner_l2_name` stored in it). Not a bespoke minted "hash". The `ICH` is the channel and
+  (`IchEntry`, deterministic `ich:uuid` from the channel's type and what names it outside, with the
+  node that operates it stored in it). Not a bespoke minted "hash". The `ICH` is the channel and
   the discriminator; `url ↔ ICH`.
 - Publication is renamed **externalize** and is **self-service by the OWNING IO node, sent DIRECTLY
   to `SY.admin`** (not via archi/operator, not to the edge). This mirrors how `orchestrator`/
   `frontdesk` go directly to `SY.identity` for `ILK_REGISTER`. Authorized by an `IO.`-prefix grant
   + `requester == the ICH's owner` — one-to-one, never anyone-to-anyone.
-- The two planes are kept strictly apart: **identity creates the ilk/ICH** (`ILK_PROVISION`, node→
-  `SY.identity`); **admin externalizes** (node→`SY.admin`). v5's confusion came from mixing them.
+- The two planes are kept strictly apart: **identity holds the ilk and its ICH** (`ILK_ADD_CHANNEL`,
+  node→`SY.identity`); **admin externalizes** (node→`SY.admin`). v5's confusion came from mixing them.
 - The entry **token** is minted by **`SY.admin` during externalize** (vault writes are admin-only),
   stored in `SY.vault` owned by the node's ilk, placed in the edge row and returned to the node.
 - The edge **carries** the `ICH` (an opaque tag it stamps into `meta.ich`) but never resolves it —
@@ -76,12 +76,14 @@ to the edge**.
 
 Grounded in `crates/fluxbee_sdk/src/identity.rs`:
 
-- **An `ICH` is a unique channel.** `stable_ich_id(channel_type, address, tenant_id) =
-  ich:uuid5(tenant:type:address)` (`identity.rs:396`) — deterministic, unique system-wide, opaque
-  (a UUID; leaks no tenant/type/address).
-- **The owning node is stored in the ICH.** `IchEntry { ich_id, ilk_id, tenant_id, channel_type[32],
-  address[256], owner_l2_name[128], enabled, is_primary, … }` (`identity.rs:342`). So `ICH →
-  owner_l2_name` is a **direct read** in identity SHM — no `ilk → L2` hop.
+- **An `ICH` is a unique channel:** what a node connects, of the ILK that speaks through it
+  ([the ICH and a person's identifiers](ich-and-identifiers-v1.md) §5). `stable_ich_id(channel_type,
+  outside_name) = ich:uuid5(type:outside name)`, both in lower case (`identity.rs`) — deterministic,
+  unique system-wide, opaque (a UUID; leaks no type or name). The node that connects the channel
+  computes it and writes the channel in identity (`ILK_ADD_CHANNEL`).
+- **The node that operates it is stored in the ICH.** `IchEntry { ich_id, ilk_id, channel_type,
+  node, enabled, … }` (`identity.rs`), with no address. So `ICH → node` is a **direct read** in
+  identity SHM — no `ilk → L2` hop. That node is the `owner_l2_name` of this page.
 - **`ICH` already flows on messages:** `Meta.ich: Option<String>` (`protocol.rs:57`); io-nodes route
   channels by it (e.g. io-slack `meta.ich = "slack://T123"`).
 - **`ICH` can be enabled/disabled:** `MSG_ICH_SET_ENABLED` (`identity.rs:27`) + the `enabled` flag —
@@ -98,7 +100,7 @@ all disambiguated by `meta.ich` — with **zero** extra edge state.
 
 | Plane | Action | Authority | Who initiates | Authz |
 |---|---|---|---|---|
-| **Identity** | create the node's `ilk`/`ICH` | `SY.identity` | the node | `is_authorized` prefix/exact (`ILK_PROVISION → ["IO."]`, `identity.rs:1762`) |
+| **Identity** | write the node's channel, its `ICH`, on the `ilk` that speaks through it | `SY.identity` | the node | `is_authorized` prefix/exact (`ILK_ADD_CHANNEL → ["IO."]`, and SY.cloud by its exact name) |
 | **Command** | **externalize** an `ICH`; **config** the edge | `SY.admin` (the one command runner) | the node (externalize) / operator (config) | admin per-action grant (§7.2) |
 
 The `ICH` already exists (identity plane) when the node externalizes it (command plane). Admin does
@@ -437,9 +439,9 @@ edge `config` subsystem (thread B) if not needed for the first proof.
 
 ## 17. Reference — file:line anchors
 
-- **ICH:** `identity.rs` — `IchEntry` (342, `owner_l2_name`), `stable_ich_id` (396),
-  `resolve_ich_mapping` (841/963), `list_ich_options` (859), `MSG_ICH_SET_ENABLED` (27); `Meta.ich`
-  `protocol.rs:57`.
+- **ICH:** `identity.rs` — `IchEntry` (its `node`), `IdentityChannel`, `stable_ich_id`,
+  `read_identity_directory_from_*` (its `channels`), `MSG_ICH_SET_ENABLED`; `Meta.ich` in
+  `protocol.rs`.
 - **Self-service authz pattern:** `identity.rs` — `is_authorized` (2815), `allowed_prefixes`
   `ILK_PROVISION → ["IO."]` (1762), `allowed_exacts` `ILK_REGISTER` (1798); router stamps
   `src_l2_name` (`mod.rs:975`, WAN 2848/3614).

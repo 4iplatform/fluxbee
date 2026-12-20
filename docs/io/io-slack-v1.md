@@ -170,8 +170,8 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
          instructions.
       3. Cloud reads it in `cd_get`, makes the link and guides: create, install, paste the two keys.
       4. Cloud's `put_token` gives the node's key its value.
-      5. The node connects by itself, and says which workspace it is in. The ED's address there stays in the node:
-         identity holds it as one more ICH of the ED, and the status names that ICH.
+      5. The node connects by itself, and says which workspace it is in. Identity holds the app as one more ICH of
+         the ED, with no address in it, and the ED's address there as its own identifier; the status names that ICH.
     - **To repair it,** the same way: for an app uninstalled in Slack or a key refused, the node says again what to do,
       and Cloud guides with the same screen. Whoever leaves the guide half done finds the node still waiting.
     - **Its end:** `cd_remove` retires the node, and the app stays in Slack, answering nobody, until a person deletes
@@ -217,7 +217,7 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
     - **Its contract:** no field to fill in, and one credential of type `slack` with the app's two keys, the bot's token
       and the app's. It dials out (item 11), and its messages arrive in pieces.
     - **Its status says** what a person has to do to connect it (item 10) and, once it is connected, its workspace, the
-      ICH its address is on the ED, and the channels it is in (item 9). Slack's ids stay in the node (the operator,
+      ICH of its channel on the ED, and the channels it is in (item 9). The status carries no Slack id (the operator,
       2026-12-17: *"hacia afuera queda el ICH contra ILK"*).
     - **Used as it is:** identity, which takes any type; the vault; the package's credential with several fields.
     - **New:** in the skeleton, an address that identity refuses is said in the status, and nothing is taken from the

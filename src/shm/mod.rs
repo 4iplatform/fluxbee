@@ -32,11 +32,13 @@ pub const OPA_VERSION: u32 = 1;
 pub const OPA_MAX_WASM_SIZE: usize = 4 * 1024 * 1024;
 
 pub const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// IDENTITY_VERSION = 7: `IlkEntry` gained `works_for` and `work_role`, the person an ILK works
-/// for and its role (docs/digital-executive-v1-stage-2.md §1.1), before its last 8 bytes, which
-/// are `document_hash`, a person's document's hash prefix (§1.2), all zeros until release 2C writes
-/// them. A reader refuses another version, so writer and readers change together.
-pub const IDENTITY_VERSION: u32 = 7;
+/// IDENTITY_VERSION = 8: a channel and a person's identifier are two tables
+/// (docs/ich-and-identifiers-v1.md §11.1). The channel table (`IchEntry`) lists the channels the
+/// nodes connect, each without an address; the identifier table (`IdentifierEntry`) is the lookup
+/// of a person by an identifier, and an ILK's entry reaches its own rows in it
+/// (`IlkEntry::first_identifier`). A reader refuses another version and the writer makes a region
+/// of another version again, so writer and readers change together.
+pub const IDENTITY_VERSION: u32 = 8;
 pub const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 pub const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 pub const MEMORY_MAGIC: u32 = 0x4A534D4D; // "JSMM"
@@ -67,8 +69,14 @@ pub const DEFAULT_IDENTITY_MAX_ILKS: u32 = 1_000_000;
 pub const DEFAULT_IDENTITY_MAX_TENANTS: u32 = 10_000;
 pub const DEFAULT_IDENTITY_MAX_VOCABULARY: u32 = 4_096;
 pub const DEFAULT_IDENTITY_MAX_ILK_ALIASES: u32 = 1_000_000;
+/// The longest type of a channel (`email`, `slack`, `cloud`...), in bytes.
 pub const ICH_CHANNEL_TYPE_MAX_LEN: usize = 32;
-pub const ICH_ADDRESS_MAX_LEN: usize = 256;
+/// The longest name of the node that operates a channel, in bytes.
+pub const ICH_NODE_MAX_LEN: usize = 128;
+/// The longest type of an identifier (`email`, `slack`, `phone`...), in bytes.
+pub const IDENTIFIER_TYPE_MAX_LEN: usize = 32;
+/// The longest identifier of a person (an address, a workspace and its user, a number), in bytes.
+pub const IDENTIFIER_MAX_LEN: usize = 256;
 
 pub const MATCH_EXACT: u8 = 0;
 pub const MATCH_PREFIX: u8 = 1;
@@ -105,8 +113,19 @@ pub const ILK_WORK_ROLE_CHANNEL: u8 = 2;
 pub const ILK_WORK_ROLE_AGENT: u8 = 3;
 pub const ILK_WORK_ROLE_CONNECTOR: u8 = 4;
 pub const ILK_WORK_ROLE_CAPABILITY: u8 = 5;
-pub const ICH_MAP_FLAG_OCCUPIED: u16 = 0x0001;
-pub const ICH_MAP_FLAG_TOMBSTONE: u16 = 0x0002;
+/// An identifier slot's state: in use, or one whose identifier was taken out. A lookup goes past a
+/// taken-out slot and stops at a free one (flags 0).
+pub const IDENTIFIER_FLAG_OCCUPIED: u16 = 0x0001;
+pub const IDENTIFIER_FLAG_TOMBSTONE: u16 = 0x0002;
+/// Where an identifier names its ILK (`IdentifierEntry::scope`): the whole installation, its
+/// `tenant_id` all zeros, or one tenant.
+pub const IDENTIFIER_SCOPE_INSTALLATION: u8 = 0;
+pub const IDENTIFIER_SCOPE_TENANT: u8 = 1;
+/// Who wrote an identifier (`IdentifierEntry::source`): an IO that heard the person, an edit of
+/// the person's data, or the person's registration.
+pub const IDENTIFIER_SOURCE_IO: u8 = 0;
+pub const IDENTIFIER_SOURCE_EDIT: u8 = 1;
+pub const IDENTIFIER_SOURCE_REGISTRATION: u8 = 2;
 
 pub const HEARTBEAT_STALE_MS: u64 = 30_000;
 
@@ -135,6 +154,8 @@ pub enum ShmError {
     SlotFull,
     #[error("shared memory region not trusted: owner uid {uid}, mode {mode:o}")]
     Untrusted { uid: u32, mode: u32 },
+    #[error("identity shm: the ILK is not in the region")]
+    IlkNotFound,
 }
 
 #[repr(C)]
@@ -345,14 +366,14 @@ pub struct IdentityHeader {
     pub tenant_count: u32,
     pub ilk_count: u32,
     pub ich_count: u32,
-    pub ich_mapping_count: u32,
+    pub identifier_count: u32,
     pub vocabulary_count: u32,
     pub ilk_alias_count: u32,
 
     pub max_ilks: u32,
     pub max_tenants: u32,
     pub max_ichs: u32,
-    pub max_ich_mappings: u32,
+    pub identifier_slots: u32,
     pub max_vocabulary: u32,
     pub max_ilk_aliases: u32,
 
@@ -436,8 +457,11 @@ pub struct IlkEntry {
     pub tenant_id: [u8; 16],
     pub display_name: [u8; 128],
     pub handler_node: [u8; 128],
-    pub ich_offset: u32,
-    pub ich_count: u16,
+    /// The first of this ILK's identifiers in the identifier table: its slot plus one, 0 for none.
+    /// Each row names the next one (`IdentifierEntry::next`).
+    pub first_identifier: u32,
+    /// How many identifiers this ILK has.
+    pub identifier_count: u16,
     pub _pad0: [u8; 2],
     pub role_hash: [u8; 32],
     pub skill_hashes: [[u8; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -463,33 +487,84 @@ pub struct IlkEntry {
     pub document_hash: [u8; 8],
 }
 
+/// A channel: what a node connects (a mailbox, a Slack app, Cloud's door), of the ILK that speaks
+/// through it (docs/ich-and-identifiers-v1.md §2, §5). It holds no address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct IchEntry {
     pub ich_id: [u8; 16],
+    /// The ILK that speaks through the channel: the ED its node works for, or the node itself.
     pub ilk_id: [u8; 16],
-    pub tenant_id: [u8; 16],
     pub channel_type: [u8; ICH_CHANNEL_TYPE_MAX_LEN],
-    pub address: [u8; ICH_ADDRESS_MAX_LEN],
+    /// The node that operates the channel, by its full name (`IO.x@hive`).
+    pub node: [u8; ICH_NODE_MAX_LEN],
     pub flags: u16,
-    pub owner_l2_name: [u8; 128],
-    pub is_primary: u8,
     pub enabled: u8,
     pub _pad0: [u8; 5],
     pub added_at: u64,
 }
 
+/// An identifier of a person: how a medium names them (an address, a workspace and its user, a
+/// number), in a scope (docs/ich-and-identifiers-v1.md §3). One slot of the lookup table, found
+/// from its hash (`compute_identifier_hash`); the rows of one ILK are chained from its entry
+/// (`IlkEntry::first_identifier`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct IchMappingEntry {
+pub struct IdentifierEntry {
     pub hash: u64,
-    pub channel_type: [u8; ICH_CHANNEL_TYPE_MAX_LEN],
-    pub address: [u8; ICH_ADDRESS_MAX_LEN],
-    pub ich_id: [u8; 16],
-    pub ilk_id: [u8; 16],
+    /// The identifier's type, in lower case.
+    pub id_type: [u8; IDENTIFIER_TYPE_MAX_LEN],
+    /// The identifier as it was written; a lookup ignores its case (ASCII).
+    pub identifier: [u8; IDENTIFIER_MAX_LEN],
+    /// The tenant of a tenant's scope; all zeros in the installation's.
     pub tenant_id: [u8; 16],
+    pub ilk_id: [u8; 16],
+    pub written_at: u64,
+    /// `IDENTIFIER_FLAG_*`; 0 for a free slot.
     pub flags: u16,
-    pub _reserved: [u8; 38],
+    /// `IDENTIFIER_SCOPE_*`.
+    pub scope: u8,
+    /// `IDENTIFIER_SOURCE_*`.
+    pub source: u8,
+    /// The ILK's next identifier: its slot plus one, 0 for the last.
+    pub next: u32,
+}
+
+impl IdentifierEntry {
+    /// The scope the identifier names its ILK in.
+    pub fn identifier_scope(&self) -> IdentifierScope {
+        if self.scope == IDENTIFIER_SCOPE_TENANT {
+            IdentifierScope::Tenant(self.tenant_id)
+        } else {
+            IdentifierScope::Installation
+        }
+    }
+}
+
+/// Where an identifier names its ILK: in the whole installation, or in one tenant
+/// (docs/ich-and-identifiers-v1.md §3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdentifierScope {
+    Installation,
+    Tenant([u8; 16]),
+}
+
+impl IdentifierScope {
+    /// The scope's byte in an entry (`IDENTIFIER_SCOPE_*`).
+    pub fn kind(self) -> u8 {
+        match self {
+            Self::Installation => IDENTIFIER_SCOPE_INSTALLATION,
+            Self::Tenant(_) => IDENTIFIER_SCOPE_TENANT,
+        }
+    }
+
+    /// The scope's tenant in an entry: all zeros for the installation.
+    pub fn tenant_id(self) -> [u8; 16] {
+        match self {
+            Self::Installation => [0u8; 16],
+            Self::Tenant(tenant_id) => tenant_id,
+        }
+    }
 }
 
 #[repr(C)]
@@ -519,8 +594,13 @@ const _: () = {
     assert!(std::mem::offset_of!(IlkEntry, works_for) == 1152);
     assert!(std::mem::offset_of!(IlkEntry, work_role) == 1168);
     assert!(std::mem::offset_of!(IlkEntry, document_hash) == 1176);
-    assert!(std::mem::size_of::<IchEntry>() == 488);
-    assert!(std::mem::size_of::<IchMappingEntry>() == 384);
+    // The channel and identifier tables and the two fields an ILK reaches its identifiers by,
+    // which the Rust SDK reads (go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json
+    // holds their numbers for the two copies).
+    assert!(std::mem::offset_of!(IlkEntry, first_identifier) == 292);
+    assert!(std::mem::offset_of!(IlkEntry, identifier_count) == 296);
+    assert!(std::mem::size_of::<IchEntry>() == 208);
+    assert!(std::mem::size_of::<IdentifierEntry>() == 344);
 };
 
 /// The `work_role` byte of a role's name (`conscious`, `channel`, `agent`, `connector`,
@@ -702,12 +782,21 @@ impl Default for IdentityRegionLimits {
 }
 
 impl IdentityRegionLimits {
+    /// The channels the region has room for: one for each ILK. A channel is a node's, and every
+    /// node is an ILK.
     pub fn max_ichs(self) -> u32 {
+        self.max_ilks
+    }
+
+    /// The identifiers the region is meant to hold: four for each ILK.
+    pub fn max_identifiers(self) -> u32 {
         self.max_ilks.saturating_mul(4)
     }
 
-    pub fn max_ich_mappings(self) -> u32 {
-        self.max_ichs().saturating_mul(2)
+    /// The slots of the identifier table: twice the identifiers it is meant to hold, so a lookup
+    /// finds its slot in a few steps.
+    pub fn identifier_slots(self) -> u32 {
+        self.max_identifiers().saturating_mul(2)
     }
 }
 
@@ -717,7 +806,7 @@ struct IdentityRegionLayout {
     tenant_offset: usize,
     ilk_offset: usize,
     ich_offset: usize,
-    ich_mapping_offset: usize,
+    identifier_offset: usize,
     ilk_alias_offset: usize,
     vocabulary_offset: usize,
     total_len: usize,
@@ -793,8 +882,9 @@ pub struct IdentitySnapshot {
     pub header: IdentityHeaderSnapshot,
     pub tenants: Vec<TenantEntry>,
     pub ilks: Vec<IlkEntry>,
+    /// The channels the nodes connect. A person's identifiers are not in a snapshot: one is looked
+    /// up by its key (`resolve_identifier`), an ILK's are read from its entry (`identifiers_of`).
     pub ichs: Vec<IchEntry>,
-    pub ich_mappings: Vec<IchMappingEntry>,
     pub ilk_aliases: Vec<IlkAliasEntry>,
     pub vocabulary: Vec<VocabularyEntry>,
 }
@@ -804,13 +894,13 @@ pub struct IdentityHeaderSnapshot {
     pub tenant_count: u32,
     pub ilk_count: u32,
     pub ich_count: u32,
-    pub ich_mapping_count: u32,
+    pub identifier_count: u32,
     pub vocabulary_count: u32,
     pub ilk_alias_count: u32,
     pub max_ilks: u32,
     pub max_tenants: u32,
     pub max_ichs: u32,
-    pub max_ich_mappings: u32,
+    pub identifier_slots: u32,
     pub max_vocabulary: u32,
     pub max_ilk_aliases: u32,
     pub heartbeat: u64,
@@ -948,7 +1038,7 @@ pub struct IdentityHeaderDebugState {
     pub tenant_count: u32,
     pub ilk_count: u32,
     pub ich_count: u32,
-    pub ich_mapping_count: u32,
+    pub identifier_count: u32,
     pub ilk_alias_count: u32,
     pub updated_at: u64,
     pub heartbeat: u64,
@@ -1583,6 +1673,17 @@ impl IdentityRegionWriter {
     ) -> Result<Self, ShmError> {
         validate_name(name)?;
         let layout = layout_identity(limits);
+        // A region of another version is created again, never read: its tables are laid out
+        // otherwise. `open_or_create_region_if` does it, without a word; this says it.
+        if let Some(version) =
+            identity_region_version(name).filter(|version| *version != IDENTITY_VERSION)
+        {
+            tracing::warn!(
+                shm = name,
+                "identity shm region is of version {version}; creating it again, empty, for \
+                 version {IDENTITY_VERSION}"
+            );
+        }
         // Readers lay the sections out from the header's limits, which only creation writes: a
         // region made for other limits (hive.yaml changed them) is created again, never reused.
         let reusable = |region: &[u8]| {
@@ -1627,7 +1728,7 @@ impl IdentityRegionWriter {
     }
 
     pub fn clear(&mut self) -> Result<(), ShmError> {
-        let (header, tenants, ilks, ichs, mappings, aliases, vocabulary) =
+        let (header, tenants, ilks, ichs, identifiers, aliases, vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let _write_guard = SeqlockWriteGuard::new(&header.seq);
@@ -1640,8 +1741,8 @@ impl IdentityRegionWriter {
         for entry in ichs.iter_mut() {
             *entry = empty_ich_entry();
         }
-        for entry in mappings.iter_mut() {
-            *entry = empty_ich_mapping_entry();
+        for entry in identifiers.iter_mut() {
+            *entry = empty_identifier_entry();
         }
         for entry in aliases.iter_mut() {
             *entry = empty_ilk_alias_entry();
@@ -1652,7 +1753,7 @@ impl IdentityRegionWriter {
         header.tenant_count = 0;
         header.ilk_count = 0;
         header.ich_count = 0;
-        header.ich_mapping_count = 0;
+        header.identifier_count = 0;
         header.vocabulary_count = 0;
         header.ilk_alias_count = 0;
         header.updated_at = now_epoch_ms();
@@ -1660,157 +1761,127 @@ impl IdentityRegionWriter {
         Ok(())
     }
 
-    /// Writes the region whole, its lookup mappings (`ich_mapping_entry`) included, in one write: a
-    /// reader finds it as it was or as it is now, never half written. Only the slots in use are
-    /// cleared, and they are found before the write: clearing every slot of a region sized for its
-    /// limits kept the readers out for 16 ms, and for 0.2 s after a start, past the 5 ms they wait
-    /// (FINDINGS A-467).
+    /// Writes the region whole, each ILK's identifiers included, in one write: a reader finds it as
+    /// it was or as it is now, never half written. An identifier goes in the first free slot from
+    /// its hash's, where a lookup probes for it, and its ILK's entry reaches it; an ILK's
+    /// identifiers are reached in the order given. An entry's own `first_identifier`,
+    /// `identifier_count` and `next` are not read. An identifier whose ILK is not among `ilks_src`,
+    /// or whose key an earlier one of the list brought, is left out, and a log says how many were.
+    ///
+    /// Only the slots in use are cleared, and they are found before the write: clearing every slot
+    /// of a region sized for its limits kept the readers out for 16 ms, and for 0.2 s after a
+    /// start, past the 5 ms they wait (FINDINGS A-467).
     pub fn write_snapshot_entries(
         &mut self,
         tenants_src: &[TenantEntry],
         ilks_src: &[IlkEntry],
         ichs_src: &[IchEntry],
-        mappings_src: &[IchMappingEntry],
+        identifiers_src: &[IdentifierEntry],
         aliases_src: &[IlkAliasEntry],
         vocabulary_src: &[VocabularyEntry],
     ) -> Result<(), ShmError> {
-        let max_tenants = self.layout.limits.max_tenants as usize;
-        let max_ilks = self.layout.limits.max_ilks as usize;
-        let max_ichs = self.layout.limits.max_ichs() as usize;
-        let max_ich_mappings = self.layout.limits.max_ich_mappings() as usize;
-        let max_ilk_aliases = self.layout.limits.max_ilk_aliases as usize;
-        let max_vocabulary = self.layout.limits.max_vocabulary as usize;
+        let limits = self.layout.limits;
+        for (len, max) in [
+            (tenants_src.len(), limits.max_tenants as usize),
+            (ilks_src.len(), limits.max_ilks as usize),
+            (ichs_src.len(), limits.max_ichs() as usize),
+            (identifiers_src.len(), limits.max_identifiers() as usize),
+            (aliases_src.len(), limits.max_ilk_aliases as usize),
+            (vocabulary_src.len(), limits.max_vocabulary as usize),
+        ] {
+            if len > max {
+                return Err(ShmError::ValueTooLong { len, max });
+            }
+        }
+        // The slot each ILK's entry goes in, where its identifiers are linked, and the room for
+        // the list of the ones placed: neither is made while the readers wait.
+        let ilk_slots: std::collections::HashMap<[u8; 16], usize> = ilks_src
+            .iter()
+            .enumerate()
+            .map(|(slot, entry)| (entry.ilk_id, slot))
+            .collect();
+        let mut placed: Vec<(usize, usize)> = Vec::with_capacity(identifiers_src.len());
 
-        if tenants_src.len() > max_tenants {
-            return Err(ShmError::ValueTooLong {
-                len: tenants_src.len(),
-                max: max_tenants,
-            });
-        }
-        if ilks_src.len() > max_ilks {
-            return Err(ShmError::ValueTooLong {
-                len: ilks_src.len(),
-                max: max_ilks,
-            });
-        }
-        if ichs_src.len() > max_ichs {
-            return Err(ShmError::ValueTooLong {
-                len: ichs_src.len(),
-                max: max_ichs,
-            });
-        }
-        if mappings_src.len() > max_ich_mappings {
-            return Err(ShmError::ValueTooLong {
-                len: mappings_src.len(),
-                max: max_ich_mappings,
-            });
-        }
-        if aliases_src.len() > max_ilk_aliases {
-            return Err(ShmError::ValueTooLong {
-                len: aliases_src.len(),
-                max: max_ilk_aliases,
-            });
-        }
-        if vocabulary_src.len() > max_vocabulary {
-            return Err(ShmError::ValueTooLong {
-                len: vocabulary_src.len(),
-                max: max_vocabulary,
-            });
-        }
-
-        let (header, tenants, ilks, ichs, mappings, aliases, vocabulary) =
+        let (header, tenants, ilks, ichs, identifiers, aliases, vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
 
         let old_tenants = used_slots(tenants, tenants_src.len(), |entry| entry.flags != 0);
         let old_ilks = used_slots(ilks, ilks_src.len(), |entry| entry.flags != 0);
         let old_ichs = used_slots(ichs, ichs_src.len(), |entry| entry.flags != 0);
-        let old_mappings = used_slots(mappings, 0, |entry| entry.flags != 0);
+        let old_identifiers = used_slots(identifiers, 0, |entry| entry.flags != 0);
         let old_aliases = used_slots(aliases, aliases_src.len(), |entry| entry.flags != 0);
         let old_vocabulary = used_slots(vocabulary, vocabulary_src.len(), |entry| entry.flags != 0);
 
-        let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        for slot in old_tenants {
-            tenants[slot] = empty_tenant_entry();
-        }
-        for slot in old_ilks {
-            ilks[slot] = empty_ilk_entry();
-        }
-        for slot in old_ichs {
-            ichs[slot] = empty_ich_entry();
-        }
-        for slot in old_mappings {
-            mappings[slot] = empty_ich_mapping_entry();
-        }
-        for slot in old_aliases {
-            aliases[slot] = empty_ilk_alias_entry();
-        }
-        for slot in old_vocabulary {
-            vocabulary[slot] = empty_vocabulary_entry();
-        }
-
-        tenants[..tenants_src.len()].copy_from_slice(tenants_src);
-        ilks[..ilks_src.len()].copy_from_slice(ilks_src);
-        ichs[..ichs_src.len()].copy_from_slice(ichs_src);
-        aliases[..aliases_src.len()].copy_from_slice(aliases_src);
-        vocabulary[..vocabulary_src.len()].copy_from_slice(vocabulary_src);
-        for entry in mappings_src {
-            // Each in the first free slot from its hash's, where a lookup probes for it.
-            let start = entry.hash as usize % max_ich_mappings;
-            let free = (start..max_ich_mappings)
-                .chain(0..start)
-                .find(|slot| mappings[*slot].flags == 0);
-            if let Some(slot) = free {
-                mappings[slot] = *entry;
+        let left_out = {
+            let _write_guard = SeqlockWriteGuard::new(&header.seq);
+            for slot in old_tenants {
+                tenants[slot] = empty_tenant_entry();
             }
-        }
+            for slot in old_ilks {
+                ilks[slot] = empty_ilk_entry();
+            }
+            for slot in old_ichs {
+                ichs[slot] = empty_ich_entry();
+            }
+            for slot in old_identifiers {
+                identifiers[slot] = empty_identifier_entry();
+            }
+            for slot in old_aliases {
+                aliases[slot] = empty_ilk_alias_entry();
+            }
+            for slot in old_vocabulary {
+                vocabulary[slot] = empty_vocabulary_entry();
+            }
 
-        header.tenant_count = tenants_src.len() as u32;
-        header.ilk_count = ilks_src.len() as u32;
-        header.ich_count = ichs_src.len() as u32;
-        header.ich_mapping_count = mappings_src.len() as u32;
-        header.ilk_alias_count = aliases_src.len() as u32;
-        header.vocabulary_count = vocabulary_src.len() as u32;
-        header.updated_at = now_epoch_ms();
-        header.heartbeat = header.updated_at;
+            tenants[..tenants_src.len()].copy_from_slice(tenants_src);
+            ilks[..ilks_src.len()].copy_from_slice(ilks_src);
+            ichs[..ichs_src.len()].copy_from_slice(ichs_src);
+            aliases[..aliases_src.len()].copy_from_slice(aliases_src);
+            vocabulary[..vocabulary_src.len()].copy_from_slice(vocabulary_src);
+            for ilk in ilks[..ilks_src.len()].iter_mut() {
+                ilk.first_identifier = 0;
+                ilk.identifier_count = 0;
+            }
+            // Each in its slot: the first of the list to bring a key holds it.
+            for entry in identifiers_src {
+                let Some(ilk_slot) = ilk_slots.get(&entry.ilk_id) else {
+                    continue;
+                };
+                if let IdentifierSlot::Free(slot) = find_identifier_slot(identifiers, entry) {
+                    identifiers[slot] = *entry;
+                    identifiers[slot].flags = IDENTIFIER_FLAG_OCCUPIED;
+                    placed.push((*ilk_slot, slot));
+                }
+            }
+            // Then from the last to the first, each put at the head of its ILK's chain: the chain
+            // is in the order given.
+            for (ilk_slot, slot) in placed.iter().rev() {
+                link_at_head(identifiers, *slot, &mut ilks[*ilk_slot]);
+            }
+
+            header.tenant_count = tenants_src.len() as u32;
+            header.ilk_count = ilks_src.len() as u32;
+            header.ich_count = ichs_src.len() as u32;
+            header.identifier_count = placed.len() as u32;
+            header.ilk_alias_count = aliases_src.len() as u32;
+            header.vocabulary_count = vocabulary_src.len() as u32;
+            header.updated_at = now_epoch_ms();
+            header.heartbeat = header.updated_at;
+            identifiers_src.len() - placed.len()
+        };
+        if left_out > 0 {
+            tracing::warn!(
+                left_out,
+                "identity shm: identifiers left out of the region; their ILK is not in it, or an \
+                 earlier one holds their key"
+            );
+        }
         Ok(())
     }
 
-    pub fn upsert_ich_mapping(
-        &mut self,
-        channel_type: &str,
-        address: &str,
-        ich_id: [u8; 16],
-        ilk_id: [u8; 16],
-        tenant_id: [u8; 16],
-    ) -> Result<(), ShmError> {
-        check_ich_key(channel_type, address)?;
-        let (header, _tenants, _ilks, _ichs, mappings, _aliases, _vocabulary) =
-            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
-                .ok_or(ShmError::InvalidHeader)?;
-        let hash = compute_ich_hash(channel_type, address, tenant_id);
-        let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        let result = upsert_ich_mapping_entry(
-            mappings,
-            hash,
-            channel_type,
-            address,
-            ich_id,
-            ilk_id,
-            tenant_id,
-        );
-        if let Ok(inserted) = result {
-            if inserted {
-                header.ich_mapping_count = header.ich_mapping_count.saturating_add(1);
-            }
-            header.updated_at = now_epoch_ms();
-            header.heartbeat = header.updated_at;
-        }
-        result.map(|_| ())
-    }
-
     pub fn upsert_tenant_entry(&mut self, entry: TenantEntry) -> Result<(), ShmError> {
-        let (header, tenants, _ilks, _ichs, _mappings, _aliases, _vocabulary) =
+        let (header, tenants, _ilks, _ichs, _identifiers, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let used = header.tenant_count as usize;
@@ -1834,8 +1905,10 @@ impl IdentityRegionWriter {
         Ok(())
     }
 
-    pub fn upsert_ilk_entry(&mut self, entry: IlkEntry) -> Result<(), ShmError> {
-        let (header, _tenants, ilks, _ichs, _mappings, _aliases, _vocabulary) =
+    /// Writes an ILK's entry. One already in the region keeps its `created_at` and its identifiers,
+    /// which `replace_identifiers_for_ilk` alone changes; a new one has none.
+    pub fn upsert_ilk_entry(&mut self, mut entry: IlkEntry) -> Result<(), ShmError> {
+        let (header, _tenants, ilks, _ichs, _identifiers, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let used = header.ilk_count as usize;
@@ -1845,10 +1918,13 @@ impl IdentityRegionWriter {
         }
         let _write_guard = SeqlockWriteGuard::new(&header.seq);
         if let Some(idx) = find_ilk_entry_index(&ilks[..used], entry.ilk_id) {
-            let created_at = ilks[idx].created_at;
+            entry.created_at = ilks[idx].created_at;
+            entry.first_identifier = ilks[idx].first_identifier;
+            entry.identifier_count = ilks[idx].identifier_count;
             ilks[idx] = entry;
-            ilks[idx].created_at = created_at;
         } else if used < max {
+            entry.first_identifier = 0;
+            entry.identifier_count = 0;
             ilks[used] = entry;
             header.ilk_count = header.ilk_count.saturating_add(1);
         } else {
@@ -1859,185 +1935,150 @@ impl IdentityRegionWriter {
         Ok(())
     }
 
+    /// Takes an ILK out of the region whole: its entry, its identifiers and its channels. Whether
+    /// it was in it.
     pub fn remove_ilk_entry(&mut self, ilk_id: [u8; 16]) -> Result<bool, ShmError> {
-        let (header, _tenants, ilks, _ichs, _mappings, _aliases, _vocabulary) =
+        let (header, _tenants, ilks, ichs, identifiers, _aliases, _vocabulary) =
+            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
+                .ok_or(ShmError::InvalidHeader)?;
+        let used = header.ilk_count as usize;
+        let used_ichs = header.ich_count as usize;
+        if used > self.layout.limits.max_ilks as usize
+            || used_ichs > self.layout.limits.max_ichs() as usize
+        {
+            return Err(ShmError::InvalidHeader);
+        }
+        let Some(slot) = find_ilk_entry_index(&ilks[..used], ilk_id) else {
+            return Ok(false);
+        };
+        let _write_guard = SeqlockWriteGuard::new(&header.seq);
+        let taken_out = take_identifiers_out(identifiers, &mut ilks[slot]);
+        header.identifier_count = header.identifier_count.saturating_sub(taken_out);
+        header.ich_count = remove_ich_entries_of(&mut ichs[..used_ichs], ilk_id) as u32;
+        remove_compact_ilk_entry(header, ilks, ilk_id);
+        header.updated_at = now_epoch_ms();
+        header.heartbeat = header.updated_at;
+        Ok(true)
+    }
+
+    /// Sets an ILK's channels: the ones the list holds for it are taken out and `entries` added,
+    /// each as this ILK's.
+    pub fn replace_ich_entries_for_ilk(
+        &mut self,
+        ilk_id: [u8; 16],
+        entries: &[IchEntry],
+    ) -> Result<(), ShmError> {
+        let (header, _tenants, _ilks, ichs, _identifiers, _aliases, _vocabulary) =
+            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
+                .ok_or(ShmError::InvalidHeader)?;
+        let max_ichs = self.layout.limits.max_ichs() as usize;
+        let used = header.ich_count as usize;
+        if used > max_ichs {
+            return Err(ShmError::InvalidHeader);
+        }
+        let held = ichs[..used]
+            .iter()
+            .filter(|entry| entry.ilk_id == ilk_id)
+            .count();
+        if used - held + entries.len() > max_ichs {
+            return Err(ShmError::SlotFull);
+        }
+        let _write_guard = SeqlockWriteGuard::new(&header.seq);
+        let mut used = remove_ich_entries_of(&mut ichs[..used], ilk_id);
+        for entry in entries {
+            ichs[used] = *entry;
+            ichs[used].ilk_id = ilk_id;
+            used += 1;
+        }
+        header.ich_count = used as u32;
+        header.updated_at = now_epoch_ms();
+        header.heartbeat = header.updated_at;
+        Ok(())
+    }
+
+    /// Sets an ILK's identifiers: the ones its entry reaches are taken out and `entries` put in,
+    /// reached in their order, each as this ILK's. A key another ILK held passes to this one. The
+    /// ILK's entry must be in the region (`ShmError::IlkNotFound`).
+    pub fn replace_identifiers_for_ilk(
+        &mut self,
+        ilk_id: [u8; 16],
+        entries: &[IdentifierEntry],
+    ) -> Result<(), ShmError> {
+        let (header, _tenants, ilks, _ichs, identifiers, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let used = header.ilk_count as usize;
         if used > self.layout.limits.max_ilks as usize {
             return Err(ShmError::InvalidHeader);
         }
+        let ilks = &mut ilks[..used];
+        let ilk_slot = find_ilk_entry_index(ilks, ilk_id).ok_or(ShmError::IlkNotFound)?;
         let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        let removed = remove_compact_ilk_entry(header, ilks, ilk_id);
-        if removed {
-            header.updated_at = now_epoch_ms();
-            header.heartbeat = header.updated_at;
-        }
-        Ok(removed)
-    }
-
-    pub fn replace_ich_entries_for_ilk(
-        &mut self,
-        ilk_id: [u8; 16],
-        entries: &[IchEntry],
-    ) -> Result<(), ShmError> {
-        let (header, _tenants, ilks, ichs, _mappings, _aliases, _vocabulary) =
-            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
-                .ok_or(ShmError::InvalidHeader)?;
-        let max_ichs = self.layout.limits.max_ichs() as usize;
-        let mut used = header.ich_count as usize;
-        if used > max_ichs {
-            return Err(ShmError::InvalidHeader);
-        }
-        let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        let mut idx = 0usize;
-        while idx < used {
-            if ichs[idx].flags & FLAG_ACTIVE != 0 && ichs[idx].ilk_id == ilk_id {
-                used -= 1;
-                if idx != used {
-                    ichs[idx] = ichs[used];
-                }
-                ichs[used] = empty_ich_entry();
-                continue;
-            }
-            idx += 1;
-        }
-        if used + entries.len() > max_ichs {
-            return Err(ShmError::SlotFull);
-        }
-        for (offset, entry) in entries.iter().enumerate() {
-            ichs[used + offset] = *entry;
-        }
-        used += entries.len();
-        header.ich_count = used as u32;
-        reindex_ilk_channel_layout(&mut ilks[..header.ilk_count as usize], &ichs[..used]);
+        let taken_out = take_identifiers_out(identifiers, &mut ilks[ilk_slot]);
+        header.identifier_count = header.identifier_count.saturating_sub(taken_out);
+        let result = put_identifiers(header, identifiers, ilks, ilk_slot, entries);
         header.updated_at = now_epoch_ms();
         header.heartbeat = header.updated_at;
-        Ok(())
+        result
     }
 
+    /// Adds a new ILK with its identifiers in one write, the fast path of a first contact. The ILK
+    /// must not be in the region yet.
     pub fn provision_temporary_ilk(
         &mut self,
         mut ilk: IlkEntry,
-        ich_entries: &[IchEntry],
+        entries: &[IdentifierEntry],
     ) -> Result<(), ShmError> {
-        let (header, _tenants, ilks, ichs, mappings, _aliases, _vocabulary) =
+        let (header, _tenants, ilks, _ichs, identifiers, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
-        let used_ilks = header.ilk_count as usize;
-        let used_ichs = header.ich_count as usize;
+        let used = header.ilk_count as usize;
         let max_ilks = self.layout.limits.max_ilks as usize;
-        let max_ichs = self.layout.limits.max_ichs() as usize;
-        if used_ilks > max_ilks || used_ichs > max_ichs {
+        if used > max_ilks {
             return Err(ShmError::InvalidHeader);
         }
-        if used_ilks >= max_ilks || used_ichs + ich_entries.len() > max_ichs {
+        if used >= max_ilks {
             return Err(ShmError::SlotFull);
         }
-        if find_ilk_entry_index(&ilks[..used_ilks], ilk.ilk_id).is_some() {
+        if find_ilk_entry_index(&ilks[..used], ilk.ilk_id).is_some() {
             return Err(ShmError::InvalidHeader);
         }
 
         let ilk_uuid = Uuid::from_bytes(ilk.ilk_id);
-        let seq_before = header.seq.load(Ordering::Acquire);
         let write_started = Instant::now();
-        let (seq_after_begin, mapping_result) = {
+        let result = {
             let _write_guard = SeqlockWriteGuard::new(&header.seq);
-            let seq_after_begin = header.seq.load(Ordering::Acquire);
-            let ich_offset = used_ichs as u32;
-            for (offset, entry) in ich_entries.iter().enumerate() {
-                ichs[used_ichs + offset] = *entry;
-            }
-            header.ich_count = header.ich_count.saturating_add(ich_entries.len() as u32);
-
-            ilk.ich_offset = ich_offset;
-            ilk.ich_count = ich_entries.len().min(u16::MAX as usize) as u16;
-            ilks[used_ilks] = ilk;
+            ilk.first_identifier = 0;
+            ilk.identifier_count = 0;
+            ilks[used] = ilk;
             header.ilk_count = header.ilk_count.saturating_add(1);
-
-            let mapping_result = (|| -> Result<(), ShmError> {
-                for entry in ich_entries {
-                    let channel_type = fixed_str(&entry.channel_type);
-                    let address = fixed_str(&entry.address);
-                    if channel_type.is_empty() || address.is_empty() {
-                        continue;
-                    }
-                    // Keyed by the channel's scope, which the channel entry carries; the ILK
-                    // entry carries the tenant it is charged to (docs/ilk-tenant-model-v1.md).
-                    let inserted = upsert_ich_mapping_entry(
-                        mappings,
-                        compute_ich_hash(&channel_type, &address, entry.tenant_id),
-                        &channel_type,
-                        &address,
-                        entry.ich_id,
-                        entry.ilk_id,
-                        entry.tenant_id,
-                    )?;
-                    if inserted {
-                        header.ich_mapping_count = header.ich_mapping_count.saturating_add(1);
-                    }
-                }
-                Ok(())
-            })();
-
+            let result = put_identifiers(header, identifiers, &mut ilks[..=used], used, entries);
             header.updated_at = now_epoch_ms();
             header.heartbeat = header.updated_at;
-            (seq_after_begin, mapping_result)
+            result
         };
-        let seq_after_end = header.seq.load(Ordering::Acquire);
-        tracing::info!(
-            ilk_id = %ilk_uuid,
-            seq_before,
-            seq_after_begin,
-            seq_after_end,
-            used_ilks,
-            used_ichs,
-            new_ilk_count = header.ilk_count,
-            new_ich_count = header.ich_count,
-            new_mapping_count = header.ich_mapping_count,
-            elapsed_us = write_started.elapsed().as_micros() as u64,
-            "identity shm provision_temporary_ilk completed"
-        );
-        if let Err(err) = mapping_result {
-            tracing::warn!(
+        match &result {
+            Ok(()) => tracing::info!(
                 ilk_id = %ilk_uuid,
-                ich_count = ich_entries.len(),
-                seq_after_end,
+                identifiers = entries.len(),
+                new_ilk_count = header.ilk_count,
+                new_identifier_count = header.identifier_count,
+                elapsed_us = write_started.elapsed().as_micros() as u64,
+                "identity shm provision_temporary_ilk completed"
+            ),
+            Err(err) => tracing::warn!(
+                ilk_id = %ilk_uuid,
+                identifiers = entries.len(),
                 elapsed_us = write_started.elapsed().as_micros() as u64,
                 error = %err,
-                "identity shm provision mapping update failed"
-            );
-            return Err(err);
+                "identity shm provision identifier update failed"
+            ),
         }
-        Ok(())
-    }
-
-    /// Takes an ILK's lookups out of the mapping table. Its slots are found before the write, and each
-    /// is left as a removed one, not as a free one: a lookup stops at a free slot, and would miss an
-    /// entry placed past it (FINDINGS A-467).
-    pub fn clear_ich_mappings_for_ilk(&mut self, ilk_id: [u8; 16]) -> Result<u32, ShmError> {
-        let (header, _tenants, _ilks, _ichs, mappings, _aliases, _vocabulary) =
-            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
-                .ok_or(ShmError::InvalidHeader)?;
-        let slots = used_slots(mappings, 0, |entry| {
-            entry.flags & ICH_MAP_FLAG_OCCUPIED != 0 && entry.ilk_id == ilk_id
-        });
-        let removed = slots.len() as u32;
-        let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        for slot in slots {
-            mappings[slot] = empty_ich_mapping_entry();
-            mappings[slot].flags = ICH_MAP_FLAG_TOMBSTONE;
-        }
-        if removed > 0 {
-            header.ich_mapping_count = header.ich_mapping_count.saturating_sub(removed);
-            header.updated_at = now_epoch_ms();
-            header.heartbeat = header.updated_at;
-        }
-        Ok(removed)
+        result
     }
 
     pub fn upsert_ilk_alias_entry(&mut self, entry: IlkAliasEntry) -> Result<(), ShmError> {
-        let (header, _tenants, _ilks, _ichs, _mappings, aliases, _vocabulary) =
+        let (header, _tenants, _ilks, _ichs, _identifiers, aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let used = header.ilk_alias_count as usize;
@@ -2060,7 +2101,7 @@ impl IdentityRegionWriter {
     }
 
     pub fn remove_ilk_alias_entry(&mut self, old_ilk_id: [u8; 16]) -> Result<bool, ShmError> {
-        let (header, _tenants, _ilks, _ichs, _mappings, aliases, _vocabulary) =
+        let (header, _tenants, _ilks, _ichs, _identifiers, aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
         let used = header.ilk_alias_count as usize;
@@ -2076,41 +2117,23 @@ impl IdentityRegionWriter {
         Ok(removed)
     }
 
-    pub fn remove_ich_mapping(
-        &mut self,
-        channel_type: &str,
-        address: &str,
-        tenant_id: [u8; 16],
-    ) -> Result<bool, ShmError> {
-        let (header, _tenants, _ilks, _ichs, mappings, _aliases, _vocabulary) =
-            identity_header_and_entries_mut(&mut self.mmap, &self.layout)
-                .ok_or(ShmError::InvalidHeader)?;
-        let hash = compute_ich_hash(channel_type, address, tenant_id);
-        let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        let removed = remove_ich_mapping_entry(mappings, hash, channel_type, address, tenant_id);
-        if removed {
-            header.ich_mapping_count = header.ich_mapping_count.saturating_sub(1);
-            header.updated_at = now_epoch_ms();
-            header.heartbeat = header.updated_at;
-        }
-        Ok(removed)
+    /// The ILK an identifier names in a scope; `None` when nobody holds it there.
+    pub fn resolve_identifier(
+        &self,
+        id_type: &str,
+        identifier: &str,
+        scope: IdentifierScope,
+    ) -> Option<[u8; 16]> {
+        let header = self.header_ref()?;
+        let key = identifier_entry(id_type, identifier, scope, [0u8; 16], 0, 0).ok()?;
+        resolve_identifier_from_region(header, self.mmap.as_ref(), &self.layout, &key)
     }
 
-    pub fn resolve_ich_mapping(
-        &self,
-        channel_type: &str,
-        address: &str,
-        tenant_id: [u8; 16],
-    ) -> Option<([u8; 16], [u8; 16])> {
+    /// An ILK's identifiers, in the order its entry reaches them; `None` when the region could not
+    /// be read.
+    pub fn identifiers_of(&self, ilk_id: [u8; 16]) -> Option<Vec<IdentifierEntry>> {
         let header = self.header_ref()?;
-        resolve_ich_mapping_from_region(
-            header,
-            self.mmap.as_ref(),
-            &self.layout,
-            channel_type,
-            address,
-            tenant_id,
-        )
+        identifiers_of_from_region(header, self.mmap.as_ref(), &self.layout, ilk_id)
     }
 
     fn header_ref(&self) -> Option<&IdentityHeader> {
@@ -2182,21 +2205,23 @@ impl IdentityRegionReader {
         Some(identity_debug_state_from_header(header))
     }
 
-    pub fn resolve_ich_mapping(
+    /// The ILK an identifier names in a scope; `None` when nobody holds it there.
+    pub fn resolve_identifier(
         &self,
-        channel_type: &str,
-        address: &str,
-        tenant_id: [u8; 16],
-    ) -> Option<([u8; 16], [u8; 16])> {
+        id_type: &str,
+        identifier: &str,
+        scope: IdentifierScope,
+    ) -> Option<[u8; 16]> {
         let header = self.header_ref()?;
-        resolve_ich_mapping_from_region(
-            header,
-            self.mmap.as_ref(),
-            &self.layout,
-            channel_type,
-            address,
-            tenant_id,
-        )
+        let key = identifier_entry(id_type, identifier, scope, [0u8; 16], 0, 0).ok()?;
+        resolve_identifier_from_region(header, self.mmap.as_ref(), &self.layout, &key)
+    }
+
+    /// An ILK's identifiers, in the order its entry reaches them; `None` when the region could not
+    /// be read.
+    pub fn identifiers_of(&self, ilk_id: [u8; 16]) -> Option<Vec<IdentifierEntry>> {
+        let header = self.header_ref()?;
+        identifiers_of_from_region(header, self.mmap.as_ref(), &self.layout, ilk_id)
     }
 
     fn header_ref(&self) -> Option<&IdentityHeader> {
@@ -2425,29 +2450,32 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-pub fn compute_ich_hash(channel_type: &str, address: &str, tenant_id: [u8; 16]) -> u64 {
-    // FNV-1a 64-bit, deterministic across processes/hives.
+/// The hash an identifier is found by: its type, the identifier and its scope, the two texts in
+/// lower case (ASCII), so a lookup ignores the case an identifier was written in. FNV-1a 64-bit,
+/// the same in every process and hive. Its copy is the Rust SDK's
+/// (crates/fluxbee_sdk/src/identity.rs); go/fluxbee-go-sdk/testdata/identity_layout/
+/// identifier_entry.json holds values both must give.
+pub fn compute_identifier_hash(id_type: &str, identifier: &str, scope: IdentifierScope) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const FNV_PRIME: u64 = 0x100000001b3;
 
     let mut hash = FNV_OFFSET_BASIS;
-    for b in channel_type.as_bytes() {
-        hash ^= *b as u64;
+    let mut feed = |byte: u8| {
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);
+    };
+    for byte in id_type.bytes() {
+        feed(byte.to_ascii_lowercase());
     }
-    // Delimiter to avoid ambiguous concatenations.
-    hash ^= 0xff;
-    hash = hash.wrapping_mul(FNV_PRIME);
-    for b in address.as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+    // A delimiter after each text, so no two keys run together into the same bytes.
+    feed(0xff);
+    for byte in identifier.bytes() {
+        feed(byte.to_ascii_lowercase());
     }
-    // Second delimiter + tenant_id bytes.
-    hash ^= 0xfe;
-    hash = hash.wrapping_mul(FNV_PRIME);
-    for b in tenant_id {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+    feed(0xfe);
+    feed(scope.kind());
+    for byte in scope.tenant_id() {
+        feed(byte);
     }
     hash
 }
@@ -2537,7 +2565,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let max_tenants = limits.max_tenants as usize;
     let max_ilks = limits.max_ilks as usize;
     let max_ichs = limits.max_ichs() as usize;
-    let max_ich_mappings = limits.max_ich_mappings() as usize;
+    let identifier_slots = limits.identifier_slots() as usize;
     let max_ilk_aliases = limits.max_ilk_aliases as usize;
     let max_vocabulary = limits.max_vocabulary as usize;
 
@@ -2545,7 +2573,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let tenant_size = size_of::<TenantEntry>() * max_tenants;
     let ilk_size = size_of::<IlkEntry>() * max_ilks;
     let ich_size = size_of::<IchEntry>() * max_ichs;
-    let mapping_size = size_of::<IchMappingEntry>() * max_ich_mappings;
+    let identifier_size = size_of::<IdentifierEntry>() * identifier_slots;
     let alias_size = size_of::<IlkAliasEntry>() * max_ilk_aliases;
     let vocabulary_size = size_of::<VocabularyEntry>() * max_vocabulary;
 
@@ -2553,8 +2581,8 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
     let tenant_offset = align_up(header_offset + header_size, REGION_ALIGNMENT);
     let ilk_offset = align_up(tenant_offset + tenant_size, REGION_ALIGNMENT);
     let ich_offset = align_up(ilk_offset + ilk_size, REGION_ALIGNMENT);
-    let ich_mapping_offset = align_up(ich_offset + ich_size, REGION_ALIGNMENT);
-    let ilk_alias_offset = align_up(ich_mapping_offset + mapping_size, REGION_ALIGNMENT);
+    let identifier_offset = align_up(ich_offset + ich_size, REGION_ALIGNMENT);
+    let ilk_alias_offset = align_up(identifier_offset + identifier_size, REGION_ALIGNMENT);
     let vocabulary_offset = align_up(ilk_alias_offset + alias_size, REGION_ALIGNMENT);
     let total_len = align_up(vocabulary_offset + vocabulary_size, REGION_ALIGNMENT);
 
@@ -2563,7 +2591,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
         tenant_offset,
         ilk_offset,
         ich_offset,
-        ich_mapping_offset,
+        identifier_offset,
         ilk_alias_offset,
         vocabulary_offset,
         total_len,
@@ -2803,8 +2831,6 @@ fn is_opa_region_valid(mmap: &[u8]) -> bool {
     header_ref::<OpaHeader>(mmap, 0).is_some_and(|header| header.version == OPA_VERSION)
 }
 
-/// Whether `mmap` is an identity region whose header records `limits`, the ones its sections
-/// were laid out with.
 /// The limits an identity region's header records, the ones its sections were laid out with;
 /// `None` when `mmap` is not an identity region or its header is inconsistent.
 fn identity_region_limits(mmap: &[u8]) -> Option<IdentityRegionLimits> {
@@ -2817,8 +2843,33 @@ fn identity_region_limits(mmap: &[u8]) -> Option<IdentityRegionLimits> {
     };
     let consistent = header.magic == IDENTITY_MAGIC
         && header.max_ichs == limits.max_ichs()
-        && header.max_ich_mappings == limits.max_ich_mappings();
+        && header.identifier_slots == limits.identifier_slots();
     consistent.then_some(limits)
+}
+
+/// The version of the identity region `name`, if there is one: read before the region is opened
+/// to write, to say that one of another version is created again.
+fn identity_region_version(name: &str) -> Option<u32> {
+    let cstr = CString::new(name).ok()?;
+    let fd = shm_open(
+        cstr.as_c_str(),
+        OFlag::O_RDONLY,
+        nix::sys::stat::Mode::empty(),
+    )
+    .ok()?;
+    let stat = fstat(fd.as_raw_fd()).ok()?;
+    let header_len = size_of::<IdentityHeader>();
+    if stat.st_size < header_len as i64 {
+        return None;
+    }
+    let mmap = unsafe {
+        MmapOptions::new()
+            .len(header_len)
+            .map(fd.as_raw_fd())
+            .ok()?
+    };
+    let header = header_ref::<IdentityHeader>(mmap.as_ref(), 0)?;
+    (header.magic == IDENTITY_MAGIC).then_some(header.version)
 }
 
 fn initialize_router_header(
@@ -2924,14 +2975,14 @@ fn initialize_identity_header(
         header.tenant_count = 0;
         header.ilk_count = 0;
         header.ich_count = 0;
-        header.ich_mapping_count = 0;
+        header.identifier_count = 0;
         header.vocabulary_count = 0;
         header.ilk_alias_count = 0;
 
         header.max_ilks = limits.max_ilks;
         header.max_tenants = limits.max_tenants;
         header.max_ichs = limits.max_ichs();
-        header.max_ich_mappings = limits.max_ich_mappings();
+        header.identifier_slots = limits.identifier_slots();
         header.max_vocabulary = limits.max_vocabulary;
         header.max_ilk_aliases = limits.max_ilk_aliases;
 
@@ -3185,7 +3236,7 @@ fn read_identity_snapshot(
                 tenant_count = header.tenant_count,
                 ilk_count = header.ilk_count,
                 ich_count = header.ich_count,
-                ich_mapping_count = header.ich_mapping_count,
+                identifier_count = header.identifier_count,
                 ilk_alias_count = header.ilk_alias_count,
                 "identity shm read timed out under seqlock"
             );
@@ -3203,21 +3254,21 @@ fn read_identity_snapshot(
         let tenant_count = header.tenant_count as usize;
         let ilk_count = header.ilk_count as usize;
         let ich_count = header.ich_count as usize;
-        let ich_mapping_count = header.ich_mapping_count as usize;
+        let identifier_count = header.identifier_count as usize;
         let vocabulary_count = header.vocabulary_count as usize;
         let ilk_alias_count = header.ilk_alias_count as usize;
 
         let max_tenants = layout.limits.max_tenants as usize;
         let max_ilks = layout.limits.max_ilks as usize;
         let max_ichs = layout.limits.max_ichs() as usize;
-        let max_ich_mappings = layout.limits.max_ich_mappings() as usize;
+        let identifier_slots = layout.limits.identifier_slots() as usize;
         let max_vocabulary = layout.limits.max_vocabulary as usize;
         let max_ilk_aliases = layout.limits.max_ilk_aliases as usize;
 
         if tenant_count > max_tenants
             || ilk_count > max_ilks
             || ich_count > max_ichs
-            || ich_mapping_count > max_ich_mappings
+            || identifier_count > identifier_slots
             || vocabulary_count > max_vocabulary
             || ilk_alias_count > max_ilk_aliases
         {
@@ -3230,9 +3281,6 @@ fn read_identity_snapshot(
             .ok_or(ShmError::InvalidHeader)?;
         let ichs = read_slice::<IchEntry>(mmap, layout.ich_offset, max_ichs)
             .ok_or(ShmError::InvalidHeader)?;
-        let ich_mappings =
-            read_slice::<IchMappingEntry>(mmap, layout.ich_mapping_offset, max_ich_mappings)
-                .ok_or(ShmError::InvalidHeader)?;
         let ilk_aliases =
             read_slice::<IlkAliasEntry>(mmap, layout.ilk_alias_offset, max_ilk_aliases)
                 .ok_or(ShmError::InvalidHeader)?;
@@ -3240,30 +3288,11 @@ fn read_identity_snapshot(
             read_slice::<VocabularyEntry>(mmap, layout.vocabulary_offset, max_vocabulary)
                 .ok_or(ShmError::InvalidHeader)?;
 
-        let mut tenant_snapshot = Vec::with_capacity(tenant_count);
-        for entry in tenants.iter().take(tenant_count) {
-            tenant_snapshot.push(*entry);
-        }
-        let mut ilk_snapshot = Vec::with_capacity(ilk_count);
-        for entry in ilks.iter().take(ilk_count) {
-            ilk_snapshot.push(*entry);
-        }
-        let mut ich_snapshot = Vec::with_capacity(ich_count);
-        for entry in ichs.iter().take(ich_count) {
-            ich_snapshot.push(*entry);
-        }
-        let mut mapping_snapshot = Vec::with_capacity(ich_mapping_count);
-        for entry in ich_mappings.iter().take(ich_mapping_count) {
-            mapping_snapshot.push(*entry);
-        }
-        let mut alias_snapshot = Vec::with_capacity(ilk_alias_count);
-        for entry in ilk_aliases.iter().take(ilk_alias_count) {
-            alias_snapshot.push(*entry);
-        }
-        let mut vocabulary_snapshot = Vec::with_capacity(vocabulary_count);
-        for entry in vocabulary.iter().take(vocabulary_count) {
-            vocabulary_snapshot.push(*entry);
-        }
+        let tenant_snapshot = tenants[..tenant_count].to_vec();
+        let ilk_snapshot = ilks[..ilk_count].to_vec();
+        let ich_snapshot = ichs[..ich_count].to_vec();
+        let alias_snapshot = ilk_aliases[..ilk_alias_count].to_vec();
+        let vocabulary_snapshot = vocabulary[..vocabulary_count].to_vec();
 
         atomic::fence(Ordering::Acquire);
         let s2 = header.seq.load(Ordering::Acquire);
@@ -3273,13 +3302,13 @@ fn read_identity_snapshot(
                     tenant_count: header.tenant_count,
                     ilk_count: header.ilk_count,
                     ich_count: header.ich_count,
-                    ich_mapping_count: header.ich_mapping_count,
+                    identifier_count: header.identifier_count,
                     vocabulary_count: header.vocabulary_count,
                     ilk_alias_count: header.ilk_alias_count,
                     max_ilks: header.max_ilks,
                     max_tenants: header.max_tenants,
                     max_ichs: header.max_ichs,
-                    max_ich_mappings: header.max_ich_mappings,
+                    identifier_slots: header.identifier_slots,
                     max_vocabulary: header.max_vocabulary,
                     max_ilk_aliases: header.max_ilk_aliases,
                     heartbeat: header.heartbeat,
@@ -3288,7 +3317,6 @@ fn read_identity_snapshot(
                 tenants: tenant_snapshot,
                 ilks: ilk_snapshot,
                 ichs: ich_snapshot,
-                ich_mappings: mapping_snapshot,
                 ilk_aliases: alias_snapshot,
                 vocabulary: vocabulary_snapshot,
             });
@@ -3298,14 +3326,13 @@ fn read_identity_snapshot(
     }
 }
 
-fn resolve_ich_mapping_from_region(
+/// The ILK that holds `key`'s identifier in its scope, read while no write is under way.
+fn resolve_identifier_from_region(
     header: &IdentityHeader,
     mmap: &[u8],
     layout: &IdentityRegionLayout,
-    channel_type: &str,
-    address: &str,
-    tenant_id: [u8; 16],
-) -> Option<([u8; 16], [u8; 16])> {
+    key: &IdentifierEntry,
+) -> Option<[u8; 16]> {
     let start = Instant::now();
     loop {
         if start.elapsed() > Duration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
@@ -3317,16 +3344,57 @@ fn resolve_ich_mapping_from_region(
             continue;
         }
         atomic::fence(Ordering::Acquire);
-        let mappings = read_slice::<IchMappingEntry>(
+        let identifiers = read_slice::<IdentifierEntry>(
             mmap,
-            layout.ich_mapping_offset,
-            layout.limits.max_ich_mappings() as usize,
+            layout.identifier_offset,
+            layout.limits.identifier_slots() as usize,
         )?;
-        let resolved = resolve_ich_mapping_from_entries(mappings, channel_type, address, tenant_id);
+        let resolved = match find_identifier_slot(identifiers, key) {
+            IdentifierSlot::Held(slot) => Some(identifiers[slot].ilk_id),
+            IdentifierSlot::Free(_) | IdentifierSlot::Full => None,
+        };
         atomic::fence(Ordering::Acquire);
         let s2 = header.seq.load(Ordering::Acquire);
         if s1 == s2 {
             return resolved;
+        }
+    }
+}
+
+/// An ILK's identifiers, in the order its entry reaches them, read while no write is under way;
+/// none for an ILK the region does not hold.
+fn identifiers_of_from_region(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+) -> Option<Vec<IdentifierEntry>> {
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
+            return None;
+        }
+        let s1 = header.seq.load(Ordering::Acquire);
+        if s1 & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
+        atomic::fence(Ordering::Acquire);
+        let max_ilks = layout.limits.max_ilks as usize;
+        let ilk_count = (header.ilk_count as usize).min(max_ilks);
+        let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, max_ilks)?;
+        let identifiers = read_slice::<IdentifierEntry>(
+            mmap,
+            layout.identifier_offset,
+            layout.limits.identifier_slots() as usize,
+        )?;
+        let found = find_ilk_entry_index(&ilks[..ilk_count], ilk_id)
+            .map(|slot| identifier_chain(identifiers, &ilks[slot]))
+            .unwrap_or_default();
+        atomic::fence(Ordering::Acquire);
+        let s2 = header.seq.load(Ordering::Acquire);
+        if s1 == s2 {
+            return Some(found);
         }
     }
 }
@@ -3538,7 +3606,7 @@ fn identity_header_and_entries_mut<'a>(
     &'a mut [TenantEntry],
     &'a mut [IlkEntry],
     &'a mut [IchEntry],
-    &'a mut [IchMappingEntry],
+    &'a mut [IdentifierEntry],
     &'a mut [IlkAliasEntry],
     &'a mut [VocabularyEntry],
 )> {
@@ -3546,14 +3614,14 @@ fn identity_header_and_entries_mut<'a>(
     let tenants_offset = layout.tenant_offset;
     let ilks_offset = layout.ilk_offset;
     let ichs_offset = layout.ich_offset;
-    let mappings_offset = layout.ich_mapping_offset;
+    let identifiers_offset = layout.identifier_offset;
     let aliases_offset = layout.ilk_alias_offset;
     let vocabulary_offset = layout.vocabulary_offset;
 
     let max_tenants = layout.limits.max_tenants as usize;
     let max_ilks = layout.limits.max_ilks as usize;
     let max_ichs = layout.limits.max_ichs() as usize;
-    let max_ich_mappings = layout.limits.max_ich_mappings() as usize;
+    let identifier_slots = layout.limits.identifier_slots() as usize;
     let max_ilk_aliases = layout.limits.max_ilk_aliases as usize;
     let max_vocabulary = layout.limits.max_vocabulary as usize;
 
@@ -3570,7 +3638,7 @@ fn identity_header_and_entries_mut<'a>(
         let tenants_ptr = base.add(tenants_offset) as *mut TenantEntry;
         let ilks_ptr = base.add(ilks_offset) as *mut IlkEntry;
         let ichs_ptr = base.add(ichs_offset) as *mut IchEntry;
-        let mappings_ptr = base.add(mappings_offset) as *mut IchMappingEntry;
+        let identifiers_ptr = base.add(identifiers_offset) as *mut IdentifierEntry;
         let aliases_ptr = base.add(aliases_offset) as *mut IlkAliasEntry;
         let vocabulary_ptr = base.add(vocabulary_offset) as *mut VocabularyEntry;
         Some((
@@ -3578,7 +3646,7 @@ fn identity_header_and_entries_mut<'a>(
             std::slice::from_raw_parts_mut(tenants_ptr, max_tenants),
             std::slice::from_raw_parts_mut(ilks_ptr, max_ilks),
             std::slice::from_raw_parts_mut(ichs_ptr, max_ichs),
-            std::slice::from_raw_parts_mut(mappings_ptr, max_ich_mappings),
+            std::slice::from_raw_parts_mut(identifiers_ptr, identifier_slots),
             std::slice::from_raw_parts_mut(aliases_ptr, max_ilk_aliases),
             std::slice::from_raw_parts_mut(vocabulary_ptr, max_vocabulary),
         ))
@@ -3664,28 +3732,6 @@ fn remove_compact_alias_entry(
     true
 }
 
-fn reindex_ilk_channel_layout(ilks: &mut [IlkEntry], ichs: &[IchEntry]) {
-    let mut per_ilk: std::collections::HashMap<[u8; 16], (u32, u16)> =
-        std::collections::HashMap::new();
-    for (idx, entry) in ichs.iter().enumerate() {
-        if entry.flags & FLAG_ACTIVE == 0 {
-            continue;
-        }
-        per_ilk
-            .entry(entry.ilk_id)
-            .and_modify(|(_, count)| *count = count.saturating_add(1))
-            .or_insert((idx as u32, 1));
-    }
-    for ilk in ilks.iter_mut() {
-        if ilk.flags & FLAG_ACTIVE == 0 {
-            continue;
-        }
-        let (offset, count) = per_ilk.get(&ilk.ilk_id).copied().unwrap_or((0, 0));
-        ilk.ich_offset = offset;
-        ilk.ich_count = count;
-    }
-}
-
 fn align_up(value: usize, align: usize) -> usize {
     let mask = align - 1;
     (value + mask) & !mask
@@ -3716,11 +3762,11 @@ fn used_slots<T>(table: &[T], from: usize, used: impl Fn(&T) -> bool) -> Vec<usi
         .collect()
 }
 
-/// Refuses a channel whose type or address does not fit the mapping table's fields.
-fn check_ich_key(channel_type: &str, address: &str) -> Result<(), ShmError> {
+/// Refuses an identifier whose type or text does not fit its fields.
+fn check_identifier_key(id_type: &str, identifier: &str) -> Result<(), ShmError> {
     for (value, max) in [
-        (channel_type, ICH_CHANNEL_TYPE_MAX_LEN),
-        (address, ICH_ADDRESS_MAX_LEN),
+        (id_type, IDENTIFIER_TYPE_MAX_LEN),
+        (identifier, IDENTIFIER_MAX_LEN),
     ] {
         if value.len() > max {
             return Err(ShmError::ValueTooLong {
@@ -3732,204 +3778,220 @@ fn check_ich_key(channel_type: &str, address: &str) -> Result<(), ShmError> {
     Ok(())
 }
 
-/// One entry of the mapping table, for `IdentityRegionWriter::write_snapshot_entries`: the lookup of
-/// a channel by its type, its address and its scope (`tenant_id`).
-pub fn ich_mapping_entry(
-    channel_type: &str,
-    address: &str,
-    ich_id: [u8; 16],
+/// One identifier, for the identifier table: `identifier` of the type `id_type` names `ilk_id` in
+/// `scope`. The two texts are trimmed; the type is kept in lower case and the identifier as it
+/// was written. `source` is one of `IDENTIFIER_SOURCE_*`.
+pub fn identifier_entry(
+    id_type: &str,
+    identifier: &str,
+    scope: IdentifierScope,
     ilk_id: [u8; 16],
-    tenant_id: [u8; 16],
-) -> Result<IchMappingEntry, ShmError> {
-    check_ich_key(channel_type, address)?;
-    let mut entry = empty_ich_mapping_entry();
-    write_ich_mapping_entry(
-        &mut entry,
-        compute_ich_hash(channel_type, address, tenant_id),
-        channel_type,
-        address,
-        ich_id,
-        ilk_id,
-        tenant_id,
-    );
+    source: u8,
+    written_at: u64,
+) -> Result<IdentifierEntry, ShmError> {
+    let id_type = id_type.trim().to_ascii_lowercase();
+    let identifier = identifier.trim();
+    check_identifier_key(&id_type, identifier)?;
+    let mut entry = empty_identifier_entry();
+    entry.hash = compute_identifier_hash(&id_type, identifier, scope);
+    copy_bytes_with_len(&mut entry.id_type, &id_type);
+    copy_bytes_with_len(&mut entry.identifier, identifier);
+    entry.tenant_id = scope.tenant_id();
+    entry.ilk_id = ilk_id;
+    entry.written_at = written_at;
+    entry.flags = IDENTIFIER_FLAG_OCCUPIED;
+    entry.scope = scope.kind();
+    entry.source = source;
     Ok(entry)
 }
 
-fn upsert_ich_mapping_entry(
-    mappings: &mut [IchMappingEntry],
-    hash: u64,
-    channel_type: &str,
-    address: &str,
-    ich_id: [u8; 16],
-    ilk_id: [u8; 16],
-    tenant_id: [u8; 16],
-) -> Result<bool, ShmError> {
-    let table_len = mappings.len();
-    if table_len == 0 {
-        return Err(ShmError::SlotFull);
-    }
-    let start = (hash as usize) % table_len;
-    let mut first_tombstone: Option<usize> = None;
-
-    for probe in 0..table_len {
-        let idx = (start + probe) % table_len;
-        let flags = mappings[idx].flags;
-
-        if flags == 0 {
-            let target = first_tombstone.unwrap_or(idx);
-            write_ich_mapping_entry(
-                &mut mappings[target],
-                hash,
-                channel_type,
-                address,
-                ich_id,
-                ilk_id,
-                tenant_id,
-            );
-            return Ok(true);
-        }
-        if flags & ICH_MAP_FLAG_TOMBSTONE != 0 {
-            if first_tombstone.is_none() {
-                first_tombstone = Some(idx);
-            }
-            continue;
-        }
-        if flags & ICH_MAP_FLAG_OCCUPIED != 0
-            && mappings[idx].hash == hash
-            && mappings[idx].tenant_id == tenant_id
-            && fixed_str_matches(&mappings[idx].channel_type, channel_type)
-            && fixed_str_matches(&mappings[idx].address, address)
-        {
-            write_ich_mapping_entry(
-                &mut mappings[idx],
-                hash,
-                channel_type,
-                address,
-                ich_id,
-                ilk_id,
-                tenant_id,
-            );
-            return Ok(false);
-        }
-    }
-
-    if let Some(target) = first_tombstone {
-        write_ich_mapping_entry(
-            &mut mappings[target],
-            hash,
-            channel_type,
-            address,
-            ich_id,
-            ilk_id,
-            tenant_id,
-        );
-        return Ok(true);
-    }
-
-    Err(ShmError::SlotFull)
+/// Whether two entries hold the same key: the type, the identifier whatever its case (ASCII), and
+/// the scope.
+fn same_identifier_key(one: &IdentifierEntry, other: &IdentifierEntry) -> bool {
+    one.hash == other.hash
+        && one.scope == other.scope
+        && one.tenant_id == other.tenant_id
+        && one.id_type == other.id_type
+        && one.identifier.eq_ignore_ascii_case(&other.identifier)
 }
 
-fn remove_ich_mapping_entry(
-    mappings: &mut [IchMappingEntry],
-    hash: u64,
-    channel_type: &str,
-    address: &str,
-    tenant_id: [u8; 16],
-) -> bool {
-    let table_len = mappings.len();
-    if table_len == 0 {
-        return false;
-    }
-    let start = (hash as usize) % table_len;
+/// Where a key is in the identifier table, or where it goes.
+enum IdentifierSlot {
+    /// The slot that holds the key.
+    Held(usize),
+    /// The key is not in the table: the slot it goes in, the first taken-out one a lookup passes
+    /// on its way, else the free one the lookup stops at.
+    Free(usize),
+    /// The key is not in the table and no slot is left for it.
+    Full,
+}
 
+/// Looks `key` up from its hash's slot on: past the slots other keys hold and the taken-out ones,
+/// up to the first free one.
+fn find_identifier_slot(table: &[IdentifierEntry], key: &IdentifierEntry) -> IdentifierSlot {
+    let table_len = table.len();
+    if table_len == 0 {
+        return IdentifierSlot::Full;
+    }
+    let start = (key.hash as usize) % table_len;
+    let mut taken_out: Option<usize> = None;
     for probe in 0..table_len {
-        let idx = (start + probe) % table_len;
-        let flags = mappings[idx].flags;
-        if flags == 0 {
-            return false;
+        let slot = (start + probe) % table_len;
+        let entry = &table[slot];
+        if entry.flags == 0 {
+            return IdentifierSlot::Free(taken_out.unwrap_or(slot));
         }
-        if flags & ICH_MAP_FLAG_TOMBSTONE != 0 {
+        if entry.flags & IDENTIFIER_FLAG_OCCUPIED == 0 {
+            taken_out.get_or_insert(slot);
             continue;
         }
-        if flags & ICH_MAP_FLAG_OCCUPIED != 0
-            && mappings[idx].hash == hash
-            && fixed_str_matches(&mappings[idx].channel_type, channel_type)
-            && fixed_str_matches(&mappings[idx].address, address)
-            && mappings[idx].tenant_id == tenant_id
-        {
-            mappings[idx] = empty_ich_mapping_entry();
-            mappings[idx].hash = hash;
-            mappings[idx].flags = ICH_MAP_FLAG_TOMBSTONE;
-            return true;
+        if same_identifier_key(entry, key) {
+            return IdentifierSlot::Held(slot);
         }
     }
+    taken_out.map_or(IdentifierSlot::Full, IdentifierSlot::Free)
+}
 
+/// The slot a chain link names (`IlkEntry::first_identifier`, `IdentifierEntry::next`: the slot
+/// plus one); `None` for the end of the chain or a link out of the table.
+fn chain_slot(link: u32, table_len: usize) -> Option<usize> {
+    (link as usize)
+        .checked_sub(1)
+        .filter(|slot| *slot < table_len)
+}
+
+/// Puts the identifier in `slot` at the head of `ilk`'s chain, as this ILK's.
+fn link_at_head(table: &mut [IdentifierEntry], slot: usize, ilk: &mut IlkEntry) {
+    table[slot].ilk_id = ilk.ilk_id;
+    table[slot].next = ilk.first_identifier;
+    ilk.first_identifier = slot as u32 + 1;
+    ilk.identifier_count = ilk.identifier_count.saturating_add(1);
+}
+
+/// Writes `entry` in `slot` as an identifier of `ilk`, at the head of its chain.
+fn link_identifier(
+    table: &mut [IdentifierEntry],
+    slot: usize,
+    entry: &IdentifierEntry,
+    ilk: &mut IlkEntry,
+) {
+    table[slot] = *entry;
+    table[slot].flags = IDENTIFIER_FLAG_OCCUPIED;
+    link_at_head(table, slot, ilk);
+}
+
+/// Takes the identifier in `slot` out of `ilk`'s chain, the slot left as it is. Whether the chain
+/// reached it.
+fn unlink_identifier(table: &mut [IdentifierEntry], slot: usize, ilk: &mut IlkEntry) -> bool {
+    let link = slot as u32 + 1;
+    let next = table[slot].next;
+    if ilk.first_identifier == link {
+        ilk.first_identifier = next;
+        ilk.identifier_count = ilk.identifier_count.saturating_sub(1);
+        return true;
+    }
+    let mut at = ilk.first_identifier;
+    for _ in 0..table.len() {
+        let Some(current) = chain_slot(at, table.len()) else {
+            return false;
+        };
+        if table[current].next == link {
+            table[current].next = next;
+            ilk.identifier_count = ilk.identifier_count.saturating_sub(1);
+            return true;
+        }
+        at = table[current].next;
+    }
     false
 }
 
-fn resolve_ich_mapping_from_entries(
-    mappings: &[IchMappingEntry],
-    channel_type: &str,
-    address: &str,
-    tenant_id: [u8; 16],
-) -> Option<([u8; 16], [u8; 16])> {
-    let table_len = mappings.len();
-    if table_len == 0 {
-        return None;
-    }
-    let hash = compute_ich_hash(channel_type, address, tenant_id);
-    let start = (hash as usize) % table_len;
-
-    for probe in 0..table_len {
-        let idx = (start + probe) % table_len;
-        let entry = &mappings[idx];
-        let flags = entry.flags;
-        if flags == 0 {
-            return None;
+/// Takes every identifier `ilk`'s chain reaches out of the table: each slot is left as a taken-out
+/// one, not as a free one, since a lookup stops at a free slot and would miss a key placed past it
+/// (FINDINGS A-467). How many were taken out.
+fn take_identifiers_out(table: &mut [IdentifierEntry], ilk: &mut IlkEntry) -> u32 {
+    let mut taken_out = 0u32;
+    let mut at = ilk.first_identifier;
+    for _ in 0..table.len() {
+        let Some(slot) = chain_slot(at, table.len()) else {
+            break;
+        };
+        at = table[slot].next;
+        if table[slot].flags & IDENTIFIER_FLAG_OCCUPIED != 0 && table[slot].ilk_id == ilk.ilk_id {
+            table[slot] = empty_identifier_entry();
+            table[slot].flags = IDENTIFIER_FLAG_TOMBSTONE;
+            taken_out += 1;
         }
-        if flags & ICH_MAP_FLAG_TOMBSTONE != 0 {
+    }
+    ilk.first_identifier = 0;
+    ilk.identifier_count = 0;
+    taken_out
+}
+
+/// Puts `entries` in the table as identifiers of the ILK in `ilks[ilk_slot]`, reached in their
+/// order before the ones it has. A key another ILK held passes to this one, out of the other's
+/// chain; of two entries with the same key the first is kept. `ilks` is the list's part in use.
+fn put_identifiers(
+    header: &mut IdentityHeader,
+    table: &mut [IdentifierEntry],
+    ilks: &mut [IlkEntry],
+    ilk_slot: usize,
+    entries: &[IdentifierEntry],
+) -> Result<(), ShmError> {
+    // From the last to the first, each put at the head of the chain.
+    for entry in entries.iter().rev() {
+        match find_identifier_slot(table, entry) {
+            IdentifierSlot::Free(slot) => {
+                link_identifier(table, slot, entry, &mut ilks[ilk_slot]);
+                header.identifier_count = header.identifier_count.saturating_add(1);
+            }
+            IdentifierSlot::Held(slot) => {
+                if let Some(holder) = find_ilk_entry_index(ilks, table[slot].ilk_id) {
+                    unlink_identifier(table, slot, &mut ilks[holder]);
+                }
+                link_identifier(table, slot, entry, &mut ilks[ilk_slot]);
+            }
+            IdentifierSlot::Full => return Err(ShmError::SlotFull),
+        }
+    }
+    Ok(())
+}
+
+/// The identifiers an ILK's entry reaches, in the chain's order. The walk ends at the chain's end,
+/// after as many steps as the entry counts, or at a slot that is not this ILK's: a read taken
+/// while a write was under way is thrown away by its caller, and must end anyway.
+fn identifier_chain(table: &[IdentifierEntry], ilk: &IlkEntry) -> Vec<IdentifierEntry> {
+    // No room is set aside from the entry's count: a read taken while a write was under way may
+    // count far more than it has.
+    let mut found = Vec::new();
+    let mut at = ilk.first_identifier;
+    for _ in 0..ilk.identifier_count {
+        let Some(slot) = chain_slot(at, table.len()) else {
+            break;
+        };
+        let entry = &table[slot];
+        if entry.flags & IDENTIFIER_FLAG_OCCUPIED == 0 || entry.ilk_id != ilk.ilk_id {
+            break;
+        }
+        found.push(*entry);
+        at = entry.next;
+    }
+    found
+}
+
+/// Takes an ILK's channels out of the list, which stays without gaps: its new length.
+fn remove_ich_entries_of(ichs: &mut [IchEntry], ilk_id: [u8; 16]) -> usize {
+    let mut used = ichs.len();
+    let mut idx = 0usize;
+    while idx < used {
+        if ichs[idx].ilk_id == ilk_id {
+            used -= 1;
+            ichs[idx] = ichs[used];
+            ichs[used] = empty_ich_entry();
             continue;
         }
-        if flags & ICH_MAP_FLAG_OCCUPIED != 0
-            && entry.hash == hash
-            && fixed_str_matches(&entry.channel_type, channel_type)
-            && fixed_str_matches(&entry.address, address)
-            && entry.tenant_id == tenant_id
-        {
-            return Some((entry.ich_id, entry.ilk_id));
-        }
+        idx += 1;
     }
-
-    None
-}
-
-fn write_ich_mapping_entry(
-    entry: &mut IchMappingEntry,
-    hash: u64,
-    channel_type: &str,
-    address: &str,
-    ich_id: [u8; 16],
-    ilk_id: [u8; 16],
-    tenant_id: [u8; 16],
-) {
-    *entry = empty_ich_mapping_entry();
-    entry.hash = hash;
-    copy_bytes_with_len(&mut entry.channel_type, channel_type);
-    copy_bytes_with_len(&mut entry.address, address);
-    entry.ich_id = ich_id;
-    entry.ilk_id = ilk_id;
-    entry.tenant_id = tenant_id;
-    entry.flags = ICH_MAP_FLAG_OCCUPIED;
-}
-
-fn fixed_str_matches(buf: &[u8], value: &str) -> bool {
-    let used = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    &buf[..used] == value.as_bytes()
-}
-
-fn fixed_str(buf: &[u8]) -> String {
-    let used = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..used]).trim().to_string()
+    used
 }
 
 fn identity_debug_state_from_header(header: &IdentityHeader) -> IdentityHeaderDebugState {
@@ -3938,7 +4000,7 @@ fn identity_debug_state_from_header(header: &IdentityHeader) -> IdentityHeaderDe
         tenant_count: header.tenant_count,
         ilk_count: header.ilk_count,
         ich_count: header.ich_count,
-        ich_mapping_count: header.ich_mapping_count,
+        identifier_count: header.identifier_count,
         ilk_alias_count: header.ilk_alias_count,
         updated_at: header.updated_at,
         heartbeat: header.heartbeat,
@@ -4109,8 +4171,8 @@ fn empty_ilk_entry() -> IlkEntry {
         tenant_id: [0u8; 16],
         display_name: [0u8; 128],
         handler_node: [0u8; 128],
-        ich_offset: 0,
-        ich_count: 0,
+        first_identifier: 0,
+        identifier_count: 0,
         _pad0: [0u8; 2],
         role_hash: [0u8; 32],
         skill_hashes: [[0u8; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
@@ -4131,28 +4193,27 @@ fn empty_ich_entry() -> IchEntry {
     IchEntry {
         ich_id: [0u8; 16],
         ilk_id: [0u8; 16],
-        tenant_id: [0u8; 16],
         channel_type: [0u8; ICH_CHANNEL_TYPE_MAX_LEN],
-        address: [0u8; ICH_ADDRESS_MAX_LEN],
+        node: [0u8; ICH_NODE_MAX_LEN],
         flags: 0,
-        owner_l2_name: [0u8; 128],
-        is_primary: 0,
         enabled: 0,
         _pad0: [0u8; 5],
         added_at: 0,
     }
 }
 
-fn empty_ich_mapping_entry() -> IchMappingEntry {
-    IchMappingEntry {
+fn empty_identifier_entry() -> IdentifierEntry {
+    IdentifierEntry {
         hash: 0,
-        channel_type: [0u8; ICH_CHANNEL_TYPE_MAX_LEN],
-        address: [0u8; ICH_ADDRESS_MAX_LEN],
-        ich_id: [0u8; 16],
-        ilk_id: [0u8; 16],
+        id_type: [0u8; IDENTIFIER_TYPE_MAX_LEN],
+        identifier: [0u8; IDENTIFIER_MAX_LEN],
         tenant_id: [0u8; 16],
+        ilk_id: [0u8; 16],
+        written_at: 0,
         flags: 0,
-        _reserved: [0u8; 38],
+        scope: 0,
+        source: 0,
+        next: 0,
     }
 }
 
@@ -4439,174 +4500,328 @@ mod tests {
         cleanup_shm(&name);
     }
 
-    #[test]
-    fn identity_ich_mapping_upsert_update_remove() {
-        let id = Uuid::new_v4().simple().to_string();
-        let name = format!("/jsid-u-{}", &id[..8]);
+    /// An identity region of the tests, new and empty.
+    fn identity_region_for_test(
+        prefix: &str,
+        limits: IdentityRegionLimits,
+    ) -> (String, IdentityRegionWriter) {
+        let name = format!("/{prefix}{}", &Uuid::new_v4().simple().to_string()[..8]);
         cleanup_shm(&name);
+        let writer =
+            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
+                .expect("open identity region");
+        (name, writer)
+    }
+
+    /// An ILK's entry with nothing but its id and its tenant.
+    fn test_ilk_entry(ilk_id: [u8; 16], tenant_id: [u8; 16]) -> IlkEntry {
+        let mut ilk = empty_ilk_entry();
+        ilk.ilk_id = ilk_id;
+        ilk.tenant_id = tenant_id;
+        ilk.flags = FLAG_ACTIVE;
+        ilk
+    }
+
+    /// An identifier an IO wrote.
+    fn test_identifier(
+        id_type: &str,
+        identifier: &str,
+        scope: IdentifierScope,
+        ilk_id: [u8; 16],
+    ) -> IdentifierEntry {
+        identifier_entry(id_type, identifier, scope, ilk_id, IDENTIFIER_SOURCE_IO, 1)
+            .expect("an identifier")
+    }
+
+    /// The text a fixed field holds, up to its first zero byte.
+    fn fixed_text(field: &[u8]) -> String {
+        let used = field
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(field.len());
+        String::from_utf8_lossy(&field[..used]).into_owned()
+    }
+
+    fn identifier_count(writer: &IdentityRegionWriter) -> u32 {
+        writer
+            .read_snapshot()
+            .expect("snapshot")
+            .header
+            .identifier_count
+    }
+
+    #[test]
+    fn an_identifier_is_put_passed_to_another_ilk_and_taken_out() {
         let limits = IdentityRegionLimits {
-            max_ilks: 1,
+            max_ilks: 2,
             max_tenants: 1,
             max_vocabulary: 1,
             max_ilk_aliases: 1,
         };
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
-
-        let channel = "whatsapp";
-        let address = "+5491111111111";
-        let ich_a = [1u8; 16];
+        let (name, mut writer) = identity_region_for_test("jsid-u-", limits);
+        let tenant = [9u8; 16];
+        let scope = IdentifierScope::Tenant(tenant);
         let ilk_a = [2u8; 16];
-        let ich_b = [3u8; 16];
         let ilk_b = [4u8; 16];
-
-        let tenant = [0u8; 16];
         writer
-            .upsert_ich_mapping(channel, address, ich_a, ilk_a, tenant)
-            .expect("insert mapping");
-        let snap = writer.read_snapshot().expect("snapshot");
-        assert_eq!(snap.header.ich_mapping_count, 1);
-        assert_eq!(
-            writer.resolve_ich_mapping(channel, address, tenant),
-            Some((ich_a, ilk_a))
-        );
-
+            .upsert_ilk_entry(test_ilk_entry(ilk_a, tenant))
+            .expect("the first ILK");
         writer
-            .upsert_ich_mapping(channel, address, ich_b, ilk_b, tenant)
-            .expect("update mapping");
-        let snap = writer.read_snapshot().expect("snapshot");
-        assert_eq!(snap.header.ich_mapping_count, 1);
-        assert_eq!(
-            writer.resolve_ich_mapping(channel, address, tenant),
-            Some((ich_b, ilk_b))
-        );
+            .upsert_ilk_entry(test_ilk_entry(ilk_b, tenant))
+            .expect("the second ILK");
 
+        let number = "+5491111111111";
+        let phone = test_identifier("phone", number, scope, ilk_a);
+        writer
+            .replace_identifiers_for_ilk(ilk_a, &[phone])
+            .expect("put the identifier");
+        assert_eq!(identifier_count(&writer), 1);
+        assert_eq!(
+            writer.resolve_identifier("phone", number, scope),
+            Some(ilk_a)
+        );
+        // Not in another scope, nor as another type.
+        assert_eq!(
+            writer.resolve_identifier("phone", number, IdentifierScope::Installation),
+            None
+        );
+        assert_eq!(writer.resolve_identifier("whatsapp", number, scope), None);
+
+        // The same key put for another ILK passes to it: the first one no longer reaches it.
+        writer
+            .replace_identifiers_for_ilk(ilk_b, &[phone])
+            .expect("pass the identifier");
+        assert_eq!(identifier_count(&writer), 1);
+        assert_eq!(
+            writer.resolve_identifier("phone", number, scope),
+            Some(ilk_b)
+        );
         assert!(writer
-            .remove_ich_mapping(channel, address, tenant)
-            .expect("remove mapping"));
-        let snap = writer.read_snapshot().expect("snapshot");
-        assert_eq!(snap.header.ich_mapping_count, 0);
-        assert_eq!(writer.resolve_ich_mapping(channel, address, tenant), None);
-        assert!(!writer
-            .remove_ich_mapping(channel, address, tenant)
-            .expect("remove missing mapping"));
+            .identifiers_of(ilk_a)
+            .expect("the first's")
+            .is_empty());
+        let passed = writer.identifiers_of(ilk_b).expect("the second's");
+        assert_eq!(passed.len(), 1);
+        assert_eq!(passed[0].ilk_id, ilk_b);
+
+        writer
+            .replace_identifiers_for_ilk(ilk_b, &[])
+            .expect("take the identifier out");
+        assert_eq!(identifier_count(&writer), 0);
+        assert_eq!(writer.resolve_identifier("phone", number, scope), None);
+
+        // An ILK the region does not hold has no identifiers to set.
+        assert!(matches!(
+            writer.replace_identifiers_for_ilk([7u8; 16], &[phone]),
+            Err(ShmError::IlkNotFound)
+        ));
 
         cleanup_shm(&name);
     }
 
+    /// An identifier is kept as it was written and found whatever the case it is asked in; the
+    /// same one written another way is the same key.
     #[test]
-    fn identity_ich_mapping_reuses_tombstone_slot() {
-        let id = Uuid::new_v4().simple().to_string();
-        let name = format!("/jsid-t-{}", &id[..8]);
-        cleanup_shm(&name);
+    fn a_lookup_ignores_the_case_an_identifier_was_written_in() {
         let limits = IdentityRegionLimits {
             max_ilks: 1,
             max_tenants: 1,
             max_vocabulary: 1,
             max_ilk_aliases: 1,
         };
-        let table_len = limits.max_ich_mappings() as usize;
-        let channel = "whatsapp";
-        let first = "slot-a";
-        let tenant = [0u8; 16];
-        let bucket = (compute_ich_hash(channel, first, tenant) as usize) % table_len;
-
-        let mut colliders = vec![first.to_string()];
-        for i in 0..100_000u32 {
-            let candidate = format!("slot-{i}");
-            if (compute_ich_hash(channel, &candidate, tenant) as usize) % table_len == bucket {
-                colliders.push(candidate);
-                if colliders.len() > table_len {
-                    break;
-                }
-            }
-        }
-        assert!(
-            colliders.len() > table_len,
-            "need enough colliders for test"
-        );
-
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
-
-        for (idx, address) in colliders.iter().take(table_len).enumerate() {
-            writer
-                .upsert_ich_mapping(
-                    channel,
-                    address,
-                    [idx as u8; 16],
-                    [200u8 + idx as u8; 16],
-                    tenant,
-                )
-                .expect("fill table");
-        }
-        assert_eq!(
-            writer
-                .read_snapshot()
-                .expect("snapshot")
-                .header
-                .ich_mapping_count as usize,
-            table_len
-        );
-
-        let overflow = writer.upsert_ich_mapping(
-            channel,
-            &colliders[table_len],
-            [250u8; 16],
-            [251u8; 16],
-            tenant,
-        );
-        assert!(matches!(overflow, Err(ShmError::SlotFull)));
-
-        assert!(writer
-            .remove_ich_mapping(channel, first, tenant)
-            .expect("remove A"));
+        let (name, mut writer) = identity_region_for_test("jsid-c-", limits);
+        let scope = IdentifierScope::Installation;
+        let ilk = [2u8; 16];
         writer
-            .upsert_ich_mapping(
-                channel,
-                &colliders[table_len],
-                [12u8; 16],
-                [13u8; 16],
-                tenant,
-            )
-            .expect("insert B");
+            .upsert_ilk_entry(test_ilk_entry(ilk, [9u8; 16]))
+            .expect("the ILK");
+
+        let mail = test_identifier("Email", " Ana.Lopez@Acme.Example ", scope, ilk);
+        writer
+            .replace_identifiers_for_ilk(ilk, &[mail])
+            .expect("put the identifier");
+        for (id_type, identifier) in [
+            ("email", "ana.lopez@acme.example"),
+            ("EMAIL", "ANA.LOPEZ@ACME.EXAMPLE"),
+            ("email", "Ana.Lopez@Acme.Example"),
+        ] {
+            assert_eq!(
+                writer.resolve_identifier(id_type, identifier, scope),
+                Some(ilk),
+                "{id_type} {identifier}"
+            );
+        }
+        let kept = writer.identifiers_of(ilk).expect("its identifiers");
+        assert_eq!(fixed_text(&kept[0].id_type), "email");
+        assert_eq!(fixed_text(&kept[0].identifier), "Ana.Lopez@Acme.Example");
+        assert_eq!(kept[0].identifier_scope(), scope);
+        assert_eq!(kept[0].source, IDENTIFIER_SOURCE_IO);
+
+        let again = test_identifier("email", "ANA.LOPEZ@acme.example", scope, ilk);
+        writer
+            .replace_identifiers_for_ilk(ilk, &[mail, again])
+            .expect("put it twice");
+        assert_eq!(identifier_count(&writer), 1);
+        let kept = writer.identifiers_of(ilk).expect("its identifiers");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fixed_text(&kept[0].identifier), "Ana.Lopez@Acme.Example");
+
+        cleanup_shm(&name);
+    }
+
+    /// The table holds as many identifiers as it has slots and refuses one more; the slots
+    /// identifiers were taken out of are used again.
+    #[test]
+    fn the_identifier_table_reuses_the_slots_identifiers_were_taken_out_of() {
+        let limits = IdentityRegionLimits {
+            max_ilks: 1,
+            max_tenants: 1,
+            max_vocabulary: 1,
+            max_ilk_aliases: 1,
+        };
+        let table_len = limits.identifier_slots() as usize;
+        let (name, mut writer) = identity_region_for_test("jsid-t-", limits);
+        let scope = IdentifierScope::Installation;
+        let ilk = [2u8; 16];
+        writer
+            .upsert_ilk_entry(test_ilk_entry(ilk, [9u8; 16]))
+            .expect("the ILK");
+        let identifiers: Vec<IdentifierEntry> = (0..=table_len)
+            .map(|number| test_identifier("slack", &format!("T1/U{number}"), scope, ilk))
+            .collect();
+
+        writer
+            .replace_identifiers_for_ilk(ilk, &identifiers[..table_len])
+            .expect("fill the table");
+        assert_eq!(identifier_count(&writer) as usize, table_len);
+
+        assert!(matches!(
+            writer.replace_identifiers_for_ilk(ilk, &identifiers),
+            Err(ShmError::SlotFull)
+        ));
+
+        // Every slot was in use once: these go where the others were taken out.
+        writer
+            .replace_identifiers_for_ilk(ilk, &identifiers[1..])
+            .expect("put them in the slots taken out");
+        assert_eq!(identifier_count(&writer) as usize, table_len);
+        assert_eq!(writer.resolve_identifier("slack", "T1/U0", scope), None);
+        for number in 1..=table_len {
+            assert_eq!(
+                writer.resolve_identifier("slack", &format!("T1/U{number}"), scope),
+                Some(ilk),
+                "T1/U{number}"
+            );
+        }
         assert_eq!(
-            writer
-                .read_snapshot()
-                .expect("snapshot")
-                .header
-                .ich_mapping_count as usize,
+            writer.identifiers_of(ilk).expect("its identifiers").len(),
             table_len
-        );
-        assert_eq!(
-            writer.resolve_ich_mapping(channel, &colliders[table_len], tenant),
-            Some(([12u8; 16], [13u8; 16]))
         );
 
         cleanup_shm(&name);
+    }
+
+    /// An ILK's identifiers are reached in the order they were given, whatever slots they fell in,
+    /// by the write of one ILK and by the whole write.
+    #[test]
+    fn an_ilks_identifiers_are_reached_in_the_order_given() {
+        let limits = IdentityRegionLimits {
+            max_ilks: 2,
+            max_tenants: 1,
+            max_vocabulary: 1,
+            max_ilk_aliases: 1,
+        };
+        let (name, mut writer) = identity_region_for_test("jsid-o-", limits);
+        let tenant = [9u8; 16];
+        let ilk = [2u8; 16];
+        let other = [4u8; 16];
+        let given = [
+            test_identifier(
+                "email",
+                "ana@acme.example",
+                IdentifierScope::Installation,
+                ilk,
+            ),
+            test_identifier(
+                "phone",
+                "+5491155550100",
+                IdentifierScope::Tenant(tenant),
+                ilk,
+            ),
+            test_identifier("slack", "T1/U1", IdentifierScope::Tenant(tenant), ilk),
+        ];
+        let reached = |writer: &IdentityRegionWriter| -> Vec<String> {
+            writer
+                .identifiers_of(ilk)
+                .expect("its identifiers")
+                .iter()
+                .map(|entry| fixed_text(&entry.identifier))
+                .collect()
+        };
+        let order = ["ana@acme.example", "+5491155550100", "T1/U1"];
+
+        writer
+            .upsert_ilk_entry(test_ilk_entry(ilk, tenant))
+            .expect("the ILK");
+        writer
+            .replace_identifiers_for_ilk(ilk, &given)
+            .expect("put its identifiers");
+        assert_eq!(reached(&writer), order);
+
+        let others = [test_identifier(
+            "email",
+            "luis@acme.example",
+            IdentifierScope::Installation,
+            other,
+        )];
+        let all: Vec<IdentifierEntry> = others.iter().chain(given.iter()).copied().collect();
+        writer
+            .write_snapshot_entries(
+                &[],
+                &[test_ilk_entry(other, tenant), test_ilk_entry(ilk, tenant)],
+                &[],
+                &all,
+                &[],
+                &[],
+            )
+            .expect("the whole write");
+        assert_eq!(reached(&writer), order);
+        assert_eq!(writer.identifiers_of(other).expect("the other's").len(), 1);
+
+        // A new ILK with its identifiers, in one write.
+        let (name_fast, mut fast) = identity_region_for_test("jsid-f-", limits);
+        fast.provision_temporary_ilk(test_ilk_entry(ilk, tenant), &given)
+            .expect("a new ILK");
+        assert_eq!(reached(&fast), order);
+        assert_eq!(identifier_count(&fast), 3);
+        assert_eq!(
+            fast.resolve_identifier("slack", "t1/u1", IdentifierScope::Tenant(tenant)),
+            Some(ilk)
+        );
+        // The same ILK is not provisioned twice.
+        assert!(fast
+            .provision_temporary_ilk(test_ilk_entry(ilk, tenant), &given)
+            .is_err());
+
+        cleanup_shm(&name);
+        cleanup_shm(&name_fast);
     }
 
     #[test]
     fn identity_incremental_ilk_channel_and_alias_updates() {
-        let id = Uuid::new_v4().simple().to_string();
-        let name = format!("/jsid-i-{}", &id[..8]);
-        cleanup_shm(&name);
         let limits = IdentityRegionLimits {
             max_ilks: 4,
             max_tenants: 2,
             max_vocabulary: 1,
             max_ilk_aliases: 4,
         };
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
+        let (name, mut writer) = identity_region_for_test("jsid-i-", limits);
 
         let tenant_id = [9u8; 16];
         let ilk_id = [7u8; 16];
         let alias_old = [6u8; 16];
         let ich_id = [5u8; 16];
+        let scope = IdentifierScope::Tenant(tenant_id);
 
         let tenant = TenantEntry {
             tenant_id,
@@ -4622,49 +4837,31 @@ mod tests {
         };
         writer.upsert_tenant_entry(tenant).expect("tenant upsert");
 
-        let mut skill_hashes = [[0u8; 32]; IDENTITY_DEFINITION_MAX_SKILLS];
-        skill_hashes[0] = [8u8; 32];
-        let mut handbook_hashes = [[0u8; 32]; IDENTITY_DEFINITION_MAX_HANDBOOKS];
-        handbook_hashes[0] = [9u8; 32];
-        let ilk = IlkEntry {
-            ilk_id,
-            ilk_type: 0,
-            registration_status: 0,
-            flags: FLAG_ACTIVE,
-            tenant_id,
-            display_name: [0u8; 128],
-            handler_node: [0u8; 128],
-            ich_offset: 0,
-            ich_count: 0,
-            _pad0: [0u8; 2],
-            role_hash: [7u8; 32],
-            skill_hashes,
-            skill_count: 1,
-            handbook_count: 1,
-            handbook_hashes,
-            created_at: 1,
-            updated_at: 1,
-            personality_hash: [0u8; 32],
-            works_for: [0u8; 16],
-            work_role: 0,
-            _pad1: [0u8; 7],
-            document_hash: [0u8; 8],
-        };
+        let mut ilk = test_ilk_entry(ilk_id, tenant_id);
+        ilk.role_hash = [7u8; 32];
+        ilk.skill_hashes[0] = [8u8; 32];
+        ilk.skill_count = 1;
+        ilk.handbook_hashes[0] = [9u8; 32];
+        ilk.handbook_count = 1;
+        ilk.created_at = 1;
+        ilk.updated_at = 1;
         writer.upsert_ilk_entry(ilk).expect("ilk upsert");
 
         let mut ich = empty_ich_entry();
         ich.ich_id = ich_id;
-        ich.ilk_id = ilk_id;
         ich.flags = FLAG_ACTIVE;
-        ich.is_primary = 1;
+        ich.enabled = 1;
         copy_bytes_with_len(&mut ich.channel_type, "io.test.demo");
-        copy_bytes_with_len(&mut ich.address, "addr-1");
+        copy_bytes_with_len(&mut ich.node, "IO.test.demo@sandbox");
         writer
             .replace_ich_entries_for_ilk(ilk_id, &[ich])
             .expect("replace ich entries");
         writer
-            .upsert_ich_mapping("io.test.demo", "addr-1", ich_id, ilk_id, tenant_id)
-            .expect("upsert mapping");
+            .replace_identifiers_for_ilk(
+                ilk_id,
+                &[test_identifier("io.test.demo", "addr-1", scope, ilk_id)],
+            )
+            .expect("put the identifier");
 
         let alias = IlkAliasEntry {
             old_ilk_id: alias_old,
@@ -4680,24 +4877,54 @@ mod tests {
         assert_eq!(snap.header.ilk_count, 1);
         assert_eq!(snap.header.ich_count, 1);
         assert_eq!(snap.header.ilk_alias_count, 1);
-        assert_eq!(snap.header.ich_mapping_count, 1);
+        assert_eq!(snap.header.identifier_count, 1);
         assert_eq!(snap.ilks[0].role_hash, [7u8; 32]);
         assert_eq!(snap.ilks[0].skill_count, 1);
         assert_eq!(snap.ilks[0].skill_hashes[0], [8u8; 32]);
         assert_eq!(snap.ilks[0].handbook_count, 1);
         assert_eq!(snap.ilks[0].handbook_hashes[0], [9u8; 32]);
+        // The channel is the ILK's, and holds its node and no address.
+        assert_eq!(snap.ichs[0].ilk_id, ilk_id);
+        assert_eq!(fixed_text(&snap.ichs[0].node), "IO.test.demo@sandbox");
         assert_eq!(
-            writer.resolve_ich_mapping("io.test.demo", "addr-1", tenant_id),
-            Some((ich_id, ilk_id))
+            writer.resolve_identifier("io.test.demo", "addr-1", scope),
+            Some(ilk_id)
         );
 
-        writer
-            .clear_ich_mappings_for_ilk(ilk_id)
-            .expect("clear mappings");
-        writer
-            .replace_ich_entries_for_ilk(ilk_id, &[])
-            .expect("clear ichs");
-        writer.remove_ilk_entry(ilk_id).expect("remove ilk");
+        // An entry written again keeps its identifiers and its creation time.
+        ilk.created_at = 99;
+        ilk.first_identifier = 0;
+        ilk.identifier_count = 0;
+        writer.upsert_ilk_entry(ilk).expect("ilk upsert again");
+        let snap = writer.try_read_snapshot().expect("snapshot");
+        assert_eq!(snap.ilks[0].created_at, 1);
+        assert_eq!(snap.ilks[0].identifier_count, 1);
+        assert_eq!(
+            writer
+                .identifiers_of(ilk_id)
+                .expect("its identifiers")
+                .len(),
+            1
+        );
+
+        // A channel list with no room for one more refuses it and keeps what it held.
+        let more: Vec<IchEntry> = (0..=limits.max_ichs() as u8)
+            .map(|number| {
+                let mut entry = ich;
+                entry.ich_id = [number; 16];
+                entry
+            })
+            .collect();
+        assert!(matches!(
+            writer.replace_ich_entries_for_ilk(ilk_id, &more),
+            Err(ShmError::SlotFull)
+        ));
+        let snap = writer.try_read_snapshot().expect("snapshot");
+        assert_eq!(snap.header.ich_count, 1);
+        assert_eq!(snap.ichs[0].ich_id, ich_id);
+
+        assert!(writer.remove_ilk_entry(ilk_id).expect("remove ilk"));
+        assert!(!writer.remove_ilk_entry(ilk_id).expect("remove it again"));
         writer
             .remove_ilk_alias_entry(alias_old)
             .expect("remove alias");
@@ -4706,54 +4933,67 @@ mod tests {
         assert_eq!(snap.header.ilk_count, 0);
         assert_eq!(snap.header.ich_count, 0);
         assert_eq!(snap.header.ilk_alias_count, 0);
-        assert_eq!(snap.header.ich_mapping_count, 0);
+        assert_eq!(snap.header.identifier_count, 0);
         assert_eq!(
-            writer.resolve_ich_mapping("io.test.demo", "addr-1", tenant_id),
+            writer.resolve_identifier("io.test.demo", "addr-1", scope),
             None
         );
 
         cleanup_shm(&name);
     }
 
-    /// A channel whose slot another's took is in the next one: it is found there once the other's
-    /// ILK is taken out.
+    /// An identifier whose slot another's took is in the next one: it is found there once the
+    /// other's ILK is taken out. The ILK that takes the removed one's place in the list still
+    /// reaches its own.
     #[test]
     fn a_lookup_survives_the_removal_of_the_one_before_it() {
-        let name = format!("/jsid-r-{}", &Uuid::new_v4().simple().to_string()[..8]);
-        cleanup_shm(&name);
         let limits = IdentityRegionLimits {
-            max_ilks: 1,
+            max_ilks: 2,
             max_tenants: 1,
             max_vocabulary: 1,
             max_ilk_aliases: 1,
         };
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
-        let scope = [3u8; 16];
-        let slot = |address: &str| {
-            compute_ich_hash("email", address, scope) % u64::from(limits.max_ich_mappings())
+        let (name, mut writer) = identity_region_for_test("jsid-r-", limits);
+        let tenant = [3u8; 16];
+        let scope = IdentifierScope::Tenant(tenant);
+        let slot = |identifier: &str| {
+            compute_identifier_hash("email", identifier, scope)
+                % u64::from(limits.identifier_slots())
         };
         let first = "0";
         let second = (1..1_000)
             .map(|number| number.to_string())
-            .find(|address| slot(address) == slot(first))
-            .expect("an address of the same slot");
+            .find(|identifier| slot(identifier) == slot(first))
+            .expect("an identifier of the same slot");
+        for ilk_id in [[5u8; 16], [7u8; 16]] {
+            writer
+                .upsert_ilk_entry(test_ilk_entry(ilk_id, tenant))
+                .expect("an ILK");
+        }
         writer
-            .upsert_ich_mapping("email", first, [4u8; 16], [5u8; 16], scope)
+            .replace_identifiers_for_ilk(
+                [5u8; 16],
+                &[test_identifier("email", first, scope, [5u8; 16])],
+            )
             .expect("the first one's");
         writer
-            .upsert_ich_mapping("email", &second, [6u8; 16], [7u8; 16], scope)
+            .replace_identifiers_for_ilk(
+                [7u8; 16],
+                &[test_identifier("email", &second, scope, [7u8; 16])],
+            )
             .expect("the second one's");
 
-        writer
-            .clear_ich_mappings_for_ilk([5u8; 16])
-            .expect("take the first one out");
-        assert_eq!(writer.resolve_ich_mapping("email", first, scope), None);
+        assert!(writer
+            .remove_ilk_entry([5u8; 16])
+            .expect("take the first one out"));
+        assert_eq!(writer.resolve_identifier("email", first, scope), None);
         assert_eq!(
-            writer.resolve_ich_mapping("email", &second, scope),
-            Some(([6u8; 16], [7u8; 16]))
+            writer.resolve_identifier("email", &second, scope),
+            Some([7u8; 16])
         );
+        let own = writer.identifiers_of([7u8; 16]).expect("its identifiers");
+        assert_eq!(own.len(), 1);
+        assert_eq!(fixed_text(&own[0].identifier), second);
 
         cleanup_shm(&name);
     }
@@ -4919,36 +5159,223 @@ mod tests {
         assert!(!sha256_bytes_is_zero(&bytes));
     }
 
+    /// The channel and identifier tables as the Rust SDK reads them
+    /// (go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json).
+    #[test]
+    fn identity_channel_and_identifier_layout_matches_the_fixture_shared_with_the_sdk() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("go/fluxbee-go-sdk/testdata/identity_layout/identifier_entry.json");
+        let raw = std::fs::read_to_string(path).expect("read the layout");
+        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("decode the layout");
+        let check = |section: &serde_json::Value, offsets: &[(&str, usize)]| {
+            assert_eq!(
+                section.as_object().expect("offsets").len(),
+                offsets.len(),
+                "{section}"
+            );
+            for (field, offset) in offsets {
+                assert_eq!(section[*field], serde_json::json!(offset), "{field}");
+            }
+        };
+        assert_eq!(fixture["version"], serde_json::json!(IDENTITY_VERSION));
+        check(
+            &fixture["ilk_entry"],
+            &[
+                (
+                    "first_identifier",
+                    std::mem::offset_of!(IlkEntry, first_identifier),
+                ),
+                (
+                    "identifier_count",
+                    std::mem::offset_of!(IlkEntry, identifier_count),
+                ),
+            ],
+        );
+        assert_eq!(
+            fixture["ich_entry"]["size"],
+            serde_json::json!(size_of::<IchEntry>())
+        );
+        check(
+            &fixture["ich_entry"]["offsets"],
+            &[
+                ("ich_id", std::mem::offset_of!(IchEntry, ich_id)),
+                ("ilk_id", std::mem::offset_of!(IchEntry, ilk_id)),
+                ("channel_type", std::mem::offset_of!(IchEntry, channel_type)),
+                ("node", std::mem::offset_of!(IchEntry, node)),
+                ("flags", std::mem::offset_of!(IchEntry, flags)),
+                ("enabled", std::mem::offset_of!(IchEntry, enabled)),
+                ("added_at", std::mem::offset_of!(IchEntry, added_at)),
+            ],
+        );
+        assert_eq!(
+            fixture["identifier_entry"]["size"],
+            serde_json::json!(size_of::<IdentifierEntry>())
+        );
+        check(
+            &fixture["identifier_entry"]["offsets"],
+            &[
+                ("hash", std::mem::offset_of!(IdentifierEntry, hash)),
+                ("id_type", std::mem::offset_of!(IdentifierEntry, id_type)),
+                (
+                    "identifier",
+                    std::mem::offset_of!(IdentifierEntry, identifier),
+                ),
+                (
+                    "tenant_id",
+                    std::mem::offset_of!(IdentifierEntry, tenant_id),
+                ),
+                ("ilk_id", std::mem::offset_of!(IdentifierEntry, ilk_id)),
+                (
+                    "written_at",
+                    std::mem::offset_of!(IdentifierEntry, written_at),
+                ),
+                ("flags", std::mem::offset_of!(IdentifierEntry, flags)),
+                ("scope", std::mem::offset_of!(IdentifierEntry, scope)),
+                ("source", std::mem::offset_of!(IdentifierEntry, source)),
+                ("next", std::mem::offset_of!(IdentifierEntry, next)),
+            ],
+        );
+        check(
+            &fixture["flags"],
+            &[
+                ("occupied", IDENTIFIER_FLAG_OCCUPIED as usize),
+                ("tombstone", IDENTIFIER_FLAG_TOMBSTONE as usize),
+            ],
+        );
+        check(
+            &fixture["scopes"],
+            &[
+                ("installation", IDENTIFIER_SCOPE_INSTALLATION as usize),
+                ("tenant", IDENTIFIER_SCOPE_TENANT as usize),
+            ],
+        );
+        check(
+            &fixture["sources"],
+            &[
+                ("io", IDENTIFIER_SOURCE_IO as usize),
+                ("edit", IDENTIFIER_SOURCE_EDIT as usize),
+                ("registration", IDENTIFIER_SOURCE_REGISTRATION as usize),
+            ],
+        );
+        let one_ilk = IdentityRegionLimits {
+            max_ilks: 1,
+            max_tenants: 1,
+            max_vocabulary: 1,
+            max_ilk_aliases: 1,
+        };
+        check(
+            &fixture["per_ilk"],
+            &[
+                ("channels", one_ilk.max_ichs() as usize),
+                ("identifiers", one_ilk.max_identifiers() as usize),
+                ("identifier_slots", one_ilk.identifier_slots() as usize),
+            ],
+        );
+        let hashes = fixture["hashes"].as_array().expect("hashes");
+        assert_eq!(hashes.len(), 5);
+        for case in hashes {
+            let scope = match case["tenant"].as_str() {
+                Some(tenant) => {
+                    IdentifierScope::Tenant(Uuid::parse_str(tenant).expect("a tenant").into_bytes())
+                }
+                None => IdentifierScope::Installation,
+            };
+            let id_type = case["type"].as_str().expect("a type");
+            let identifier = case["identifier"].as_str().expect("an identifier");
+            assert_eq!(
+                format!(
+                    "{:016x}",
+                    compute_identifier_hash(id_type, identifier, scope)
+                ),
+                case["hash"].as_str().expect("a hash"),
+                "{id_type} {identifier}"
+            );
+        }
+    }
+
     #[test]
     fn identity_reader_auto_discovers_limits_from_header() {
-        let name = format!("/jat{}", &Uuid::new_v4().simple().to_string()[..8]);
         let limits = IdentityRegionLimits {
             max_ilks: 2,
             max_tenants: 2,
             max_vocabulary: 8,
             max_ilk_aliases: 2,
         };
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
-        let tenant = [0u8; 16];
+        let (name, mut writer) = identity_region_for_test("jat", limits);
+        let ilk_id = [2u8; 16];
+        let scope = IdentifierScope::Installation;
         writer
-            .upsert_ich_mapping("whatsapp", "+549111111", [1u8; 16], [2u8; 16], tenant)
-            .expect("upsert mapping");
+            .upsert_ilk_entry(test_ilk_entry(ilk_id, [0u8; 16]))
+            .expect("the ILK");
+        writer
+            .replace_identifiers_for_ilk(
+                ilk_id,
+                &[test_identifier("whatsapp", "+549111111", scope, ilk_id)],
+            )
+            .expect("put the identifier");
 
         let reader = IdentityRegionReader::open_read_only_auto(&name).expect("open auto reader");
+        assert_eq!(reader.limits(), limits);
         assert_eq!(
-            reader.resolve_ich_mapping("whatsapp", "+549111111", tenant),
-            Some(([1u8; 16], [2u8; 16]))
+            reader.resolve_identifier("whatsapp", "+549111111", scope),
+            Some(ilk_id)
         );
+        assert_eq!(
+            reader
+                .identifiers_of(ilk_id)
+                .expect("its identifiers")
+                .len(),
+            1
+        );
+        // An ILK the region does not hold has none.
+        assert!(reader
+            .identifiers_of([8u8; 16])
+            .expect("nobody's")
+            .is_empty());
 
         cleanup_shm(&name);
     }
 
+    /// A region of another version is created again, empty: its tables are laid out otherwise, and
+    /// a reader refuses it until then.
+    #[test]
+    fn an_identity_region_of_another_version_is_created_again() {
+        let limits = IdentityRegionLimits {
+            max_ilks: 2,
+            max_tenants: 2,
+            max_vocabulary: 2,
+            max_ilk_aliases: 2,
+        };
+        let (name, mut writer) = identity_region_for_test("jsid-v-", limits);
+        writer
+            .upsert_ilk_entry(test_ilk_entry([4u8; 16], [3u8; 16]))
+            .expect("the ILK");
+        assert_eq!(identity_region_version(&name), Some(IDENTITY_VERSION));
+        writer.header_mut().expect("identity header").version = IDENTITY_VERSION - 1;
+        drop(writer);
+        assert_eq!(identity_region_version(&name), Some(IDENTITY_VERSION - 1));
+        assert!(IdentityRegionReader::open_read_only_auto(&name).is_err());
+
+        let writer =
+            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
+                .expect("reopen identity region");
+        assert_eq!(identity_region_version(&name), Some(IDENTITY_VERSION));
+        assert_eq!(
+            writer
+                .try_read_snapshot()
+                .expect("snapshot")
+                .header
+                .ilk_count,
+            0
+        );
+        assert!(IdentityRegionReader::open_read_only_auto(&name).is_ok());
+
+        cleanup_shm(&name);
+        assert_eq!(identity_region_version(&name), None);
+    }
+
     #[test]
     fn identity_writer_with_lower_limits_creates_the_region_again() {
-        let name = format!("/jsid-l-{}", &Uuid::new_v4().simple().to_string()[..8]);
-        cleanup_shm(&name);
         let higher = IdentityRegionLimits {
             max_ilks: 8,
             max_tenants: 8,
@@ -4962,22 +5389,21 @@ mod tests {
             max_ilk_aliases: 4,
         };
         let tenant_id = [3u8; 16];
+        let scope = IdentifierScope::Tenant(tenant_id);
         let mut tenant = empty_tenant_entry();
         tenant.tenant_id = tenant_id;
         tenant.flags = FLAG_ACTIVE;
-        let ilk_entry = |ilk_id: [u8; 16]| {
-            let mut ilk = empty_ilk_entry();
-            ilk.ilk_id = ilk_id;
-            ilk.tenant_id = tenant_id;
-            ilk.flags = FLAG_ACTIVE;
-            ilk
-        };
 
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, higher)
-                .expect("open identity region");
+        let (name, mut writer) = identity_region_for_test("jsid-l-", higher);
         writer
-            .write_snapshot_entries(&[tenant], &[ilk_entry([4u8; 16])], &[], &[], &[], &[])
+            .write_snapshot_entries(
+                &[tenant],
+                &[test_ilk_entry([4u8; 16], tenant_id)],
+                &[],
+                &[],
+                &[],
+                &[],
+            )
             .expect("write with the higher limits");
         drop(writer);
 
@@ -4995,11 +5421,15 @@ mod tests {
         );
         let ilk_id = [5u8; 16];
         writer
-            .write_snapshot_entries(&[tenant], &[ilk_entry(ilk_id)], &[], &[], &[], &[])
+            .write_snapshot_entries(
+                &[tenant],
+                &[test_ilk_entry(ilk_id, tenant_id)],
+                &[],
+                &[test_identifier("whatsapp", "+549111111", scope, ilk_id)],
+                &[],
+                &[],
+            )
             .expect("write with the lower limits");
-        writer
-            .upsert_ich_mapping("whatsapp", "+549111111", [6u8; 16], ilk_id, tenant_id)
-            .expect("upsert mapping");
 
         // A reader lays the sections out from the header, so it finds them where the writer did.
         let reader = IdentityRegionReader::open_read_only_auto(&name).expect("open auto reader");
@@ -5007,141 +5437,164 @@ mod tests {
         assert_eq!(snapshot.header.max_ilks, lower.max_ilks);
         assert_eq!(snapshot.header.max_tenants, lower.max_tenants);
         assert_eq!(snapshot.header.max_ichs, lower.max_ichs());
-        assert_eq!(snapshot.header.max_ich_mappings, lower.max_ich_mappings());
+        assert_eq!(snapshot.header.identifier_slots, lower.identifier_slots());
         assert_eq!(snapshot.header.max_vocabulary, lower.max_vocabulary);
         assert_eq!(snapshot.header.max_ilk_aliases, lower.max_ilk_aliases);
         assert_eq!(snapshot.ilks.len(), 1);
         assert_eq!(snapshot.ilks[0].ilk_id, ilk_id);
         assert_eq!(
-            reader.resolve_ich_mapping("whatsapp", "+549111111", tenant_id),
-            Some(([6u8; 16], ilk_id))
+            reader.resolve_identifier("whatsapp", "+549111111", scope),
+            Some(ilk_id)
         );
 
         cleanup_shm(&name);
     }
 
-    /// A whole write sets the counts and the lookups it brings, and leaves nothing of what the
-    /// region held: no lookup, and no slot in use past its own.
+    /// A whole write sets the counts and the identifiers it brings, and leaves nothing of what the
+    /// region held: no identifier, and no slot in use past its own. An identifier whose ILK it does
+    /// not bring, or whose key an earlier one holds, is left out.
     #[test]
     fn identity_write_snapshot_entries_replaces_what_the_region_held() {
-        let name = format!("/jsid-s-{}", &Uuid::new_v4().simple().to_string()[..8]);
-        cleanup_shm(&name);
         let limits = IdentityRegionLimits {
             max_ilks: 4,
             max_tenants: 4,
             max_vocabulary: 4,
             max_ilk_aliases: 4,
         };
-        let mut writer =
-            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
-                .expect("open identity region");
+        let (name, mut writer) = identity_region_for_test("jsid-s-", limits);
+        let tenant_id = [3u8; 16];
+        let scope = IdentifierScope::Tenant(tenant_id);
+        let seeded = [2u8; 16];
         writer
-            .upsert_ich_mapping("whatsapp", "+549111111", [1u8; 16], [2u8; 16], [0u8; 16])
-            .expect("seed mapping");
+            .upsert_ilk_entry(test_ilk_entry(seeded, tenant_id))
+            .expect("seed the ILK");
+        writer
+            .replace_identifiers_for_ilk(
+                seeded,
+                &[test_identifier(
+                    "whatsapp",
+                    "+549111111",
+                    IdentifierScope::Installation,
+                    seeded,
+                )],
+            )
+            .expect("seed the identifier");
 
-        let tenant = TenantEntry {
-            tenant_id: [3u8; 16],
-            name: [0u8; 128],
-            domain: [0u8; 128],
-            status: 1,
-            flags: FLAG_ACTIVE,
-            _pad0: [0u8; 5],
-            max_ilks: 100,
-            sponsor_tenant_id: [0u8; 16],
-            created_at: 1,
-            updated_at: 1,
-        };
-        let ilk = IlkEntry {
-            ilk_id: [4u8; 16],
-            ilk_type: 1,
-            registration_status: 2,
-            flags: FLAG_ACTIVE,
-            tenant_id: [3u8; 16],
-            display_name: [0u8; 128],
-            handler_node: [0u8; 128],
-            ich_offset: 0,
-            ich_count: 1,
-            _pad0: [0u8; 2],
-            role_hash: [0u8; 32],
-            skill_hashes: [[0u8; 32]; IDENTITY_DEFINITION_MAX_SKILLS],
-            skill_count: 0,
-            handbook_count: 0,
-            handbook_hashes: [[0u8; 32]; IDENTITY_DEFINITION_MAX_HANDBOOKS],
-            created_at: 1,
-            updated_at: 1,
-            personality_hash: [0u8; 32],
-            works_for: [0u8; 16],
-            work_role: 0,
-            _pad1: [0u8; 7],
-            document_hash: [0u8; 8],
-        };
-        let ich = IchEntry {
-            ich_id: [5u8; 16],
-            ilk_id: [4u8; 16],
-            tenant_id: [3u8; 16],
-            channel_type: [0u8; ICH_CHANNEL_TYPE_MAX_LEN],
-            address: [0u8; ICH_ADDRESS_MAX_LEN],
-            flags: FLAG_ACTIVE,
-            owner_l2_name: [0u8; 128],
-            is_primary: 1,
-            enabled: 0,
-            _pad0: [0u8; 5],
-            added_at: 1,
-        };
+        let mut tenant = empty_tenant_entry();
+        tenant.tenant_id = tenant_id;
+        tenant.status = 1;
+        tenant.flags = FLAG_ACTIVE;
+        let mut other_tenant = tenant;
+        other_tenant.tenant_id = [0x30u8; 16];
+        let ana = [4u8; 16];
+        let luis = [8u8; 16];
+        let mut ich = empty_ich_entry();
+        ich.ich_id = [5u8; 16];
+        ich.ilk_id = ana;
+        ich.flags = FLAG_ACTIVE;
+        ich.added_at = 1;
+        let mut other_ich = ich;
+        other_ich.ich_id = [0x50u8; 16];
         let alias = IlkAliasEntry {
             old_ilk_id: [6u8; 16],
-            canonical_ilk_id: [4u8; 16],
+            canonical_ilk_id: ana,
             expires_at: 2,
             flags: FLAG_ACTIVE,
             _reserved: [0u8; 22],
         };
+        let mut other_alias = alias;
+        other_alias.old_ilk_id = [0x60u8; 16];
 
-        let mapping = |address: &str| {
-            ich_mapping_entry("email", address, [5u8; 16], [4u8; 16], [3u8; 16])
-                .expect("a mapping entry")
-        };
-        let mappings = [mapping("ana@acme.example"), mapping("luis@acme.example")];
+        let identifiers = [
+            test_identifier("email", "ana@acme.example", scope, ana),
+            test_identifier("email", "luis@acme.example", scope, luis),
+            // The same key again, for another ILK: the first one holds it.
+            test_identifier("email", "ANA@acme.example", scope, luis),
+            // Its ILK is not in the write.
+            test_identifier("email", "nobody@acme.example", scope, [0x77u8; 16]),
+        ];
         writer
             .write_snapshot_entries(
-                &[tenant, tenant],
-                &[ilk, ilk],
-                &[ich, ich],
-                &mappings,
-                &[alias, alias],
+                &[tenant, other_tenant],
+                &[
+                    test_ilk_entry(ana, tenant_id),
+                    test_ilk_entry(luis, tenant_id),
+                ],
+                &[ich, other_ich],
+                &identifiers,
+                &[alias, other_alias],
                 &[],
             )
             .expect("write snapshot entries");
         assert_eq!(
-            writer.resolve_ich_mapping("whatsapp", "+549111111", [0u8; 16]),
+            writer.resolve_identifier("whatsapp", "+549111111", IdentifierScope::Installation),
             None
         );
-        for address in ["ana@acme.example", "luis@acme.example"] {
-            assert_eq!(
-                writer.resolve_ich_mapping("email", address, [3u8; 16]),
-                Some(([5u8; 16], [4u8; 16]))
-            );
-        }
+        assert_eq!(
+            writer.resolve_identifier("email", "ana@acme.example", scope),
+            Some(ana)
+        );
+        assert_eq!(
+            writer.resolve_identifier("email", "luis@acme.example", scope),
+            Some(luis)
+        );
+        assert_eq!(
+            writer.resolve_identifier("email", "nobody@acme.example", scope),
+            None
+        );
+        assert_eq!(identifier_count(&writer), 2);
+        assert_eq!(writer.identifiers_of(luis).expect("luis's").len(), 1);
 
         writer
-            .write_snapshot_entries(&[tenant], &[ilk], &[ich], &mappings[..1], &[alias], &[])
+            .write_snapshot_entries(
+                &[tenant],
+                &[test_ilk_entry(ana, tenant_id)],
+                &[ich],
+                &identifiers[..1],
+                &[alias],
+                &[],
+            )
             .expect("write fewer entries");
         let snap = writer.read_snapshot().expect("snapshot");
         assert_eq!(snap.header.tenant_count, 1);
         assert_eq!(snap.header.ilk_count, 1);
         assert_eq!(snap.header.ich_count, 1);
         assert_eq!(snap.header.ilk_alias_count, 1);
-        assert_eq!(snap.header.ich_mapping_count, 1);
+        assert_eq!(snap.header.identifier_count, 1);
         assert_eq!(
-            writer.resolve_ich_mapping("email", "ana@acme.example", [3u8; 16]),
-            Some(([5u8; 16], [4u8; 16]))
+            writer.resolve_identifier("email", "ana@acme.example", scope),
+            Some(ana)
         );
-        let (_, tenants, ilks, ichs, mappings, aliases, _) =
+        assert_eq!(
+            writer.resolve_identifier("email", "luis@acme.example", scope),
+            None
+        );
+        let (_, tenants, ilks, ichs, identifiers, aliases, _) =
             identity_header_and_entries_mut(&mut writer.mmap, &writer.layout).expect("the region");
         assert_eq!(used_slots(tenants, 0, |entry| entry.flags != 0), [0]);
         assert_eq!(used_slots(ilks, 0, |entry| entry.flags != 0), [0]);
         assert_eq!(used_slots(ichs, 0, |entry| entry.flags != 0), [0]);
         assert_eq!(used_slots(aliases, 0, |entry| entry.flags != 0), [0]);
-        assert_eq!(used_slots(mappings, 0, |entry| entry.flags != 0).len(), 1);
+        assert_eq!(
+            used_slots(identifiers, 0, |entry| entry.flags != 0).len(),
+            1
+        );
+
+        // More identifiers than the region is meant to hold are refused.
+        let too_many: Vec<IdentifierEntry> = (0..=limits.max_identifiers())
+            .map(|number| test_identifier("email", &format!("{number}@acme.example"), scope, ana))
+            .collect();
+        assert!(matches!(
+            writer.write_snapshot_entries(
+                &[tenant],
+                &[test_ilk_entry(ana, tenant_id)],
+                &[],
+                &too_many,
+                &[],
+                &[]
+            ),
+            Err(ShmError::ValueTooLong { .. })
+        ));
 
         cleanup_shm(&name);
     }

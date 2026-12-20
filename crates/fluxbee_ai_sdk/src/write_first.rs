@@ -4,8 +4,8 @@
 //! conversation through the ED's own mailbox (`CONVERSATION_OPEN`). The message goes now, and the
 //! case keeps the conversation, so the person's answer falls in that thread and the case shows it.
 //!
-//! - **The ED's mailbox** (§2.1): the IO node that owns the ED's own mail address, the ICH entry
-//!   of the ED's ILK whose `owner_l2_name` is an IO's (A-448). Mail alone in v1.
+//! - **The ED's mailbox** (§2.1): the IO node that connects the ED's mail, the enabled channel of
+//!   type `email` the ED's ILK speaks through, whose node is an IO's (A-448). Mail alone in v1.
 //! - **Who `to` is** (§2.2), never the ED itself: an address, held by a person in SY.identity's
 //!   order, or, held by nobody, written in the message of the turn as the IO wrote it; or a name,
 //!   each of whose words starts a word of a person's name, among the people of the ED's tenant whom
@@ -16,8 +16,8 @@
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{person_address, IdentityIchOption, IdentityIlkOption};
-use fluxbee_sdk::{RouterDispatcher, SystemRpcRequest, DEFAULT_ROOT_TENANT_ID};
+use fluxbee_sdk::identity::{IdentityDirectory, IdentityIlkOption};
+use fluxbee_sdk::{RouterDispatcher, SystemRpcRequest};
 use serde_json::{json, Value};
 
 use crate::capabilities::CapabilityConversation;
@@ -40,10 +40,9 @@ pub const SEVERAL_PEOPLE: &str = "several_people";
 pub const NO_SUCH_PERSON: &str = "no_such_person";
 pub const NOT_OPENED: &str = "not_opened";
 
-/// The channel the ED writes first on in v1 (§2.1), and a Fluxbee Cloud login's, whose address is
-/// the account's mail.
+/// The channel the ED writes first on in v1 (§2.1), and the type of a mail address among a
+/// person's identifiers.
 const MAIL_CHANNEL: &str = "email";
-const CLOUD_CHANNEL: &str = "cloud";
 
 /// The longest address identity keeps, as the IO's door takes it.
 const ADDRESS_MAX_BYTES: usize = 255;
@@ -73,8 +72,8 @@ fn not_opened(message: impl Into<String>) -> ToRefused {
     }
 }
 
-/// The ED's own mailbox (§2.1): the IO node that owns its mail address, that address, and the ED's
-/// tenant, as identity holds its ILK.
+/// The ED's own mailbox (§2.1): the IO node that connects its mail, the ED's own mail address as
+/// identity holds it (empty when it holds none), and the ED's tenant, as identity holds its ILK.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailbox {
     pub io_node: String,
@@ -82,38 +81,39 @@ pub struct Mailbox {
     pub tenant: String,
 }
 
-/// The ED's mailbox in identity's entries `options`: a mail address held by `ed`, enabled, whose
-/// owner is an IO node (`IO.<name>@<hive>`); the primary first, then the lowest `ich_id`. Without
-/// one, `no_mailbox`.
-pub fn mailbox_of(options: &[IdentityIchOption], ed: &str) -> Result<Mailbox, ToRefused> {
-    options
-        .iter()
-        .filter(|option| option.enabled && option.channel_type.eq_ignore_ascii_case(MAIL_CHANNEL))
-        .filter_map(|option| {
-            let io_node = option
-                .owner_l2_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|node| node.starts_with("IO.") && node.contains('@'))?;
-            let held = option
-                .ilks
-                .iter()
-                .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(ed))?;
-            Some((option, io_node, held))
+/// `no_mailbox`: the ED has no connection that writes a new mail as it.
+fn no_mailbox() -> ToRefused {
+    refused(
+        NO_MAILBOX,
+        "you have no mailbox of your own that writes first: no connection writes a new mail as \
+         you. Tell whoever asked.",
+    )
+}
+
+/// The ED's mailbox in identity's `directory`: a channel of type `email` that `ed` speaks through,
+/// enabled, whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its address is
+/// the ED's own mail identifier, its tenant the ED's ILK's. Without one, `no_mailbox`.
+pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, ToRefused> {
+    let held = directory.ilk(ed).ok_or_else(no_mailbox)?;
+    let channel = directory
+        .channels_of(ed)
+        .filter(|channel| {
+            let node = channel.node.trim();
+            channel.enabled
+                && channel.channel_type.eq_ignore_ascii_case(MAIL_CHANNEL)
+                && node.starts_with("IO.")
+                && node.contains('@')
         })
-        .min_by(|(a, ..), (b, ..)| (!a.is_primary, &a.ich_id).cmp(&(!b.is_primary, &b.ich_id)))
-        .map(|(option, io_node, held)| Mailbox {
-            io_node: io_node.to_string(),
-            address: option.address.clone(),
-            tenant: held.tenant_id.clone(),
-        })
-        .ok_or_else(|| {
-            refused(
-                NO_MAILBOX,
-                "you have no mailbox of your own that writes first: no connection writes a new \
-                 mail as you. Tell whoever asked.",
-            )
-        })
+        .min_by(|a, b| a.ich_id.cmp(&b.ich_id))
+        .ok_or_else(no_mailbox)?;
+    Ok(Mailbox {
+        io_node: channel.node.trim().to_string(),
+        address: directory
+            .identifier_of(ed, MAIL_CHANNEL, &held.tenant_id)
+            .unwrap_or_default()
+            .to_string(),
+        tenant: held.tenant_id.clone(),
+    })
 }
 
 /// Whom `to` names, as the software found them (§2.2).
@@ -149,12 +149,12 @@ impl Recipient {
     }
 }
 
-/// Who `to` is (§2.2), in identity's entries `options`, for the ED `ed`, whose mailbox is
-/// `mailbox`: an address when it has an `@` (`mailto:` or an ICH's `email://` before it, too), else
-/// a name. `written` is the message of the turn as the IO wrote it, where an address nobody holds
-/// may be written; None on a task's own turn, and on a turn no IO wrote.
+/// Who `to` is (§2.2), in identity's `directory`, for the ED `ed`, whose mailbox is `mailbox`: an
+/// address when it has an `@` (`mailto:` or an ICH's `email://` before it, too), else a name.
+/// `written` is the message of the turn as the IO wrote it, where an address nobody holds may be
+/// written; None on a task's own turn, and on a turn no IO wrote.
 pub fn resolve_to(
-    options: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     mailbox: &Mailbox,
     to: &str,
@@ -162,9 +162,9 @@ pub fn resolve_to(
 ) -> Result<Recipient, ToRefused> {
     let to = to.trim();
     if to.contains('@') {
-        by_address(options, ed, &mailbox.tenant, to, written)
+        by_address(directory, ed, &mailbox.tenant, to, written)
     } else {
-        by_name(options, ed, &mailbox.tenant, to)
+        by_name(directory, ed, &mailbox.tenant, to)
     }
 }
 
@@ -180,7 +180,7 @@ fn name_of(ilk: &IdentityIlkOption) -> Option<String> {
 /// `to`, an address: its holder, or the address alone when nobody holds it and it is written in
 /// the message of the turn.
 fn by_address(
-    options: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     tenant: &str,
     to: &str,
@@ -201,7 +201,10 @@ fn by_address(
             ),
         ));
     }
-    match holder(options, address, tenant) {
+    // Its holder in SY.identity's order, as an arrival's writer is found (the IO's `known_writer`):
+    // the one the installation answers for, an ED's own address or a Fluxbee Cloud account's
+    // verified one; then the one `tenant` knows it as.
+    match directory.who_writes(MAIL_CHANNEL, address, tenant) {
         Some(holder) if holder.ilk_id.eq_ignore_ascii_case(ed) => Err(refused(
             NO_SUCH_PERSON,
             format!("{address} is your own address: you do not write to yourself"),
@@ -234,51 +237,6 @@ fn by_address(
             },
         )),
     }
-}
-
-/// Who holds `address` in identity's entries, in SY.identity's order, as an arrival's writer is
-/// found (the IO's `known_writer`): an ED's mail address, in the root scope; a Fluxbee Cloud login;
-/// then a mail address of `tenant`.
-fn holder<'a>(
-    options: &'a [IdentityIchOption],
-    address: &str,
-    tenant: &str,
-) -> Option<&'a IdentityIlkOption> {
-    held_by(
-        options,
-        MAIL_CHANNEL,
-        DEFAULT_ROOT_TENANT_ID,
-        address,
-        |ilk| ilk.is_virtual,
-    )
-    .or_else(|| {
-        held_by(
-            options,
-            CLOUD_CHANNEL,
-            DEFAULT_ROOT_TENANT_ID,
-            address,
-            |ilk| ilk.ilk_type.trim() == "human",
-        )
-    })
-    .or_else(|| held_by(options, MAIL_CHANNEL, tenant, address, |_| true))
-}
-
-/// The ILK that holds `address` as a channel of type `channel` in `scope`, one that `fits`.
-fn held_by<'a>(
-    options: &'a [IdentityIchOption],
-    channel: &str,
-    scope: &str,
-    address: &str,
-    fits: fn(&IdentityIlkOption) -> bool,
-) -> Option<&'a IdentityIlkOption> {
-    options
-        .iter()
-        .filter(|option| {
-            option.channel_type.eq_ignore_ascii_case(channel)
-                && option.scope.eq_ignore_ascii_case(scope)
-                && option.address.trim().eq_ignore_ascii_case(address)
-        })
-        .find_map(|option| option.ilks.iter().find(|ilk| fits(ilk)))
 }
 
 /// Whether `address` is a mail address one can write to: `local@domain`, the domain with a dot
@@ -324,7 +282,7 @@ struct Named {
 
 /// `to`, a name: the one person of `tenant` it names, among those the mailbox reaches (§2.2).
 fn by_name(
-    options: &[IdentityIchOption],
+    directory: &IdentityDirectory,
     ed: &str,
     tenant: &str,
     to: &str,
@@ -337,7 +295,7 @@ fn by_name(
         ));
     }
     let mut people: Vec<Named> = Vec::new();
-    for ilk in options.iter().flat_map(|option| option.ilks.iter()) {
+    for ilk in &directory.ilks {
         let theirs = !ilk.ilk_id.eq_ignore_ascii_case(ed)
             && ilk.tenant_id.eq_ignore_ascii_case(tenant)
             && ilk.ilk_type.trim() == "human"
@@ -347,11 +305,11 @@ fn by_name(
         let Some(name) = name_of(ilk).filter(|name| theirs && name_matches(&words, name)) else {
             continue;
         };
-        if let Some(address) = person_address(options, MAIL_CHANNEL, tenant, &ilk.ilk_id) {
+        if let Some(address) = directory.identifier_of(&ilk.ilk_id, MAIL_CHANNEL, tenant) {
             people.push(Named {
                 ilk: ilk.ilk_id.clone(),
                 name,
-                address,
+                address: address.to_string(),
             });
         }
     }
@@ -524,90 +482,98 @@ pub fn conversation_of(
 
 #[cfg(test)]
 mod tests {
+    use fluxbee_sdk::identity::{IdentityChannel, PersonIdentifier};
+    use fluxbee_sdk::{IDENTIFIER_SOURCE_IO, IDENTIFIER_SOURCE_REGISTRATION, INSTALLATION_SCOPE};
+
     use super::*;
 
     const ED: &str = "ilk:laura";
     const TENANT: &str = "tnt:acme";
     const MAILBOX: &str = "IO.imap.ed5nybg43t@worker1";
 
-    fn person(ilk: &str, tenant: &str, name: Option<&str>) -> Value {
-        json!({"ilk_id": ilk, "tenant_id": tenant, "display_name": name, "handler_node": null,
-               "registration_status": "complete", "ilk_type": "human"})
+    fn person(ilk: &str, tenant: &str, name: &str, is_virtual: bool) -> IdentityIlkOption {
+        serde_json::from_value(json!({
+            "ilk_id": ilk, "tenant_id": tenant, "display_name": name, "handler_node": null,
+            "registration_status": "complete", "ilk_type": "human", "virtual": is_virtual,
+        }))
+        .expect("an ILK")
     }
 
-    /// An entry held by `holder`: an ED's address enabled, as its IO serves it; a person's not, as
-    /// identity makes every person's.
-    fn entry(ich_id: &str, channel: &str, address: &str, scope: &str, holder: Value) -> Value {
-        let enabled = holder["virtual"] == json!(true);
-        json!({"ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
-               "is_primary": false, "owner_l2_name": null, "enabled": enabled, "ilks": [holder]})
+    /// The mail address identity holds of `ilk` in `scope`, written by `source`.
+    fn mail(
+        ilk: &str,
+        address: &str,
+        scope: &str,
+        source: &str,
+    ) -> (String, Vec<PersonIdentifier>) {
+        let held = PersonIdentifier {
+            id_type: "email".to_string(),
+            identifier: address.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            written_at_ms: 1,
+        };
+        (ilk.to_ascii_lowercase(), vec![held])
     }
 
     /// Laura, an ED of Acme, with her mailbox; Ana Lopez and Ana Perez, Juan (a Fluxbee Cloud
-    /// login) and José, of Acme; Pedro, an ED of another tenant; Bob, of another tenant.
-    fn entries() -> Vec<IdentityIchOption> {
-        let root = DEFAULT_ROOT_TENANT_ID;
-        let mut laura = person(ED, TENANT, Some("Laura Gómez"));
-        laura["virtual"] = json!(true);
-        let mut mailbox = entry("ich:l", "email", "laura@ed.example", root, laura);
-        mailbox["owner_l2_name"] = json!(MAILBOX);
-        mailbox["is_primary"] = json!(true);
-        let mut pedro = person("ilk:pedro", "tnt:other", Some("Pedro Ruiz"));
-        pedro["virtual"] = json!(true);
-        [
-            mailbox,
-            entry(
-                "ich:a1",
-                "email",
-                "ana@papelera.example",
-                TENANT,
-                person("ilk:ana", TENANT, Some("Ana López")),
-            ),
-            entry(
-                "ich:a2",
-                "email",
-                "ana.p@acme.example",
-                TENANT,
-                person("ilk:anap", TENANT, Some("Ana Perez")),
-            ),
-            entry(
-                "ich:j",
-                "cloud",
-                "juan@acme.example",
-                root,
-                person("ilk:juan", TENANT, Some("Juan Pérez")),
-            ),
-            entry(
-                "ich:o",
-                "email",
-                "jose@acme.example",
-                TENANT,
-                person("ilk:jose", TENANT, Some("José")),
-            ),
-            entry("ich:p", "email", "pedro@ed.example", root, pedro),
-            entry(
-                "ich:b",
-                "email",
-                "bob@other.example",
-                "tnt:other",
-                person("ilk:bob", "tnt:other", Some("Bob")),
-            ),
-        ]
-        .into_iter()
-        .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
-        .collect()
+    /// account) and José, of Acme; Pedro, an ED of another tenant; Bob, of another tenant. An ED's
+    /// own address and an account's verified one are the installation's; a person's, as an IO
+    /// wrote it, is of the tenant that knows them.
+    fn directory() -> IdentityDirectory {
+        let registered = IDENTIFIER_SOURCE_REGISTRATION;
+        let io = IDENTIFIER_SOURCE_IO;
+        IdentityDirectory {
+            ilks: vec![
+                person(ED, TENANT, "Laura Gómez", true),
+                person("ilk:ana", TENANT, "Ana López", false),
+                person("ilk:anap", TENANT, "Ana Perez", false),
+                person("ilk:juan", TENANT, "Juan Pérez", false),
+                person("ilk:jose", TENANT, "José", false),
+                person("ilk:pedro", "tnt:other", "Pedro Ruiz", true),
+                person("ilk:bob", "tnt:other", "Bob", false),
+            ],
+            channels: vec![IdentityChannel {
+                ich_id: "ich:l".to_string(),
+                channel_type: "email".to_string(),
+                ilk_id: ED.to_string(),
+                node: MAILBOX.to_string(),
+                enabled: true,
+            }],
+            identifiers: [
+                mail(ED, "laura@ed.example", INSTALLATION_SCOPE, registered),
+                mail("ilk:ana", "ana@papelera.example", TENANT, io),
+                mail("ilk:anap", "ana.p@acme.example", TENANT, io),
+                mail(
+                    "ilk:juan",
+                    "juan@acme.example",
+                    INSTALLATION_SCOPE,
+                    registered,
+                ),
+                mail("ilk:jose", "jose@acme.example", TENANT, io),
+                mail(
+                    "ilk:pedro",
+                    "pedro@ed.example",
+                    INSTALLATION_SCOPE,
+                    registered,
+                ),
+                mail("ilk:bob", "bob@other.example", "tnt:other", io),
+            ]
+            .into_iter()
+            .collect(),
+        }
     }
 
     fn mailbox() -> Mailbox {
-        mailbox_of(&entries(), ED).expect("a mailbox")
+        mailbox_of(&directory(), ED).expect("a mailbox")
     }
 
     fn to(to: &str, written: Option<&str>) -> Result<Recipient, ToRefused> {
-        resolve_to(&entries(), ED, &mailbox(), to, written)
+        resolve_to(&directory(), ED, &mailbox(), to, written)
     }
 
     #[test]
-    fn the_eds_mailbox_is_the_io_that_owns_its_address() {
+    fn the_eds_mailbox_is_the_io_that_connects_its_mail() {
         assert_eq!(
             mailbox(),
             Mailbox {
@@ -616,8 +582,40 @@ mod tests {
                 tenant: TENANT.to_string(),
             }
         );
-        let refusal = mailbox_of(&entries(), "ilk:ana").unwrap_err();
-        assert_eq!(refusal.code, NO_MAILBOX, "Ana's address is owned by no IO");
+        let refusal = mailbox_of(&directory(), "ilk:ana").unwrap_err();
+        assert_eq!(refusal.code, NO_MAILBOX, "Ana speaks through no channel");
+        // A channel of another type, one not enabled, and one no IO connects are no mailbox.
+        for (channel_type, node, enabled) in [
+            ("slack", MAILBOX, true),
+            ("email", MAILBOX, false),
+            ("email", "AI.laura@worker1", true),
+        ] {
+            let mut other = directory();
+            other.channels[0].channel_type = channel_type.to_string();
+            other.channels[0].node = node.to_string();
+            other.channels[0].enabled = enabled;
+            assert_eq!(
+                mailbox_of(&other, ED).unwrap_err().code,
+                NO_MAILBOX,
+                "{channel_type} {node} {enabled}"
+            );
+        }
+        // Of two, the lowest `ich_id`.
+        let mut two = directory();
+        let lower = IdentityChannel {
+            ich_id: "ich:a".to_string(),
+            node: "IO.imap.other@worker1".to_string(),
+            ..two.channels[0].clone()
+        };
+        two.channels.push(lower);
+        assert_eq!(
+            mailbox_of(&two, ED).expect("a mailbox").io_node,
+            "IO.imap.other@worker1"
+        );
+        // With no mail address of the ED's in identity the mailbox stands: its node knows its own.
+        let mut bare = directory();
+        bare.identifiers.remove(ED);
+        assert_eq!(mailbox_of(&bare, ED).expect("a mailbox").address, "");
     }
 
     /// §2.2: a name is matched among the people of the ED's tenant whom the mailbox reaches, each
@@ -628,7 +626,7 @@ mod tests {
         assert_eq!(ana.person.as_deref(), Some("ilk:ana"));
         assert_eq!(ana.line(), "Ana López (ana@papelera.example)");
         assert_eq!(ana.open_payload(), json!({"person_ilk": "ilk:ana"}));
-        let juan = to("JUAN", None).expect("Juan, by his Fluxbee Cloud login");
+        let juan = to("JUAN", None).expect("Juan, by his Fluxbee Cloud account's email");
         assert_eq!(juan.address, "juan@acme.example");
         assert_eq!(
             to("jose", None).expect("José").person.as_deref(),

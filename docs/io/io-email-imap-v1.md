@@ -138,12 +138,12 @@ decided:
 
 - **The edit:**
   - `cd_upgrade` changes a connection's blanks, and its IO takes the new config live.
-  - The address is kept: a version that changes it answers `BLANK_INVALID`. The skeleton registers
-    the address on the ED once, and identity removes no channel, so a new address is a new
-    connection.
+  - The address is kept: a version that changes it answers `BLANK_INVALID`. The skeleton writes the
+    mailbox's channel on the ED once, its id made from the address, and identity removes no
+    channel, so a new address is a new connection.
   - **How, as built** (decided 2026-12-06): letter case is no change. `Laura@Lab.test` stands for
-    `laura@lab.test`, since identity keeps addresses lowercase and the channel's id comes from
-    that; the IO's `From` takes the new case.
+    `laura@lab.test`, since the channel's id is made from the address in lowercase, and identity
+    looks an address up whatever its case; the IO reads its address in lowercase, its `From` too.
 - **The mail it takes:** from its own creation (`take_since`). One added again does not take what
   arrived while it was removed (§6).
 
@@ -203,7 +203,8 @@ decided:
 ## 7. A mail made an arrival (B4.1)
 
 - **The writer:** `From`'s address, always a person (an auto-reply's address is someone's, and an
-  ILK born an agent stays one), with its name as the mail gives it. Identity lowercases addresses.
+  ILK born an agent stays one), with its name as the mail gives it. The IO gives the address in
+  lowercase, and identity looks it up whatever its case.
 - **No sender** (no address in `From`, or one past 255 bytes): no arrival. The node marks it and
   leaves it in the inbox for a person, with a WARN. It stays outside `extensions.arrivals`, where
   three in a row would read `DEGRADED`.

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{person_address, IdentityIchOption};
+use fluxbee_sdk::identity::{identifier_to_write_to, PersonIdentifier};
 use fluxbee_sdk::protocol::Message;
 use serde_json::{json, Value};
 
@@ -76,17 +76,26 @@ fn open_address(address: &str) -> Result<String, OpenRefused> {
     Ok(address.to_string())
 }
 
+/// Whether `value` is an ILK's id, `ilk:<uuid>`: what identity's shared memory is read with.
+fn is_ilk_id(value: &str) -> bool {
+    value
+        .strip_prefix("ilk:")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
 impl<C: Channel> Control<C> {
     /// The door of a `CONVERSATION_OPEN`: its sender is the IO's `io.dst_node` (stage 2 §5), the
-    /// channel runs, and the request names one of two: a person, who has an address in the channel,
-    /// read from identity's shared memory (`options`) in SY.identity's order (`person_address`),
-    /// never asked of SY.identity; or an address,
-    /// whose holder the send worker finds or registers (docs/digital-executive-v1-writes-first.md
-    /// §4).
+    /// channel runs, and the request names one of two: a person, or an address, whose holder the
+    /// send worker finds or registers (docs/digital-executive-v1-writes-first.md §4).
+    ///
+    /// A person is written to at the identifier of the channel's type that this IO's tenant sees:
+    /// `identifiers` gives the person's, read from identity's shared memory and never asked of
+    /// SY.identity, and the SDK's `identifier_to_write_to` picks one by the rule of
+    /// docs/ich-and-identifiers-v1.md §3.5.
     pub fn open_request(
         &self,
         msg: &Message,
-        options: impl FnOnce() -> Result<Vec<IdentityIchOption>, String>,
+        identifiers: impl FnOnce(&str) -> Result<Vec<PersonIdentifier>, String>,
     ) -> Result<OpenRequest, OpenRefused> {
         if let Some(refusal) = self.sender_refusal(msg) {
             return Err(refused(refusal.reason, refusal.detail));
@@ -113,13 +122,13 @@ impl<C: Channel> Control<C> {
                 ))
             }
         };
-        if !(person.starts_with("ilk:") && person.len() > 4) {
+        if !is_ilk_id(person) {
             return Err(refused(
                 "invalid_request",
                 "the person_ilk is not 'ilk:<uuid>'",
             ));
         }
-        let options = options().map_err(|error| {
+        let identifiers = identifiers(person).map_err(|error| {
             refused(
                 "identity_unavailable",
                 format!("identity's shared memory was not read: {error}"),
@@ -127,12 +136,14 @@ impl<C: Channel> Control<C> {
         })?;
         let channel = self.contract.channel();
         let tenant = self.settings.tenant.as_deref().unwrap_or_default();
-        let address = person_address(&options, channel, tenant, person).ok_or_else(|| {
-            refused(
-                "no_address",
-                format!("{person} has no address in {channel} this IO can write to"),
-            )
-        })?;
+        let address = identifier_to_write_to(&identifiers, channel, tenant)
+            .map(|held| held.identifier.clone())
+            .ok_or_else(|| {
+                refused(
+                    "no_address",
+                    format!("{person} has no address in {channel} this IO can write to"),
+                )
+            })?;
         Ok(OpenRequest {
             msg: msg.clone(),
             address,

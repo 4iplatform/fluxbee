@@ -28,7 +28,7 @@ use crate::service::{Deployer, Job, Timings};
 use crate::steps::NodePresence;
 use crate::store::tests::temp_store;
 use crate::store::{DeploymentRecord, DeploymentState, Store};
-use crate::world::fake::{Fake, FakeChannel, OTHER_TENANT, TENANT};
+use crate::world::fake::{Fake, FakeIdentifier, OTHER_TENANT, TENANT};
 use crate::world::{AdminApi, AdminCall, AdminOutcome, World};
 
 fn timings() -> Timings {
@@ -346,10 +346,11 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         let state = fake.state.lock().expect("fake");
         let ed = &state.ilks[&person];
         assert!(ed.is_virtual && ed.tenant_id == TENANT);
-        // The ED's email in identity, its own channel in the installation's scope, no IO yet.
-        assert!(state.channels.iter().any(|channel| channel.ilk_id == person
-            && channel.channel_type == "email"
-            && channel.address == LAURA));
+        // The ED's email in identity, its own identifier in the installation's scope, no IO yet.
+        assert!(state.identifiers.iter().any(|held| held.ilk_id == person
+            && held.id_type == "email"
+            && held.identifier == LAURA
+            && held.scope == fluxbee_sdk::identity::INSTALLATION_SCOPE));
         // The document lists no channels; no IO runs.
         let document = state.documents.values().next().expect("the ED's document");
         assert!(document.get("channels").is_none(), "{document}");
@@ -740,7 +741,7 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
 }
 
 #[tokio::test]
-async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once() {
+async fn an_email_address_is_one_ed_s_and_identity_answers_for_its_own_holders() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
@@ -790,16 +791,20 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
     assert!(taken["message"]
         .as_str()
         .is_some_and(|message| message.contains("another deployment")));
-    // Identity's shared memory: a Fluxbee Cloud login, a person's email in a tenant, and an ED's
-    // address SY.deploy holds no record of.
+    // Both refused before anything: the first ED's birth is all that was written.
+    assert_writes(&fake, &BIRTH_WRITES);
+    // Who else holds an email is identity's to answer (docs/ich-and-identifiers-v1.md §5.6):
+    // SY.deploy reads no address there. An order with an email some ILK holds in identity (a
+    // Fluxbee Cloud account's verified email, a person's in a tenant, an ED's that SY.deploy holds
+    // no record of) is taken, and its run fails at the person's creation with identity's code.
     {
         let mut state = fake.state.lock().expect("fake");
-        for (ilk, channel_type, address, scope) in [
+        for (ilk, id_type, identifier, scope) in [
             (
                 "ilk:550e8400-e29b-41d4-a716-446655440020",
-                "cloud",
+                "email",
                 "ana@lab.test",
-                fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID,
+                fluxbee_sdk::identity::INSTALLATION_SCOPE,
             ),
             (
                 "ilk:550e8400-e29b-41d4-a716-446655440021",
@@ -811,9 +816,9 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
                 "ilk:550e8400-e29b-41d4-a716-446655440023",
                 "email",
                 "rosa@lab.test",
-                fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID,
+                fluxbee_sdk::identity::INSTALLATION_SCOPE,
             ),
-            // A channel of another type holds no email, whatever its address reads.
+            // An identifier of another type holds no email, whatever it reads.
             (
                 "ilk:550e8400-e29b-41d4-a716-446655440022",
                 "phone",
@@ -830,45 +835,39 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
                     ..crate::world::IlkView::default()
                 },
             );
-            state.channels.push(FakeChannel {
+            state.identifiers.push(FakeIdentifier {
                 ilk_id: ilk.to_string(),
-                channel_type: channel_type.to_string(),
-                address: address.to_string(),
+                id_type: id_type.to_string(),
+                identifier: identifier.to_string(),
                 scope: scope.to_string(),
             });
         }
     }
-    fake.clear_calls();
-    for (address, form) in [
-        ("ana@lab.test", "a Fluxbee Cloud login"),
-        ("JUAN@lab.test", "a person's email in a tenant"),
-        ("rosa@lab.test", "an ED's address"),
+    for (key, address) in [
+        ("cloud-ed-ana", "ana@lab.test"),
+        ("cloud-ed-juan", "JUAN@lab.test"),
+        ("cloud-ed-rosa", "rosa@lab.test"),
     ] {
-        let key = format!("cloud-ed-{form}")
-            .replace(' ', "-")
-            .replace('\'', "");
+        fake.clear_calls();
         let answer = deployer
-            .handle("command", "cd_deploy", birth(&key, address))
+            .handle("command", "cd_deploy", birth(key, address))
             .await;
-        assert_eq!(code(&answer), "ADDRESS_TAKEN", "{address}: {answer}");
-        assert!(
-            answer["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(form)),
-            "{answer}"
+        assert_eq!(answer["accepted"], json!(true), "{address}: {answer}");
+        drain(&deployer, &mut rx).await;
+        let failure = record_of(&deployer, &answer).failure.expect("its failure");
+        assert_eq!(
+            (failure.step.as_str(), failure.error_code.as_str()),
+            ("create_virtual_person", "ADDRESS_TAKEN"),
+            "{address}"
         );
+        // Identity refused the person, the run's first write: nothing else was written.
+        let writes = fake.writes();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert!(writes[0].starts_with("create_virtual_person"), "{writes:?}");
     }
-    // Refused before anything: nothing written.
-    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
-    // A channel of another type with that address holds no email.
-    let answer = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            birth("cloud-ed-m", "marta@lab.test"),
-        )
-        .await;
-    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    // An identifier of another type with that text holds no email: the ED is born.
+    fake.clear_calls();
+    born_as(&deployer, &mut rx, "cloud-ed-m", "marta@lab.test").await;
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -1263,9 +1262,9 @@ async fn a_restart_in_the_middle_of_a_birth_resumes_its_run_and_converges_on_one
     assert_eq!(state.ilks.values().filter(|ilk| ilk.is_virtual).count(), 1);
     assert_eq!(
         state
-            .channels
+            .identifiers
             .iter()
-            .filter(|channel| channel.address == LAURA)
+            .filter(|held| held.identifier == LAURA)
             .count(),
         1
     );
@@ -1480,9 +1479,9 @@ async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email(
         .state
         .lock()
         .expect("fake")
-        .channels
+        .identifiers
         .iter()
-        .any(|channel| channel.ilk_id == person && channel.address == LAURA));
+        .any(|held| held.ilk_id == person && held.identifier == LAURA));
     // An email connection added again carries the ED's email.
     let another = deployer
         .handle(
@@ -1734,9 +1733,9 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
     assert_eq!(again["state"], json!("removed"), "{again}");
     assert_eq!(again["accepted"], json!(false));
     // A removed ED's email is free in SY.deploy's records, and the SHM shows no marked ILK: the
-    // order is taken, and identity, which keeps a marked ED's address until it is purged,
-    // refuses the new ED at its creation (stage 4 §1.4). Nothing is undone by itself: cd_remove
-    // ends it.
+    // order is taken, and identity, which keeps a marked ED's identifiers until it is purged,
+    // refuses the new ED at its creation with ILK_DELETED (stage 4 §1.4). Nothing is undone by
+    // itself: cd_remove ends it.
     let reborn = deployer
         .handle("command", "cd_deploy", order("cloud-ed-9b"))
         .await;
@@ -1745,7 +1744,7 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
     let failure = record_of(&deployer, &reborn).failure.expect("its failure");
     assert_eq!(
         (failure.step.as_str(), failure.error_code.as_str()),
-        ("create_virtual_person", "ADDRESS_TAKEN")
+        ("create_virtual_person", "ILK_DELETED")
     );
     let _ = std::fs::remove_dir_all(store.root());
 }

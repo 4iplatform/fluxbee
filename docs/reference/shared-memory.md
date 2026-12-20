@@ -36,7 +36,7 @@ The release lists SY.identity and SY.cognition for the motherbee and worker role
 | Config | `0x4A534343` "JSCC" (`CONFIG_MAGIC`) | `CONFIG_VERSION` 2 | 370,944 B |
 | LSA | `0x4A534C41` "JSLA" (`LSA_MAGIC`) | `LSA_VERSION` 3 | 672,000 B |
 | OPA | `0x4A534F50` "JSOP" (`OPA_MAGIC`) | `OPA_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
-| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 7 | by limits; 52,658,368 B with SY.identity's defaults |
+| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 8 | by limits; 35,750,080 B with SY.identity's defaults |
 | Memory | `0x4A534D4D` "JSMM" (`MEMORY_MAGIC`) | `MEMORY_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
 
 Sizes follow from the `#[repr(C)]` structs and the `layout_*` functions, which start every section
@@ -293,16 +293,26 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 | header | `IdentityHeader` (176 B) | 1 | 0 |
 | tenants | `TenantEntry` (320 B) | `max_tenants` | 192 |
 | ILKs | `IlkEntry` (1,184 B) | `max_ilks` | 327,872 |
-| channels (ICH) | `IchEntry` (488 B) | `max_ichs` = 4 × `max_ilks` | 10,027,200 |
-| ICH mappings | `IchMappingEntry` (384 B) | `max_ich_mappings` = 2 × `max_ichs` | 26,017,984 |
-| aliases | `IlkAliasEntry` (64 B) | `max_ilk_aliases` | 51,183,808 |
-| vocabulary | `VocabularyEntry` (232 B) | `max_vocabulary` | 51,708,096 |
+| channels (ICH) | `IchEntry` (208 B) | `max_ichs` = `max_ilks` | 10,027,200 |
+| identifiers | `IdentifierEntry` (344 B) | `identifier_slots` = 8 × `max_ilks` | 11,731,136 |
+| aliases | `IlkAliasEntry` (64 B) | `max_ilk_aliases` | 34,275,520 |
+| vocabulary | `VocabularyEntry` (232 B) | `max_vocabulary` | 34,799,808 |
+
+The region is version 8 (`IDENTITY_VERSION`): a channel holds no address, and a person's
+identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §11.1).
 
 - **Limits.** SY.identity reads them from `hive.yaml` (`identity.max_ilks`, `max_tenants`,
   `max_vocabulary`, `max_ilk_aliases`); defaults 8,192, 1,024, 4,096 and `max_ilks`
   (`identity_region_limits`, `DEFAULT_IDENTITY_SHM_MAX_*` in `src/bin/sy_identity.rs`). The
   `DEFAULT_IDENTITY_MAX_*` constants in `src/shm/mod.rs` (1,000,000 ILKs, …) only feed
   `IdentityRegionLimits::default()`, which no production code uses.
+- **The room for channels and identifiers follows from `max_ilks`** (`IdentityRegionLimits`):
+  one channel per ILK (`max_ichs`), four identifiers per ILK (`max_identifiers`), and twice that
+  many slots in the identifiers' table (`identifier_slots`), so a lookup finds its slot in a few
+  steps. With the defaults: 8,192 channels, and 32,768 identifiers in 65,536 slots. A whole
+  rewrite with more channels or identifiers than that is refused (`ShmError::ValueTooLong`); an
+  incremental write is refused when the channels' table is full, or when no identifier slot is
+  left (`ShmError::SlotFull`).
 - **The header records the limits** (`max_*`), and readers build the layout from them
   (`open_read_only_auto`; SDK `open_identity_shm_reader`; Go reads `max_*` at fixed offsets).
   Only creation writes them, so SY.identity reuses an existing region only when its header records
@@ -311,8 +321,10 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
   (§2.2). A change of the limits in `hive.yaml`, up or down, takes effect when SY.identity next
   starts. New limits below what its store holds stop SY.identity's start instead and leave the
   region as it is (`refuse_identity_limits_below_the_store`).
-- **Header counts:** `tenant_count`, `ilk_count`, `ich_count`, `ich_mapping_count`,
-  `vocabulary_count`, `ilk_alias_count`; also `owner_uuid`, `owner_pid`, `is_primary`, `hive_id`.
+- **Header counts:** `tenant_count`, `ilk_count`, `ich_count`, `identifier_count`,
+  `vocabulary_count`, `ilk_alias_count`; then the limits `max_ilks`, `max_tenants`, `max_ichs`,
+  `identifier_slots`, `max_vocabulary`, `max_ilk_aliases`; also `updated_at`, `heartbeat`,
+  `owner_uuid`, `owner_pid`, `is_primary`, `hive_id`.
 
 **Entries** (UUIDs as 16 raw bytes; enum codes as SY.identity writes them, `src/bin/sy_identity.rs`):
 
@@ -321,8 +333,9 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
   marked deleted are left out.
 - `IlkEntry`: `ilk_id`; `ilk_type` (0 human, 1 agent, 2 system, 3 legal entity); `registration_status`
   (0 temporary, 1 partial, 2 complete); `flags`; `tenant_id`, the tenant the ILK is charged to;
-  `display_name`; `handler_node`, the serving node's L2 name (the ILK's `node_name`); `ich_offset`
-  and `ich_count`, its channels, contiguous in the channel section; `role_hash`,
+  `display_name`; `handler_node`, the serving node's L2 name (the ILK's `node_name`);
+  `first_identifier` (offset 292), the first of its identifiers in the identifiers' table, as the
+  slot plus one, 0 for none, and `identifier_count` (offset 296), how many it has; `role_hash`,
   `skill_hashes[16]` and `skill_count`, `handbook_hashes[8]` and `handbook_count`,
   `personality_hash` (sha256; all zeros = none); `created_at`, `updated_at`; since version 7,
   `works_for`, the 16 bytes of the person's ILK the ILK works for (all zeros = nobody), and
@@ -337,14 +350,30 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
   prefix, which names its file in the people folder (all zeros = none; §1.2), written by SY.identity from
   the Digital Executive's release 2C and all zeros until then; the Rust SDK reads it as
   `IdentityIlkOption.document_hash`. `flags` carries `FLAG_ACTIVE` and, for a virtual person, `ILK_FLAG_VIRTUAL` (0x0100).
-- `IchEntry`: `ich_id`, `ilk_id`, `tenant_id` (the channel's scope), `channel_type` (32 B) and
-  `address` (256 B), both trimmed and lowercased, `flags`, `owner_l2_name`, `is_primary` (the first
-  channel), `enabled`, `added_at`.
-- `IchMappingEntry`: a hash table from `(channel_type, address, tenant_id)` to `(ich_id, ilk_id)`.
-  - Hash: FNV-1a 64 over the channel type, byte `0xff`, the address, byte `0xfe`, the 16 tenant
-    bytes (`compute_ich_hash`, mirrored by the SDK and by Go `identityIchHash`).
-  - Open addressing: start at `hash % table size`, probe linearly. `flags` is `OCCUPIED` (0x1) or
-    `TOMBSTONE` (0x2); an empty slot ends a lookup; an insert reuses the first tombstone it passed.
+- `IchEntry` (208 B), a channel, what a node connects: `ich_id` (offset 0); `ilk_id` (16), the
+  ILK that speaks through it; `channel_type` (32, 32 B); `node` (64, 128 B), the full name of the
+  node that operates it; `flags` (192); `enabled` (194); `added_at` (200). It holds no address.
+  The section is a list: the first `ich_count` entries are in use, and an ILK's channels are the
+  ones that name it. A disabled channel is in it, with `enabled` 0.
+- `IdentifierEntry` (344 B), an identifier of a person, one slot of a hash table: `hash` (offset
+  0); `id_type` (8, 32 B), in lower case; `identifier` (40, 256 B), as it was written;
+  `tenant_id` (296), the tenant of a tenant's scope, all zeros in the installation's; `ilk_id`
+  (312), the ILK it names; `written_at` (328, epoch ms); `flags` (336); `scope` (338,
+  `IDENTIFIER_SCOPE_*`: 0 installation, 1 tenant); `source` (339, `IDENTIFIER_SOURCE_*`: 0 io,
+  1 edit, 2 registration); `next` (340), the ILK's next identifier, as the slot plus one, 0 for
+  the last.
+  - Key: the type, the identifier and the scope. Two keys are the same whatever the case of
+    their ASCII letters (`same_identifier_key`).
+  - Hash: FNV-1a 64 over the type in lower case, byte `0xff`, the identifier in lower case, byte
+    `0xfe`, the scope's byte and the 16 tenant bytes (`compute_identifier_hash`, mirrored by the
+    Rust SDK).
+  - Open addressing: start at `hash % identifier_slots`, probe linearly (`find_identifier_slot`).
+    `flags` is `IDENTIFIER_FLAG_OCCUPIED` (0x1), `IDENTIFIER_FLAG_TOMBSTONE` (0x2) for a slot
+    taken out, or 0 for a free one. A free slot ends a lookup; an insert reuses the first
+    taken-out slot it passed.
+  - The chain: an ILK's entry names its first identifier and each identifier the next, so a
+    reader gets an ILK's identifiers in SY.identity's order without a scan (`identifier_chain`).
+    One key is in one slot, so it names one ILK.
 - `IlkAliasEntry`: `old_ilk_id` → `canonical_ilk_id` until `expires_at` (epoch ms), `flags`.
 - `VocabularyEntry`: `tag`, `category`, `flags`, `description`, `created_at`, `deprecated_at`.
   SY.identity writes this section empty (`sync_identity_shm_mappings`).
@@ -352,28 +381,44 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 **Writes** (SY.identity):
 
 - **Full rebuild** (`sync_identity_shm_mappings`), at start, on a replica for whatever the primary
-  sends, and for delete, restore and purge (`is_lifecycle_action`). `write_snapshot_entries` replaces
-  tenants, ILKs, channels, mappings, aliases and vocabulary in one write, and clears only the slots in
-  use. Up to 0.1.193 each mapping went in afterwards, with its own write, and a lookup by channel
-  missed in between.
-- **Incremental** (`apply_identity_shm_deltas`, on the primary): upserts and removals of one tenant,
-  ILK, alias or channel set, each its own write. A failed incremental apply falls back to the full
-  rebuild.
-- **Provisioning** (`provision_temporary_ilk`): the ILK, its channels and their mappings in one
-  write.
+  sends, and for delete, restore and purge (`is_lifecycle_action`, and any change that removes an
+  ILK or a tenant or carries a marked one). `write_snapshot_entries` replaces tenants, ILKs,
+  channels, identifiers, aliases and vocabulary in one write, and clears only the slots in use.
+  Each identifier goes in the first free slot from its hash's and into its ILK's chain, in the
+  order SY.identity holds them, in that same write: a reader finds the region as it was or as it
+  is now. The rebuild leaves no taken-out slot. An identifier whose ILK is not in the region, or
+  whose key an earlier one brought, is left out, and a warning says how many were.
+- **Incremental** (`apply_identity_shm_deltas`, on the primary): the upsert of one tenant, ILK or
+  alias, and an alias's removal. An ILK's upsert is three writes: its entry (`upsert_ilk_entry`),
+  its channels (`replace_ich_entries_for_ilk`) and its identifiers
+  (`replace_identifiers_for_ilk`). The identifiers it had are taken out, each slot left as a
+  taken-out one, and the new ones put in; a key another ILK held passes to this one, out of the
+  other's chain. A failed incremental apply falls back to the full rebuild.
+- **Provisioning** (`apply_identity_shm_provision_fast`, `provision_temporary_ilk`): a new
+  temporary ILK and its identifiers in one write.
 
 **Readers:**
 
 - The router reads a full snapshot on every Resolve that carries an `src_ilk` and on every
   user-policy load (`read_identity_snapshot`): registration status, aliases, `data.identity`.
-- The Rust SDK (`crates/fluxbee_sdk/src/identity.rs`): channel to ILK (`resolve_ilk_from_*`,
-  `resolve_identity_option_from_*`; inputs trimmed and lowercased, tenant required), ILK and tenant
-  existence and status, ILK by handler node, the region's `seq`. Its users include the IO nodes,
-  the AI node runners, SY.admin, SY.cognition, SY.orchestrator, SY.storage and SY.vault. A region
-  that exists but cannot be opened (EACCES, EPERM) reads as "not found", except in the `_strict`
-  variants.
-- The Go SDK (`go/fluxbee-go-sdk/identity_shm.go`): `LookupIlkByChannel`, `LookupIlkByHandlerNode`,
-  `WaitForSelfSystemIlkID`. It hard-codes the struct sizes and field offsets.
+- The Rust SDK (`crates/fluxbee_sdk/src/identity.rs`):
+  - who writes from an identifier (`who_writes_from_*`: the installation's scope, then the
+    tenant's; the type in lower case, the identifier by its type's rule, `canonical_identifier`);
+  - the ILK that holds an identifier in one scope (`identifier_holder_from_*`);
+  - an ILK's identifiers, in SY.identity's order (`identifiers_of_from_*`);
+  - the ILKs, the channels and every ILK's identifiers in one read
+    (`read_identity_directory_from_*`);
+  - ILK and tenant existence and status, ILK by handler node or by id, the aliases, the region's
+    `seq`.
+
+  Its users include the IO nodes, the AI node runners, SY.admin, SY.cloud, SY.cognition,
+  SY.orchestrator, SY.storage and SY.vault. It refuses a region of another version. A region that
+  exists but cannot be opened (EACCES, EPERM) reads as "not found" in `who_writes_from_*` and in
+  the existence checks (`tenant_exists_in_*`, `ilk_exists_in_*`); the other reads give the error.
+- The Go SDK (`go/fluxbee-go-sdk/identity_shm.go`): `LookupIlkByHandlerNode`, `LookupIlkByNode`,
+  `LookupIlk`, `IsConsciousOf`, `WaitForSelfSystemIlkID`. It reads the header and the ILK entries
+  alone, neither the channels nor the identifiers, and hard-codes the struct sizes and field
+  offsets. A region of another version reads as "not found".
 
 **Restart.** SY.identity rebuilds the whole region at start from its store: the database on the
 primary, the full sync on a replica. Without them (a primary that started without its database, a
@@ -470,10 +515,12 @@ every other hive's SY.cognition write its own empty (`cognition_clear`).
   in `crates/fluxbee_sdk/src/identity.rs` (`IDENTITY_VERSION`, layout), and the sizes and offsets in
   `go/fluxbee-go-sdk/identity_shm.go`, in step. The `IlkEntry` layout is also in
   `go/fluxbee-go-sdk/testdata/identity_layout/ilk_entry.json`, which the tests of all three copies
-  read.
+  read. The channels' and the identifiers' tables (sizes, offsets, flags, scopes, sources, the room
+  per ILK and hash values) are in `identifier_entry.json` beside it, which the tests of the two
+  Rust copies read: the Go SDK reads neither table.
 - OPA and router header: `go/sy-opa-rules/main.go` hard-codes `opaHeaderSize = 192`, the offsets in
   `writeHeader`, the `RouterHeader` struct and `routerVersion = 2`.
-- Keep `compute_ich_hash` identical in Rust, the Rust SDK and Go.
+- Keep `compute_identifier_hash` identical in `src/shm/mod.rs` and in the Rust SDK.
 
 ---
 
@@ -488,11 +535,12 @@ every other hive's SY.cognition write its own empty (`cognition_clear`).
 | `MAX_REMOTE_ROUTES`, `MAX_REMOTE_VPNS`, `MAX_REMOTE_TAPS` | 256 each |
 | `OPA_MAX_WASM_SIZE`, `MEMORY_MAX_DATA_SIZE` | 4 MiB each |
 | `IDENTITY_DEFINITION_MAX_SKILLS`, `IDENTITY_DEFINITION_MAX_HANDBOOKS` | 16, 8 |
-| `ICH_CHANNEL_TYPE_MAX_LEN`, `ICH_ADDRESS_MAX_LEN` | 32, 256 |
+| `ICH_CHANNEL_TYPE_MAX_LEN`, `ICH_NODE_MAX_LEN` | 32, 128 |
+| `IDENTIFIER_TYPE_MAX_LEN`, `IDENTIFIER_MAX_LEN` | 32, 256 |
 | `MATCH_EXACT`, `MATCH_PREFIX`, `MATCH_GLOB` | 0, 1, 2 |
 | `ACTION_FORWARD`, `ACTION_DROP` | 0, 1 |
 | `FLAG_ACTIVE`, `FLAG_DELETED`, `FLAG_STALE`, `FLAG_FROZEN`, `HIVE_FLAG_SELF` | 0x1, 0x2, 0x4, 0x8, 0x10 |
-| `ICH_MAP_FLAG_OCCUPIED`, `ICH_MAP_FLAG_TOMBSTONE` | 0x1, 0x2 |
+| `IDENTIFIER_FLAG_OCCUPIED`, `IDENTIFIER_FLAG_TOMBSTONE` | 0x1, 0x2 |
 | `OPA_STATUS_OK`, `OPA_STATUS_ERROR`, `OPA_STATUS_LOADING` | 0, 1, 2 |
 | `HEARTBEAT_STALE_MS` | 30,000 |
 | `SHM_NAME_MAX_LEN` (`SHM_NAME_LIMIT`) | 64 |

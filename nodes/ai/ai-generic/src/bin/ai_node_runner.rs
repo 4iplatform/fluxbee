@@ -13999,7 +13999,7 @@ mod tests {
             std::env::temp_dir().join(format!("ai-generic-tools-people-{}", Uuid::new_v4())),
             None,
             Arc::new(|| Err("no identity here".to_string())),
-            Arc::new(|| Ok(Vec::new())),
+            Arc::new(|| Ok(fluxbee_sdk::identity::IdentityDirectory::default())),
         )));
         let every_condition = BehaviorContext {
             src_ilk: Some("ilk:22222222-2222-4222-8222-222222222222".to_string()),

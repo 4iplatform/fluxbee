@@ -10,7 +10,7 @@ use fluxbee_sdk::control_rules::{
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
 };
 use fluxbee_sdk::delivery::Undelivered;
-use fluxbee_sdk::identity::list_ich_options_from_hive_id;
+use fluxbee_sdk::identity::identifiers_of_from_hive_id;
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, MSG_CONFIG_GET, MSG_CONFIG_SET,
@@ -320,9 +320,10 @@ async fn control_loop<C: Channel>(
         if is_system_kind(&msg.meta.msg_type)
             && msg.meta.msg.as_deref() == Some(MSG_CONVERSATION_OPEN)
         {
-            let options =
-                || list_ich_options_from_hive_id(&hive).map_err(|error| error.to_string());
-            let refusal = match control.open_request(&msg, options) {
+            let identifiers = |person: &str| {
+                identifiers_of_from_hive_id(&hive, person).map_err(|error| error.to_string())
+            };
+            let refusal = match control.open_request(&msg, identifiers) {
                 Ok(request) => queue
                     .take(Work::Open(request))
                     .err()

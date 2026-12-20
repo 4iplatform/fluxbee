@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.211** (2026-12-12). Read from the code,
+> Contract as of **fluxbee 0.1.220** (2026-12-19). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -54,9 +54,10 @@ itself were compromised. Up to 0.1.181 the same door was a node named IO.cloud (
 answers that host only: another name for the same server (an alias, a domain that points to it)
 answers 404.
 
-**The ICH is not a secret.** It is derived deterministically, and with SY.cloud's fixed channel it
-is the same on every installation: `ich:c0036cdf-e50d-5003-98e5-6f8058090a92` (from 0.1.182,
-§9). **The only protection of the endpoint is the bearer.**
+**The ICH is not a secret.** It is the id of SY.cloud's channel, made from the channel's type
+(`cloud`) and its name (`door`), so it is the same on every installation:
+`ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e` (§9). **The only protection of the endpoint is the
+bearer.**
 
 **The bearer** is one static token for the whole installation, for every operation and every
 tenant:
@@ -78,7 +79,7 @@ PROD:
 
 ```text
 Host   https://hive-k3m9x7q2.fluxbee.ai
-URL    https://hive-k3m9x7q2.fluxbee.ai/e/ich:c0036cdf-e50d-5003-98e5-6f8058090a92
+URL    https://hive-k3m9x7q2.fluxbee.ai/e/ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e
 Token  given by the operator, never published here
 ```
 
@@ -265,7 +266,7 @@ identity reads straight from the hive's registry in memory. *refused*: the op ta
 refuses one (§3). Examples use:
 
 ```bash
-URL="https://hive-k3m9x7q2.fluxbee.ai/e/ich:c0036cdf-e50d-5003-98e5-6f8058090a92"
+URL="https://hive-k3m9x7q2.fluxbee.ai/e/ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e"
 TOK="<the token>"
 post() { curl -sS -m 35 -X POST "$URL" -H "Authorization: Bearer $TOK" \
               -H 'Content-Type: application/json' -d "$1"; echo; }
@@ -369,9 +370,9 @@ With `limit`, `result.next_cursor` is there while more tenants follow: send the 
 `tenant_id` at the root, no params. Delete **disables** the tenant: it is marked deleted,
 reversibly, and its name and domain stay reserved. **No person is marked**, whatever they are: an
 account, a contact known through a channel (a Slack user, a phone that wrote in), a signup never
-completed. They keep their identity and channels, and `set_ilk_tenant` charges them to another
-tenant. Restore brings the tenant back as it was. Only the operator purges, and only once nobody
-is charged to it.
+completed. They keep their identity, their emails and their phones, and `set_ilk_tenant` charges
+them to another tenant. Restore brings the tenant back as it was. Only the operator purges, and
+only once nobody is charged to it.
 
 While it is deleted, like while it is suspended, its nodes do not start and its credentials are not
 handed out (§5.3, §5.4). The pages its nodes published stay up until they expire (§5.7).
@@ -398,7 +399,7 @@ handed out (§5.3, §5.4). The pages its nodes published stay up until they expi
 | `params.operation` | required | `"complete_registration"` |
 | `params.subject.display_name` | required | the person's name, a string with text |
 | `params.subject.email` | required | a real address; the person's account key, in the whole hive |
-| `params.subject.phone` | optional | a string; the person's phone, kept as a channel of theirs (from 0.1.212): 6 to 15 digits, with a `+` first if it has one, and only spaces, dots, hyphens or brackets between |
+| `params.subject.phone` | optional | a string; the person's phone, kept as one of their phones (from 0.1.212): 6 to 15 digits, with a `+` first if it has one, and only spaces, dots, hyphens or brackets between |
 | `params.subject.company_name`, `.attributes` | optional | stored on the identity; a string, and an object |
 
 A required field missing or empty, or a field of another type, is refused with `INVALID_REQUEST`
@@ -412,10 +413,11 @@ the frontdesk refused them, as `invalid_request` and `register_failed` with no r
 identity SY.cloud created stayed temporary: lab FINDINGS A-495.)
 
 **One email is one account, in the whole hive.** The person is charged to the tenant at the root;
-their email (the account's `cloud` channel) belongs to no tenant.
+their email, the account's, belongs to no tenant: it names the person in the whole installation.
 
-**The email is vouched.** The hive takes the email Cloud sends as the person's own
-(`identification.email`). An email someone only typed in a conversation is kept as
+**The email is vouched.** The hive takes the email Cloud sends as the person's own, and keeps it
+as their `email` identifier (`get_ilk_details` shows it in `identifiers`, with
+`source: "registration"`). An email someone only typed in a conversation is kept as
 `identification.claimed_email` (`get_ilk_details` shows it), and it never identifies or joins
 anyone. Send only emails Cloud has verified.
 
@@ -443,12 +445,7 @@ anyone. Send only emails Cloud has verified.
   that person. The answer has `merged: true`, `ilk_id` the person's, and `merged_from_ilk_id` the
   identity SY.cloud created for the request.
 - Errors:
-  - `ACCOUNT_AMBIGUOUS`: that email is held twice from before 0.1.65 (by several people, or by a
-    person and another identity); the operator resolves it.
   - `TENANT_DELETED`: your tenant is marked deleted.
-  - `INVALID_SCOPE`: the hive refused the account's scope, a fault on its side: give the operator
-    the `request_id`.
-  - `CLOUD_CHANNEL_RESERVED`: the email is the address of a node's own channel, not a person's.
   - `ADDRESS_TAKEN` with `error_detail` naming a phone (from 0.1.213): `subject.phone` is another
     person's of your tenant. Nothing is created; send another phone, or none.
   - `ADDRESS_TAKEN`: the email is a Digital Executive's (§5.9), the mailbox its conscious reads,
@@ -459,10 +456,10 @@ anyone. Send only emails Cloud has verified.
     first** (from 0.1.172): an ED's email answers its summary with `virtual: true`, whatever tenant
     the ED is charged to, and Cloud sends no code to it. An answer without `virtual` comes from a
     hive older than 0.1.172: treat it as unknown.
-  - `ACCOUNT_IN_ROOT_TENANT`: the account is charged to the root tenant (registered before 0.1.54);
-    the operator reassigns it.
-  - `TENANT_ROOT_NOT_REGISTRABLE`, `INVALID_REQUEST` (the handoff shape), `ILK_DELETED` (that
-    account is marked deleted: restore it).
+  - `TENANT_ROOT_NOT_REGISTRABLE`, `ILK_DELETED` (that account is marked deleted: restore it).
+  - `INVALID_REQUEST`: the handoff's shape, or an email that is not one address: a local part, one
+    `@` and a domain with a dot, with no spaces, at most 256 bytes (`error_detail` says what an
+    email takes, never the email). Nothing is created.
   - `IDENTITY_UNAVAILABLE`: the identity registry did not answer; send it again (below).
   - On a frontdesk refusal, `success:false` with its code, and the identity stays temporary. The
     frontdesk's codes are lowercase. `identity_unavailable` (the identity registry did not answer
@@ -493,7 +490,8 @@ anyone. Send only emails Cloud has verified.
 #### `set_ilk_tenant`
 
 `tenant_id` at the root (the tenant to charge the person to) + `params.ilk_id`. A tenant is a cost
-center, so this grants and revokes nothing; the person keeps every channel and lookup.
+center, so this grants and revokes nothing; the person keeps their identifiers (their emails,
+their phones), each in the scope it was written in (`get_ilk_details`).
 
 ```json
 {"status":"ok","op":"set_ilk_tenant","result":{"status":"ok","ilk_id":"ilk:…","tenant_id":"tnt:…",
@@ -505,8 +503,8 @@ center, so this grants and revokes nothing; the person keeps every channel and l
   a deleted tenant, which is how a deleted tenant is emptied. A contact of an active tenant
   stays: that tenant registers it. Every change is recorded in the hive.
 - Errors:
-  - `DUPLICATE_EMAIL`: another person charged to that tenant has the same email in their
-    identification.
+  - `DUPLICATE_EMAIL`: another registered person of that tenant, deleted or not, already holds
+    the email this person registered with.
   - `TENANT_NOT_ACTIVE` (pending or suspended), `TENANT_DELETED`, `TENANT_NOT_FOUND`,
     `TENANT_ROOT_PROTECTED`.
   - `INVALID_TENANT_TRANSITION` (a contact of a tenant that is not deleted),
@@ -523,7 +521,7 @@ Executive's email; ASCII case-insensitive, surrounding spaces ignored). No tenan
 | request | answer |
 |---|---|
 | `ilk_id` | `{"exists":true,"ilk":{…summary…}}`, whatever tenant it is charged to |
-| `email` | a Digital Executive's email first, whatever tenant the ED is charged to, then the account: `{"exists":true,"ilk":{…}}`; nobody: `{"exists":false,"ilk":null}` |
+| `email` | the Digital Executive or the Fluxbee Cloud account that email names, whatever tenant it is charged to: `{"exists":true,"ilk":{…}}`; nobody: `{"exists":false,"ilk":null}` |
 
 The summary is `{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup,
 virtual}`; `tenant_id` is what the person is charged to, and `pending_signup` is `true` for a signup
@@ -534,9 +532,9 @@ sending a signup's proof code, ask `get_ilk` by its email, and send none to an E
 refuses its email anyway, `ADDRESS_TAKEN`). A removed ED is not found (`exists: false`), while
 `register_human` answers its email `ILK_DELETED` until the operator purges it.
 
-**By email, one identity at most** (from 0.1.182, FINDINGS A-399): the ED whose email it is, else
-the Fluxbee Cloud account, which lives in the whole hive whatever tenant the person is charged to,
-else nothing. The answer has no `matches`:
+**By email, one identity at most** (from 0.1.182, FINDINGS A-399): the one identity that email
+names for the whole installation, whatever tenant it is charged to: the ED whose email it is, or
+the Fluxbee Cloud account's person. Otherwise nothing. The answer has no `matches`:
 
 ```json
 {"result":{"exists":true,"ilk":{…}}}        // the ED, or the account (the usual case)
@@ -544,9 +542,10 @@ else nothing. The answer has no `matches`:
 ```
 
 By email, an envelope `tenant_id` is optional. One is checked as rule 3 says (canonical, never the
-root tenant) and changes nothing in the answer. An email held only inside one tenant, a leftover
-from before 0.1.65, is not found: the operator resolves those. An email that were both an ED's and
-an account (identity refuses it both ways) answers the ED alone.
+root tenant) and changes nothing in the answer. An email only one tenant knows someone by (a
+contact who wrote in from it, a person's other email, a person registered with no account) names
+no account and is not found. An email is never both an ED's and an account's: the hive refuses
+each to the other.
 
 #### `list_ilks` (local, fast)
 
@@ -570,35 +569,51 @@ database:
 {"status":"ok","op":"get_ilk_details","result":{
   "status":"ok","ilk_id":"ilk:…","canonical_ilk_id":"ilk:…","alias_resolved":false,
   "ilk":{"ilk_id":"ilk:…","ilk_type":"human","registration_status":"complete","tenant_id":"tnt:…",
-         "identification":{"display_name":"…","email":"…","phone":"…","company_name":"…","attributes":{}},
-         "channels":[{"ich_id":"ich:…","channel_type":"cloud","address":"juan@acme.com","enabled":false}]},
+         "identification":{"display_name":"…","company_name":"…","attributes":{}},
+         "channels":[],
+         "identifiers":[
+           {"type":"email","identifier":"juan@acme.example","scope":"installation",
+            "source":"registration","written_by":"SY.frontdesk.gov@motherbee","written_at_ms":1797033604000},
+           {"type":"phone","identifier":"+541155550100","scope":"tnt:…",
+            "source":"registration","written_by":"SY.frontdesk.gov@motherbee","written_at_ms":1797033604000}]},
   "tenant":{"tenant_id":"tnt:…","name":"…","domain":"…","status":"active",…}}}
 ```
 
-- The name field is **`identification.display_name`**.
-- `channels[].enabled` says whether that channel is **published on the edge**. A person's `cloud`
-  channel is an address, not a published endpoint, so `false` is normal and changes nothing.
+- The name field is **`identification.display_name`**. `identification` holds no `email` and no
+  `phone`: they are in `identifiers`.
+- **`identifiers`** is what the identity is known by outside: a person's emails and phones, and
+  how a medium named them when they wrote in. Each is `{type, identifier, scope, source,
+  written_by, written_at_ms}`:
+  - `type`: the medium, `email` or `phone` for a person's own data;
+  - `scope`: `installation` for the one the whole installation knows them by (a Fluxbee Cloud
+    account's email, an ED's own email), or the id of the tenant that knows them by it (a phone,
+    another email, an address a contact wrote from);
+  - `source`: `registration` (a registration vouched it: `register_human`'s email and phone, an
+    ED's email at its birth), `edit` (`update_person` added it) or `io` (an IO wrote it);
+  - `written_by` and `written_at_ms`: the node that wrote it, and when.
+- **`channels`** is the channels a node connects for the identity, each `{ich_id, channel_type,
+  node, enabled}`: the channel's id, its medium, the node that operates it, and whether that node
+  enabled it. A channel holds no address. A person has none; an ED has one for each connection
+  whose IO connected (its mailbox).
 - `ilk.tenant_id` and the `tenant` block are what the person is charged to.
 - An identity that does not exist answers `NOT_FOUND` (by email too).
 
 #### `delete_ilk` / `restore_ilk`
 
 `params.ilk_id`. No tenant needed. **People only**: node identities belong to the hive's orchestrator.
-Delete **marks** a person's account (reversible; its email and channels stay reserved until the
-operator purges). Idempotent.
+Delete **marks** a person's account (reversible; its identifiers, its email among them, stay
+reserved until the operator purges). Idempotent.
 
 - delete: `{"status":"ok","ilk_id":…,"state":"deleted","already_deleted":false}`;
   restore: `{"status":"ok","ilk_id":…,"state":"active"}`.
 - A person also comes back while the tenant they are charged to is deleted, still charged to it;
   `set_ilk_tenant` then moves them.
 - Errors: `ILK_NOT_FOUND`, `ILK_TYPE_MISMATCH` (not a person), `ILK_NOT_DELETED` (restore),
-  `ILK_KEY_CONFLICT` (restore: a channel of theirs, their account's email above all, is now another
-  identity's, another person charged to the same tenant has their email, or, from 0.1.181, their
-  email is a Digital Executive's, FINDINGS A-383), `ILK_VIRTUAL` (a
-  Digital Executive, since 0.1.153: it ends with `cd_remove`, §5.9), `IDENTITY_UNAVAILABLE` (the
-  hive could not tell whether it is one: send it again).
-- A person deleted before 0.1.65 comes back with their account where `register_human` finds it,
-  unless another identity holds that email.
+  `ILK_KEY_CONFLICT` (restore: an identifier of theirs, their account's email above all, is now
+  another identity's, another person charged to the same tenant has the email they registered
+  with, or, from 0.1.181, one of their emails is a Digital Executive's, FINDINGS A-383),
+  `ILK_VIRTUAL` (a Digital Executive, since 0.1.153: it ends with `cd_remove`, §5.9),
+  `IDENTITY_UNAVAILABLE` (the hive could not tell whether it is one: send it again).
 
 ### 5.3 Credentials (the hive's vault)
 
@@ -761,8 +776,9 @@ until it reloads; revoking the credential at the provider is what makes it usele
 | `params.runtime` | send it | what to run (e.g. `io.api`). Omitted, it is derived from the name's first two segments, which rarely exists |
 | `params.runtime_version` | optional | default `"current"`, or a version to pin the node to. What a new version of the runtime does to the node is below the error table |
 | `params.config` | optional | object; SY.cloud overwrites `config.tenant_id` with the envelope's `tenant_id` |
-| `params.add_channels` | optional | `[{"ich_id":"ich:…","type":…,"address":…}]` |
-| `params.identity_change_reason` | optional | text |
+
+SY.cloud passes on these params and nothing else: any other is ignored. A node's channel is
+written by the node itself, when it connects.
 
 ```json
 {"status":"ok","op":"provision_node","result":{"status":"ok","node_name":"IO.acme@motherbee",
@@ -779,7 +795,6 @@ until it reloads; revoking the credential at the provider is what makes it usele
 | `RUNTIME_NOT_AVAILABLE` | the runtime or version cannot be resolved |
 | `RUNTIME_NOT_PRESENT` | that version has not reached the node's hive yet: retry later |
 | `INVALID_REQUEST` | not `IO.*`, runtime not derivable, bad version; a `params.config` with a `_system` or `config` key at its top (the config is the node's own keys, since 0.1.144) |
-| `IDENTITY_UPDATE_FAILED` | `add_channels` or `identity_change_reason` could not be applied (a channel another identity holds, for example); the launch is undone |
 | `SERVICE_FAILED` | the hive's systemd did not answer whether the node runs: nothing was launched. Since 0.1.133 nothing of the node stays either: send it again (in 0.1.132 a retry answers `NODE_ALREADY_EXISTS`: ask the operator) |
 | `IDENTITY_REGISTER_FAILED`, `CONFIG_WRITE_FAILED`, `SPAWN_FAILED` | the hive could not launch it; for a deleted tenant, `IDENTITY_REGISTER_FAILED` with `TENANT_DELETED` in the detail |
 
@@ -1290,10 +1305,11 @@ work for it:
   one channel: its mailbox.
 
 An ED is born with its email and no connection (from 0.1.180): the email is a field of its own,
-unique in the whole installation (no other ED, Cloud login or person may hold it), and **Cloud
-proves the user holds it** (a code sent to that address) before it orders the birth: the hive trusts
-the order. Each connection (its mailbox) is an order of its own, added later into the ED. Up to 0.1.179 a birth carried exactly one email connection, whose address became the ED's
-email. The hive's deployer, SY.deploy, makes all of it from the
+the ED's alone in the whole installation (no other ED, Fluxbee Cloud account or person of any
+tenant may hold it), and **Cloud proves the user holds it** (a code sent to that address) before
+it orders the birth: the hive trusts the order. Each connection (its mailbox) is an order of its
+own, added later into the ED. Up to 0.1.179 a birth carried exactly one email connection, whose
+address became the ED's email. The hive's deployer, SY.deploy, makes all of it from the
 **packages** of its catalog and your **blanks** (what the user fills in Cloud's forms), and keeps a
 record of each **deployment**. An ED is one **grouping** of deployments: the executive's, which
 founds it, and one for each connection (and each capability) it has. Its `grouping.id` is the ED's
@@ -1448,8 +1464,10 @@ A connection without TLS is never made.
 #### Creating an ED, step by step
 
 1. **The email, proven by Cloud:** send a code to the address the user gives and check it, as for a
-   signup, before anything. Ask `get_ilk` by that email first: an address another ED, a Cloud login
-   or a person holds is refused (`ADDRESS_TAKEN`).
+   signup, before anything. Ask `get_ilk` by that email first: it finds another ED or a Fluxbee
+   Cloud account that holds it. An email any other identity holds (a person one tenant knows by
+   it, a contact who wrote in from it) the hive refuses only when it makes the ED: the birth fails
+   at `create_virtual_person` with `ADDRESS_TAKEN` (`cd_deploy`, below).
 2. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
    *general* credential of your tenant: `put_token` with `resource_type: "anthropic"`, the value
    `{"api_key": "…"}`, and neither `owner_node` nor `nodes`. Without one, `cd_deploy` answers
@@ -1488,7 +1506,7 @@ One deployment, the executive's, which founds the ED. `grouping.id` is the ED's 
 
 | steps | what |
 |---|---|
-| `create_virtual_person`, `set_person_document` | the ED, with its email (identity keeps it as the ED's, unique in the installation) and its document |
+| `create_virtual_person`, `set_person_document` | the ED, with its email (identity keeps it as the ED's, unique in the installation) and its document. An email another identity holds fails the birth here (`ADDRESS_TAKEN`, `ILK_DELETED`: `cd_deploy`, below) |
 | `write_assets:conscious`, `run_node:conscious`, `set_ilk_works_for:conscious`, `set_ilk_definition:conscious` | its conscious |
 | `record_active` | the deployment goes `active` |
 
@@ -1546,7 +1564,7 @@ a `request_key` of its own and, in the blank `credential_key`, the key of its cr
 `{"password": …}` with `resource_type: "imap"`, which you `put_token` before the order or after it
 (below). Its address is the ED's email (`ADDRESS_NOT_THE_EDS` otherwise). Its IO comes first, then
 its key and its check (`run_node:mailbox`, `vault_assign:mailbox`, `check_connection:mailbox`, for
-up to 90 s); then it works for the ED and takes its email as its own address:
+up to 90 s); then it works for the ED, and the mailbox is the ED's channel:
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…",
@@ -1600,6 +1618,7 @@ state that is not `connecting`, within 90 s, and records it as the deployment's 
 | `auth_failed` | IMAP or SMTP refused the login | ask the user for the password again and `put_token` it on the same key: the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout |
 | `untrusted_certificate` | the certificate is not trusted; `detail` says why | the pin or the host, by `cd_upgrade` (above) |
 | `unreachable` | the server's name does not resolve, or it refuses, does not answer or answers something the IO cannot use | itself: the IO tries again, from 5 s to a minute apart; a wrong host, port or security, by `cd_upgrade` |
+| `address_refused` | the identity registry refused the IO's channel: another identity or another node holds it; `detail` names the registry's code. The IO takes and sends nothing | once the other holder is gone, a `put_token` on its key (the same value too) or a `cd_upgrade` makes the IO try again |
 | `connecting` | the IO was still connecting when the 90 s ended | read its live state (below) |
 | `unknown` | the IO's status said nothing of its connection within the 90 s (the hive's word: no IO says it) | read its live state (below) |
 
@@ -1628,6 +1647,7 @@ An ED's connections are its deployments that carry `connection` and are not `rem
   "extensions": {
     "connection": {"state": "connected"},
     "person_ilk": {"ilk": "ilk:…", "confirmed": true},
+    "ich": "ich:…",
     "sends": {"state": "ok", "sent": 12, "failed": 0, "sent_in_a_row": 12, "failed_in_a_row": 0,
               "last_sent_ms_ago": 52000, "last_failed_ms_ago": null, "last_failure": null},
     "arrivals": {"state": "ok", "taken": 9, "refused": 0, "taken_in_a_row": 9, "refused_in_a_row": 0,
@@ -1636,8 +1656,12 @@ An ED's connections are its deployments that carry `connection` and are not `rem
 
 - `extensions.connection`: its live state, as in the table above (`connecting` while it
   connects), with its `detail`, and a certificate's `fingerprint`, `subject` and `issuer`.
-- `extensions.person_ilk`: whether identity confirms the ED the IO works for; it takes no mail
-  until it does. An IO that waits for its credential says nothing of it until it runs.
+- `extensions.person_ilk`: whether identity confirms the ED the IO works for, `{ilk, confirmed}`
+  and, while it does not, a `reason`; it takes no mail until it does. An IO that waits for its
+  credential says nothing of it until it runs.
+- `extensions.ich`: the IO's channel, `ich:<uuid>`, once the identity registry holds it; none
+  until then. It is the one `get_ilk_details` of the ED lists in `channels`, and it never names
+  the address.
 - `extensions.sends` (from 0.1.189): how its sends go, the ED's answers and its notices: `state`
   `ok` or `failing`; `sent` and `failed` since it started, and in a row; how long ago the last of
   each; and `last_failure` `{reason, trace_id}`, the server's words on one line.
@@ -1647,10 +1671,11 @@ An ED's connections are its deployments that carry `connection` and are not `rem
   arrivals not refused; otherwise `DEGRADED`, and `last_error` `{code, message}` says why: its
   connection's state (`connecting`, `unreachable`, `untrusted_certificate`) with its detail;
   `missing_secret` while it waits for its credential; `auth_failed` (the server's detail, and that
-  it is "not tried again until its credential is saved again or a new one comes"); `sends_failing`
-  (three sends in a row failed: how many, how long ago, why); or `arrivals_refused` (three mails in
-  a row refused for good). Three in a row that go well, or a new credential or config, clear a
-  mark; the IO keeps working while marked.
+  it is "not tried again until its credential is saved again or a new one comes");
+  `address_refused` (the identity registry refused its channel, with the registry's code);
+  `sends_failing` (three sends in a row failed: how many, how long ago, why); or
+  `arrivals_refused` (three mails in a row refused for good). Three in a row that go well, or a
+  new credential or config, clear a mark; the IO keeps working while marked.
 - A status not read in time is `{"lifecycle_state": null, "error": "not read within the answer's
   time"}`; an IO its hive does not hold is `{"lifecycle_state": "NOT_FOUND"}`.
 
@@ -1678,8 +1703,8 @@ email (`ADDRESS_NOT_THE_EDS` otherwise).
   no restart. From 0.1.189 the run checks its connection again and records it in
   `connection_check` (up to 0.1.188 it did not).
 - **The address never changes:** from 0.1.189 a version that changes it answers `BLANK_INVALID`
-  (letter case does not count). The IO registers its address on the ED once, so a new address is a
-  new connection: remove this one, and add another. For email the address is the ED's email
+  (letter case does not count). A connection's channel is the one of its address, so a new address
+  is a new connection: remove this one, and add another. For email the address is the ED's email
   anyway. Up to 0.1.185 no op edited a deployment: the connection was removed and added again.
 
 #### `cd_deploy`
@@ -1700,12 +1725,16 @@ connection's address, and the nodes' names. Then it records the deployment and a
 `cd_get` until `active` or `failed`.
 
 **The address check**, of a new ED's email and of a connection's address, before anything is made:
-no other deployment may hold the address (a connection's, or another ED's email), and an email may be held by no other identity of
-the installation as another ED's address, a Fluxbee Cloud login (an account `register_human` made,
-or a signup not finished) or a person's email channel in any tenant: `ADDRESS_TAKEN`, its
-`error_detail` naming which. What this check cannot see (a person's vouched email; a removed ED's
-or person's email, until the operator purges it) identity refuses when it makes the ED, and the
-birth fails at `create_virtual_person` (below).
+no other deployment may hold the address (a connection's, or another ED's email): `ADDRESS_TAKEN`.
+The order checks the deployments alone. Who else holds an address is the identity registry's to
+say, later:
+
+- **A new ED's email** another identity holds (a Fluxbee Cloud account `register_human` made, or
+  a signup not finished; a person's email in any tenant; an address a contact wrote in from; a
+  removed ED's or person's email, until the operator purges it): the order is accepted, and the
+  birth fails at `create_virtual_person` (below).
+- **A connection's address** another identity or another node holds: the registry refuses the
+  channel when the connection's IO writes it, and the IO's status says `address_refused` (above).
 
 **The same `request_key` again**, with the same content:
 
@@ -1730,7 +1759,7 @@ it (from 0.1.189): read its `connection_check`.
 | `failure.error_code` | step | what happened | what to do |
 |---|---|---|---|
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
-| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | identity holds the email: a person's vouched email, or a removed ED's or person's (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
+| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | another identity holds the email: a Fluxbee Cloud account, a signup not finished, a person or a contact of any tenant (`ADDRESS_TAKEN`), or a removed ED or person (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
 | `SOURCE_NOT_FOUND` | `desired_state` | the hive holds no copy of the package the deployment runs | give the operator the `deployment_id` |
 | `DESIRED_STATE_INVALID` | `desired_state` | the package and the deployment's values make no state to run: a value the package's own checks refuse (from 0.1.216; before, `SOURCE_NOT_FOUND`). The order's checks refuse a bad value first (`BLANK_INVALID`), so a run meets it rarely | give the operator the `deployment_id` |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |
@@ -1980,7 +2009,7 @@ as it was, in one step: two edits never lose each other.
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
 | `REQUEST_KEY_REUSED` | deploy | the `request_key` was given before with other content | a new key, or the same content |
 | `ONE_EMAIL_PER_ED` | deploy | an email connection into an ED that holds one | one email per ED |
-| `ADDRESS_TAKEN` | deploy | the connection's address is held: by another deployment, or in identity as another ED's address, a Fluxbee Cloud login or a person's email channel (`error_detail` says which) | another address |
+| `ADDRESS_TAKEN` | deploy | another deployment holds the ED's email or the connection's address. An email another identity holds is not refused here: the birth fails when the ED is made (`cd_deploy`, the address check) | another address |
 | `ADDRESS_NOT_THE_EDS` | deploy | an email connection into an ED, with another address than the ED's email | the ED's email |
 | `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count, nor, from 0.1.189, one with no value | `put_token` a general one |
 | `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` and, from 0.1.189, a value. Never for a connection's own credential, which may come after its order | `put_token` it first |
@@ -2123,8 +2152,8 @@ nothing else:
 - **The holder:** `ilk`, a registered person of your tenant: a person with an email
   (`register_human`), or one of your EDs (its `ilk_id`, `cd_tree`'s `grouping.id`). Never another
   tenant's, an agent, a node or a contact known only through a channel. One holder per position;
-  a person may hold several. `contact_channels`, optional: which of the holder's channels may be
-  given to a contact, some of `email` and `phone`, each once.
+  a person may hold several. `contact_channels`, optional: which of the holder's emails and phones
+  may be given to a contact, some of `email` and `phone`, each once.
 - **A responsibility:** `{"id", "text", "limits", "approver"}`. `id` of the same form as a
   position's, and unique in the whole legal entity; `text`, required, and `limits`, optional, text
   of at most 2,048 bytes each (line breaks allowed), `limits` left out, `""` or `null` when none
@@ -2196,7 +2225,8 @@ A position others report to, or whose `id` a responsibility names as its `approv
 #### `update_person`
 
 A person's informative data, after `register_human`: their name, their phones and their other
-emails. **Never the account's email** (the login): it is the key of the person's account.
+emails. **Never the account's email** (the one their registration vouched): it is the key of the
+person's account.
 
 | field | | |
 |---|---|---|
@@ -2206,20 +2236,21 @@ emails. **Never the account's email** (the login): it is the key of the person's
 | `params.emails` | optional | the person's other emails, the whole list, at most 5, none twice, never the account's email; `[]` removes them all (from 0.1.217) |
 
 Each phone is 6 to 15 digits, with a `+` first if it has one, and only spaces, dots, hyphens or
-brackets between; the hive keeps its digits (`"+54 11 5555-0100"` is `"+541155550100"`). It is a
-channel of the person, which every node of the hive reads: an ED gives it to a contact when the
-person's position allows `phone`. One number is one person's in your tenant: one another person
-has answers `ADDRESS_TAKEN`.
+brackets between; the hive keeps its digits (`"+54 11 5555-0100"` is `"+541155550100"`). It is an
+identifier of the person in your tenant (`get_ilk_details` lists it in `identifiers`), which every
+node of the hive reads: an ED gives it to a contact when the person's position allows `phone`. One
+number is one person's in your tenant: one another person has answers `ADDRESS_TAKEN`.
 
-Each other email is one address; the hive keeps it trimmed and in lower case. It is a channel of
-the person too: **a mail from it reaches your tenant's EDs as the person**, and an ED gives it to a
-contact after the login when the person's position allows `email`. An ED still writes to the person
-at their login; it writes to another of their emails only when it names that address. An email is
-one person's: `ADDRESS_TAKEN` for another person's login (a signup still pending included), another
-person's email of your tenant, or an ED's address; `INVALID_REQUEST` for the person's own login. A
-contact who wrote to your tenant first from that address (known only because they wrote) **merges
-into the person**, as a registration merges one: what that contact wrote is the person's from then
-on, and the answer names the contact in `merged_from`.
+Each other email is one address; the hive keeps it trimmed and in lower case. It is an identifier
+of the person in your tenant too: **a mail from it reaches your tenant's EDs as the person**, and
+an ED gives it to a contact after the account's email when the person's position allows `email`.
+An ED still writes to the person at their account's email; it writes to another of their emails
+only when it names that address. An email is one person's: `ADDRESS_TAKEN` for the email of
+another person's account (a signup still pending included), another person's email of your
+tenant, or an ED's email; `INVALID_REQUEST` for the email of the person's own account. A contact
+who wrote to your tenant first from that address (known only because they wrote) **merges into
+the person**, as a registration merges one: what that contact wrote is the person's from then on,
+and the answer names the contact in `merged_from`.
 
 At least one of `display_name`, `phones` and `emails`; the hive checks them all before it changes
 anything. The person is one of your tenant's (charged to it),
@@ -2229,7 +2260,7 @@ registered (never a contact known only because they wrote), never an ED: an ED's
 ```json
 {"status":"ok","op":"update_person","result":{"status":"ok","ilk_id":"ilk:…",
  "display_name":"Laura Gómez","phones":["+541155550100"],
- "emails":["laura.gomez@gmail.com"],"merged_from":["ilk:…"]}}
+ "emails":["laura.gomez@mail.example"],"merged_from":["ilk:…"]}}
 ```
 
 The answer names the person's name, phones and other emails as they stand now (`phones: []`,
@@ -2240,8 +2271,9 @@ nothing, in any order.
 
 | `error_code` | op | when | what to do |
 |---|---|---|---|
-| `INVALID_REQUEST` | any | a param missing, not of its type, or one the op does not take; a name, phone or email out of its form; the person's own login among `emails` | fix the request; `error_detail` says what |
-| `ADDRESS_TAKEN` | person | a phone or an email another person of your tenant has; another person's login; an ED's address | |
+| `INVALID_REQUEST` | any | a param missing, not of its type, or one the op does not take; a name, phone or email out of its form; the email of the person's own account among `emails` | fix the request; `error_detail` says what |
+| `ADDRESS_TAKEN` | person | a phone or an email another person of your tenant has; the email of another person's account; an ED's email | |
+| `ILK_DELETED` | person | a phone or an email a deleted identity keeps, until the operator purges it | another one |
 | `TENANT_NOT_FOUND`, `TENANT_DELETED` | legal entity | a tenant the hive does not know, or one marked deleted | |
 | `LEGAL_ENTITY_NOT_FOUND` | position, read | your tenant's legal entity has no name yet | `set_legal_entity` first |
 | `INVALID_POSITION` | set | a key of the position missing, unknown, or out of its form; `error_detail` says which, never its value | fix the position |
@@ -2458,6 +2490,39 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.220
+
+A channel is what a node connects, and nothing else. What a person is known by, their emails and
+their phones, are their **identifiers** (§5.2, `get_ilk_details`).
+
+- **The installation's identities are made again.** This release does not read the identity store
+  of an earlier one: the operator recreates it with the upgrade. Every tenant, person, ED and node
+  identity of before is gone, and what Cloud creates again gets new ids, a tenant's `tenant_id`
+  included: an id Cloud kept from before names nothing.
+- **The door's URL and token change.** The door's ICH is now made from its channel's type and
+  name, `ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e` on every installation (§2), and the operator
+  publishes the door again with a new token. Take the new URL and the new token together, as the
+  operator hands them over: the old URL no longer leads to the hive's door.
+- **`get_ilk_details`:** `ilk.identifiers` is new: what the identity is known by, each `{type,
+  identifier, scope, source, written_by, written_at_ms}`, a person's emails and phones among
+  them. `ilk.channels` lists only the channels a node connects for it, each `{ich_id,
+  channel_type, node, enabled}`, with no `address`: a person has none, and no channel has the
+  type `cloud`. `identification` holds no `email` and no `phone`.
+- **`provision_node` takes no `add_channels` and no `identity_change_reason`:** one sent is
+  ignored, and `IDENTITY_UPDATE_FAILED` is gone. A node writes its own channel when it connects.
+- **`register_human` answers fewer codes:** `ACCOUNT_AMBIGUOUS`, `CLOUD_CHANNEL_RESERVED`,
+  `INVALID_SCOPE` and `ACCOUNT_IN_ROOT_TENANT` are gone. An email that is not one address answers
+  `INVALID_REQUEST`, and nothing is created.
+- **An ED's email another identity holds fails the birth, not the order.** `cd_deploy` answers
+  `ADDRESS_TAKEN` only for an address another deployment holds. An email a Fluxbee Cloud account,
+  a person or a contact of any tenant, or a removed identity holds no longer refuses the order:
+  the deployment is accepted and fails at `create_virtual_person`, its `failure.error_code`
+  `ADDRESS_TAKEN` or `ILK_DELETED` (§5.9). `get_ilk` by the email still finds an ED or an account
+  before you order. A connection's address another identity holds is not refused at the order
+  either: its IO's status says `address_refused` (§5.9).
+- **An IO's status names its channel:** `extensions.ich`, the IO's `ich:<uuid>`.
+  `extensions.person_ilk` is `{ilk, confirmed, reason?}` and holds no `ich`.
 
 ### 0.1.219
 

@@ -337,18 +337,28 @@ Only an email the channel vouches for identifies the person (`docs/control-path-
   never `MERGED`), so a channel cannot probe which emails are registered. If it is the same
   person, joining the two ILKs is an explicit step of the operator.
 
-If the registration carries a vouched email that another human ILK of the same tenant already has,
+If the registration carries a vouched email that a registered person of the same tenant already has,
 the person is already registered and the registration does not fail: `SY.identity` does the merge
 inside the same `ILK_REGISTER` (details in `10-identity-v2.md` 6.5):
 
 - the existing ILK keeps its id, its tenant and its `complete` state;
-- the temporary ILK's channels move to that ILK, and the temporary one stays as its alias until
+- the temporary ILK's identifiers move to that ILK, and the temporary one stays as its alias until
   `merge_alias_ttl_secs` expires (after that, the alias GC marks it deleted);
 - the `identification` fields that are empty in the existing ILK are filled with those of the
   registration; the ones that already have a value are not touched;
 - `SY.identity` responds `merged: true`, the existing ILK's `ilk_id` and the temporary ILK's
   `merged_from_ilk_id`; frontdesk responds `MERGED` (section 9) and tells the person that they were already registered and
   that this channel is now associated with their registration.
+
+If the one who has the vouched email in the tenant is a contact, a temporary person who wrote from
+it and never registered, the merge goes the other way: the contact merges into the ILK being
+registered, its identifiers with it, and stays as its alias the same way. `SY.identity` responds
+`merged: false` and names the contact in `merged_from`; frontdesk responds `REGISTERED`.
+
+`SY.identity` takes the vouched email out of the `identification` and keeps it as the person's
+`email` identifier, in the tenant's scope (a Cloud signup holds it in the installation's already,
+and keeps it there): that is where a later registration, or an IO that takes a mail from it, finds
+the person.
 
 An explicit update does overwrite: an `ILK_REGISTER` of the already-registered ILK itself (for example a
 repeated `register_human` from Cloud for the same email) replaces its whole `identification`; the last
@@ -473,7 +483,7 @@ Closed `result_code` values:
 | `result_code` | state | when |
 | --- | --- | --- |
 | `REGISTERED` | `ok` | the temporary ILK became `complete` |
-| `MERGED` | `ok` | the vouched email already belonged to another ILK of the tenant: this channel moved to that ILK (section 7.1); `ilk_id` is that ILK. A claimed email never gives it |
+| `MERGED` | `ok` | the vouched email already belonged to a registered person of the tenant: the case's ILK merged into that one, its identifiers with it (section 7.1); `ilk_id` is that ILK. A claimed email never gives it |
 | `ALREADY_COMPLETE` | `ok` | conversational: the thread state already says `completed` |
 | `MISSING_REQUIRED_FIELDS` | `needs_input` | `display_name` and/or `email` are missing |
 | `IN_CONVERSATION` | `needs_input` | conversational turn with no registration (greeting, request for a piece of data) |
@@ -492,7 +502,8 @@ Registration failures (`ILK_REGISTER`):
 - `error_code` keeps the `SY.identity` code as is (or the tool's: `missing_src_ilk`, `invalid_identity_candidate`, `missing_tenant_id`, `identity_shm_unreadable`, `tenant_mismatch`, and `TENANT_ROOT_NOT_REGISTRABLE`, the same code `SY.identity` uses).
 
 `DUPLICATE_EMAIL` is left only for a vouched email that cannot be merged: the registration's ILK is not a
-temporary human ILK of the same tenant (for example an ILK that is already `complete` and wants someone else's email).
+temporary human ILK of the same tenant (for example an ILK that is already `complete` and wants someone else's email),
+or the one who holds the email in the tenant is a temporary ILK that is no person's (an agent's).
 
 `missing_fields`:
 
@@ -533,8 +544,10 @@ with a root-tenant ILK arrives anyway, the frontdesk responds `success = false`,
 
 ### 10.4 io.cloud `register_human`
 
-io.cloud provisions the temporary ILK in the tenant of the Cloud envelope (channel `cloud`, address = the
-email) and sends the frontdesk the `frontdesk_handoff` with that same `tenant_id`. It asks for `ilk_id` and
+io.cloud provisions the person in the tenant of the Cloud envelope, named by their email as an
+`email` identifier in the installation's scope (`ILK_PROVISION` with `type: email` and
+`scope: installation`: `SY.identity` answers the ILK that holds it there, or a new temporary one
+born with it), and sends the frontdesk the `frontdesk_handoff` with that same `tenant_id`. It asks for `ilk_id` and
 `merged` in the envelope, so its response to Cloud carries the ILK the person ended up in: after
 a `MERGED`, the one that already had the email (with `merged_from_ilk_id`, the temporary one it provisioned).
 

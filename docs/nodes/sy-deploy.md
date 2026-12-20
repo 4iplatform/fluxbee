@@ -8,7 +8,8 @@ deployment is an ED's birth, the ED born with its email and no connector; a `cap
 behind an ED with a WF at its door; an `infrastructure`, general for a tenant's EDs; a
 `connection`, one IO that is an ED's channel (its mailbox), always a later order into the ED's
 grouping. It keeps no ED data: what an ED is lives in identity (each part's
-`works_for`, the ED's channels, the person's document); SY.deploy's records are its deployments.
+`works_for`, the ED's identifiers and channels, the person's document); SY.deploy's records are
+its deployments.
 A deployment has versions, each its package and its blanks' values, and only a run that ends well
 makes one: its order's first, then each upgrade (`cd_upgrade`) or going back (`cd_rollback`),
 which run on the deployment in place ([below](#its-versions-cd_upgrade-and-cd_rollback)).
@@ -312,7 +313,10 @@ email connection with the ED's email.
 ### The connections
 
 Each channel IO on the IO skeleton brings its own connection package, which the .deb ships with it
-(docs/io/io-skeleton-v1.md). One ships now:
+(docs/io/io-skeleton-v1.md). Two ship now: the mailbox, below, and since 0.1.219 `chat-slack`
+version 1, an ED's own Slack app (docs/io/io-slack-v1.md §7), a `connection` of the family `chat`
+whose channel learns its address once connected and whose IO, `io.chat.slack`, connects and takes
+or sends no message yet.
 
 **The mailbox (`email-imap` version 2, docs/io/io-email-imap-v1.md §3).** A `connection` of the
 family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
@@ -376,21 +380,25 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
    order (`RESOURCE_TYPE_MISMATCH`, [below](#a-connections-own-credential));
 8. the address (stage 4 §2.4, docs/digital-executive-v1.md §61), letter case not counting: an
    executive's, the email its ED is born with (the blank of type email its person names); a
-   connection's, its address. One rule for both:
+   connection's, its address. One rule for both, in SY.deploy's own records:
    - an email connection into an ED born with its email carries that email
      (`ADDRESS_NOT_THE_EDS`);
    - no other deployment that holds one has the address in the same family, nor another ED as its
-     email (`ADDRESS_TAKEN`);
-   - an email is held by no other ILK in identity's shared memory, as a channel of type `email` in
-     any scope (another ED's address, in the installation's scope; a person's, in a tenant's) nor
-     as a Fluxbee Cloud login (the `cloud` channel in the installation's scope) (`ADDRESS_TAKEN`,
-     naming the form). The ED a connection is for is no other: an ED's own email channel is its
-     own. What the shared memory does not show (a marked ILK, a person's vouched email) identity
-     refuses at the ED's creation (below);
+     email (`ADDRESS_TAKEN`). The ED a connection is for is no other;
+   - SY.deploy reads no address in identity: who else holds one is identity's to say
+     ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §5.6). At a birth,
+     `create_virtual_person` refuses an email another ILK holds in any scope (`ADDRESS_TAKEN`;
+     `ILK_DELETED` while a marked ILK keeps it): the order was accepted, and its run fails at that
+     step with identity's code ([below](#an-eds-birth)). For a connection, identity refuses the
+     channel when its IO registers it, and the IO's status says so: `health_state` `DEGRADED`,
+     `last_error.code` `address_refused` (another ILK or another node holds the channel; its
+     `extensions.connection.state` says it too) and no `extensions.ich`, which names the channel
+     once identity holds it. Its channel takes and sends nothing until a new credential, the same
+     one saved again, or a new config;
    - a connection whose channel learns its address once connected holds none: nothing is checked,
-     and its record's `connection` is `{family, address: null}`. Identity keeps the address one
-     ED's when the IO registers it, and refuses a second ED's IO, whose channel then stops
-     (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512);
+     and its record's `connection` is `{family, address: null}`. Identity keeps a channel one
+     ILK's and one node's when the IO registers it, and refuses a second ED's IO, whose channel
+     then stops (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512);
 9. the ids: a new grouping's short id (and an ED's ILK), the deployment's id, one ILK id for each
     `AI` and `IO`, none held by an SHM entry or a record, nor the node names; in a grouping that
     is there already the names are fixed: one that is taken refuses the order
@@ -422,7 +430,8 @@ The order (docs/digital-executive-v1.md §61), through Cloud or the operator's
 ```
 
 One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, founding, with `email`
-`laura@acme.example` (lowercased), checked free before anything (step 8 of the checks). Its run:
+`laura@acme.example` (lowercased), checked free among SY.deploy's deployments before anything
+(step 8 of the checks). Its run:
 
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
@@ -434,12 +443,15 @@ One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, foundi
 | 6 | `set_ilk_definition:conscious` | its definition's hashes |
 | 7 | `record_active` | none |
 
-Identity keeps the ED's email as its `email` channel in the installation's scope, with no IO as its
-owner yet, and as its `identification.email` (stage 4 §1.1). Then the executive's own vault
-entries, if its package has any (plain-ed has none), before the record. **What the shared memory
-does not show** (a marked ED's email, kept until it is purged; a person's vouched email) is
-identity's to refuse, at step 1 (`ADDRESS_TAKEN`, `ILK_DELETED`): the birth fails there, its person
-not made; `cd_remove` ends it. A birth that fails at any other step resumes with the same order.
+Identity keeps the ED's email once, as its `email` identifier in the installation's scope, and
+makes no channel: the ED holds none until a connection's IO writes its own
+([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §4, §5). Then the executive's own vault
+entries, if its package has any (plain-ed has none), before the record. **Who else holds the
+email** is identity's to say, at step 1: another ILK that holds it in any scope (another ED, a
+Fluxbee Cloud account, a person of any tenant) answers `ADDRESS_TAKEN`, and a marked ILK that
+keeps it until it is purged, `ILK_DELETED`. The birth fails there, its person not made, its
+record's `failure` naming the step and identity's code; `cd_remove` ends it. A birth that fails at
+any other step resumes with the same order.
 
 ### A connection added later
 
@@ -471,9 +483,11 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 | 6 | `record_active` | none |
 
 After step 4 the IO confirms its person, which it looks for every second (step 5 waits for its status
-to say so), registers its address on the ED (taking over the email channel identity made at the ED's
-birth) and starts taking mail since `email.take_since`; one that waits for its credential does so once
-its key has a value.
+to say so), writes its channel on the ED and starts taking mail since `email.take_since`; one that
+waits for its credential does so once its key has a value. The channel is the mailbox's ICH, which
+holds no address: its id comes from its type and its address. The IO sends the address with it as
+the ED's own identifier, which is the email identity holds since the ED's birth, kept as it is. The
+IO's status then names the ICH in `extensions.ich`.
 
 **The check** (step 3, docs/io/io-email-imap-v1.md §4) reads the IO's status until its connection
 says a state that is not `connecting`, within 90 s, and writes what it read into the connection's
@@ -508,7 +522,7 @@ role `channel` that works for its ED (a connection's), has its status
 read (`get_node_status`) every 2 s until its
 `node_status.extensions.person_ilk` (the IO skeleton's `{ilk, confirmed, reason?}`) says `confirmed`
 for the ED, within 30 s (`check_person:<role>`). The IO checks its person against its hive's identity
-SHM every second until it is confirmed, then every 10 s (FINDINGS A-453), and registers its address
+SHM every second until it is confirmed, then every 10 s (FINDINGS A-453), and writes its channel
 on the ED once it is.
 
 - An IO whose status said so when the try began is not read again; no other node (a conscious,
@@ -767,9 +781,10 @@ it runs with other blanks. Through Cloud's door for a deployment of its tenant, 
   credential is waited for, `RESOURCE_TYPE_MISMATCH` for a key of another type) and address (a
   connection's, as a new one's; an ED's email stays its own).
 - **A connection keeps its address** (docs/io/io-email-imap-v1.md §4): a version that changes it
-  is `BLANK_INVALID`, naming the blank, letter case not counting. The IO registers its address on
-  the ED once, and identity removes no channel, so a new address is a new connection: this one
-  removed and another added. Its connection is checked again by the run, its record's
+  is `BLANK_INVALID`, naming the blank, letter case not counting. The IO writes its channel on
+  the ED once, its ICH made from its type and its address, and identity removes no channel, so a
+  new address is a new connection: this one removed and another added. Its connection is checked
+  again by the run, its record's
   `connection_check` cleared when the order is taken (FINDINGS A-429).
 
 Then its target is recorded, with the copy of its version pinned, the deployment goes
@@ -965,11 +980,11 @@ credential key names, a connection's `connection` `{family, address}`, and a fai
 
 ## What it reads on the motherbee
 
-The identity SHM (the SDK's reader, `list_ilks_from_hive_id`, `tenant_status_in_hive_id`, and
-`list_ich_options_from_hive_id` for the holders of a connection's address); the
-hive registry (`/var/lib/fluxbee/hives`) and the router's link state (`/jsr-lsa-motherbee`) for the
-workers' room; the runtimes manifest for each runtime's `current`; `<blob>/agent-assets/` and
-`<blob>/people/`, `<blob>` being hive.yaml's `blob.path` (`/var/lib/fluxbee/blob` by default).
+The identity SHM (the SDK's reader, `list_ilks_from_hive_id` and `tenant_status_in_hive_id`; no
+address is read there); the hive registry (`/var/lib/fluxbee/hives`) and the router's link state
+(`/jsr-lsa-motherbee`) for the workers' room; the runtimes manifest for each runtime's `current`;
+`<blob>/agent-assets/` and `<blob>/people/`, `<blob>` being hive.yaml's `blob.path`
+(`/var/lib/fluxbee/blob` by default).
 Everything else goes through SY.admin, whose row for `SY.deploy@motherbee` admits a node's whole
 life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or retiring, `get_node_status`,
 `get_node_config`, `set_node_config`, `node_control_config_set`), a WF's

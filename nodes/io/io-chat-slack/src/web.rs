@@ -95,8 +95,8 @@ pub struct Whoami {
 }
 
 impl Whoami {
-    /// The node's address in Slack: its workspace and its bot user (§2, item 12). It stays in the
-    /// node: identity holds it as one more ICH of the ED.
+    /// The node's address in Slack: its workspace and its bot user (§2, item 12). The skeleton makes
+    /// the node's ICH from it, and identity holds it as the ED's own identifier.
     pub fn address(&self) -> String {
         format!("{}/{}", self.team_id, self.user_id)
     }

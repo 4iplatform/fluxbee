@@ -531,7 +531,7 @@ Each Resolve reads the identity region and passes it as `data` (`build_dynamic_i
   "identity": {
     "ilk:<uuid>": {
       "tenant_id": "tnt:<uuid>",
-      "ilk_type": "human | agent | system | unknown",
+      "ilk_type": "human | agent | system | legal_entity | unknown",
       "registration_status": "temporary | partial | complete",
       "handler_node": "AI.sales@worker1",
       "role_hash": "<64 hex> or null",

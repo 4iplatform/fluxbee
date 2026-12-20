@@ -328,7 +328,7 @@ seqlock (`src/shm/mod.rs`).
 | `/jsr-config-<hive>` | SY.config.routes, from `/etc/fluxbee/sy-config-routes.yaml` | static routes, VPN assignments, taps |
 | `/jsr-lsa-<hive>` | the gateway router | the other hives' nodes, routes, VPNs and taps |
 | `/jsr-opa-<hive>` | SY.opa.rules (`go/sy-opa-rules`) | the compiled user policy |
-| `/jsr-identity-<hive>` | SY.identity | ILKs, tenants and channels: `src_ilk` checks and the frontdesk route |
+| `/jsr-identity-<hive>` | SY.identity | ILKs, tenants, channels and people's identifiers: `src_ilk` checks and the frontdesk route |
 | `/jsr-memory-<hive>` | SY.cognition | memory packages for deliveries to `AI.*` nodes |
 
 The router refreshes its region's heartbeat every 5 s. A sibling region whose heartbeat is older
@@ -519,8 +519,10 @@ direct mTLS TCP connection from the ingress to the motherbee's port 9200. Design
 
 `SY.cloud@motherbee` (`nodes/sy/cloud/src/main.rs`), an SY service of the motherbee, is the one
 door from Fluxbee Cloud into the mesh. Cloud posts `{op, tenant_id, params}` to
-`https://<public host>/e/<ich>` with a bearer token, where `<ich>` is SY.cloud's door channel,
-`(cloud, door)` on its system ILK. SY.edge checks the token and forwards the request to SY.cloud.
+`https://<public host>/e/<ich>` with a bearer token, where `<ich>` is SY.cloud's door channel:
+a channel of the type `cloud` on its own system ILK, with no address, whose id comes from that
+type and the name `door` (`stable_ich_id`). SY.edge checks the token and forwards the request to
+SY.cloud.
 SY.cloud accepts traffic only from the SY.edge it trusts (`config.io.edge_node`), answers the
 identity reads in `CLOUD_LOCAL_OPS` itself, and relays the operations in `CLOUD_OP_ACTIONS`
 (`crates/fluxbee_sdk/src/cloud.rs`) to SY.admin as `ADMIN_COMMAND`s. SY.admin admits SY.cloud by
@@ -670,7 +672,8 @@ address in its `wan.uplinks` and `ingress.ssh_allow_from` (`inet fluxbee_ingress
 - [routing-and-policy.md](routing-and-policy.md): the FIB, names, VPNs, static routes, taps, and the
   system and user policies.
 - [shared-memory.md](shared-memory.md): the six regions, their layouts and their writers.
-- [identity.md](identity.md): ILKs, tenants, channels, registration and replication.
+- [identity.md](identity.md): ILKs, tenants, channels, people's identifiers, registration and
+  replication.
 - [cognition.md](cognition.md): memory per communication and the memory package.
 - [docs/nodes/](../nodes/): one page per SY node, named after its unit, for example
   [sy-vault.md](../nodes/sy-vault.md).

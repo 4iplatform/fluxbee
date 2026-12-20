@@ -217,7 +217,8 @@ Decided 2026-12-19, point 3 (*"sí, cerramos así"*).
    each with its own app).
 4. **The node computes the ICH's id,** from its type and what names its channel outside. So one physical channel
    keeps its ICH when its node is made again, and SY.identity refuses a second node that is given the same
-   channel.
+   channel: a node of another ILK always, and a node of the same ILK while the first one lives. Once that node is
+   retired, the node that asks takes the channel.
 5. **An ICH's row:** its id, its ILK, its type, the node that operates it, and whether it is enabled. No address.
 6. **SY.deploy reads no address in identity.** At an ED's birth SY.identity itself answers whether the email is
    taken. For a connection, the node's status says it when it connects: SY.deploy launches the node and follows
@@ -519,8 +520,8 @@ stage.
 
 ### 11.1 Stage 1, identity's store: what it settles
 
-Being built on the branch `coa/ich-1-identity-store`. Written before the code, as the build's reference, and
-corrected as it is built.
+Built on the branch `coa/ich-1-identity-store`. Written before the code as the build's reference, and corrected
+to what the code does.
 
 **An ILK's record** holds two lists, where it held one:
 
@@ -540,6 +541,8 @@ corrected as it is built.
   data and identifies nobody.
 - **Which one (§3.5), written out:** the installation's; then `registration`; then `edit`; then `io`; inside
   each, the oldest first.
+- **A registration vouches** an identifier that an IO or an edit wrote: the record becomes the registration's,
+  with its source, who wrote it and when. The identifier stays as it was written.
 
 **The messages** (their names stay; nothing reads the old payloads):
 
@@ -547,7 +550,7 @@ corrected as it is built.
 |---|---|---|
 | `ILK_PROVISION` | `{type, identifier, tenant_id, ilk_type?, scope?, phone?}` | An IO, for who wrote. SY.cloud, for a signup: `type: email`, `scope: installation` |
 | `ILK_ADD_CHANNEL` | `{ilk_id, ich_id, channel_type, identifier?}` | The node that connects the channel: an IO, or SY.cloud for its door |
-| `ICH_SET_ENABLED` | `{ich_id, enabled}` | The channel's node; SY.admin and Archi |
+| `ICH_SET_ENABLED` | `{ich_id, enabled}` | The channel's node alone |
 | `ILK_REGISTER` | As before. Its `identification.email` and `.phone` become identifiers of the tenant, `source: registration` | The frontdesk, SY.orchestrator |
 | `ILK_CREATE_VIRTUAL` | As before. Its `email` becomes the ED's identifier in the installation, and no channel is made | SY.admin |
 | `ILK_UPDATE_PERSON` | As before. Its `phones` and `emails` become identifiers of the tenant, `source: edit` | SY.admin |
@@ -558,21 +561,31 @@ corrected as it is built.
   channel, or the node's own. Any other target is refused (`NOT_ITS_CHANNEL`).
   - `ich_id` is `stable_ich_id(channel_type, <what names the channel outside>)`: a mailbox's address, a Slack
     workspace and bot user, `door` for SY.cloud.
-  - An ICH that the same ILK already holds is taken by the node that asks (a node made again, or replaced), and
-    keeps whether it is enabled. One that another ILK holds is refused (`ICH_ID_CONFLICT`).
-  - `identifier`, for an ED alone: the ED's own identifier of that type, proven by the node's login, written in
-    the installation's scope with `source: io`. Nobody else may hold it, in any scope (`ADDRESS_TAKEN`).
+  - An ICH that another ILK holds, marked or not, is refused (`ICH_ID_CONFLICT`). One that the same ILK holds
+    through another node is refused too while that node lives, the detail naming the node. Once that node is
+    retired (its ILK marked or purged), the node that asks takes the channel, which keeps whether it is enabled.
+  - A new channel is born disabled, and its node enables it (`ICH_SET_ENABLED`).
+  - `identifier`, for an ED alone (`INVALID_REQUEST` on any other ILK): the ED's own identifier of that type,
+    proven by the node's login, written in the installation's scope with `source: io`. Nobody else may hold it,
+    in any scope (`ADDRESS_TAKEN`). One the ED already holds there, as the email it was born with, is kept as it
+    is.
+- **`ILK_UPDATE_PERSON`'s `phones` and `emails`** are each the person's whole list: it takes the place of the
+  ones they hold. `emails` are the person's other emails: the ones their registration vouched are never among
+  them, and are never touched.
 - **`ILK_UPDATE` goes,** with `add_channels`: SY.orchestrator no longer sends it, and Fluxbee Cloud's
   `provision_node` no longer takes `add_channels`.
 - **The frontdesk** sends neither `ILK_ADD_CHANNEL` nor `ICH_SET_ENABLED` any more; it never did.
+- **SY.admin and Archi** may no longer send `ICH_SET_ENABLED`; neither ever did. A channel is switched by
+  the node that operates it, and a request from anybody else is refused (`UNAUTHORIZED`).
 
 **A registration with an email** (until stage 2 changes it, §8):
 
 1. An ED's email is refused, as before (`ADDRESS_TAKEN`).
 2. An ILK that already holds the email in the installation (a Fluxbee Cloud signup) writes nothing more.
 3. Else the email is written in the tenant's scope. If a registered person of the tenant holds it, the
-   registering ILK merges into them, as before. If a temporary ILK of the tenant holds it (they wrote by mail
-   before), that temporary merges into the registering ILK: one key cannot name two ILKs.
+   registering ILK merges into them, as before. If a temporary person of the tenant holds it (they wrote by mail
+   before), that temporary merges into the registering ILK: one key cannot name two ILKs. Any other holder (a
+   node's ILK, a Fluxbee Cloud signup nobody finished) answers `DUPLICATE_EMAIL`.
 
 **The database** is a new baseline, made whole by a new SY.identity on an empty database:
 
@@ -580,8 +593,13 @@ corrected as it is built.
 - `identity_identifiers (id_type, identifier_key, scope, identifier, ilk_id, source, written_by, written_at_ms,
   position)`, its key the first three.
 - `identity_ilks` loses its `email` column and its index; `identity_ichs` is gone.
-- **A database made by an older SY.identity is refused at the start,** with a message that says so and names the
-  step: the operator's reset. Nothing is converted and nothing is dropped by the program on its own.
+- **Its schema is version 9.** A database of another version, or with no versions' table, is refused at the
+  start, with a message that says so and names the step: the operator's reset (stop SY.identity, drop the
+  database `fluxbee_identity`, start it). Nothing is converted and nothing is dropped by the program on its own.
+- **A test writes the store and reads it back** against a real Postgres
+  (`the_database_gives_back_the_store_written_to_it`): the schema, every write, a mark, a restore, a purge and
+  the refusal of another version. A plain `cargo test` has no database and skips it; CI runs it in a step of its
+  own.
 
 **The shared memory** is version 8 (`IDENTITY_VERSION`), its three copies changed together (`src/shm`, the Rust
 SDK, the Go SDK):
@@ -596,24 +614,43 @@ SDK, the Go SDK):
 
 **The SDK,** in Rust (`fluxbee_sdk::identity`):
 
-- `canonical_identifier(type, raw)`: each type's rule, once (`email`, `phone`; any other type as it comes).
-- `who_writes(type, identifier, tenant)`: §3.2's first two steps, in the shared memory.
-- `identifier_of(ilk, type, tenant)`: §3.5, for an IO that writes to someone.
-- `identifiers_of(ilk)` and `list_channels()`: a person's identifiers, and the channels with their nodes.
+- `canonical_identifier(type, raw)`: each type's rule, once. A `phone` is kept as its digits (`phone_key`); any
+  other type is trimmed. The letters' case is kept, and a lookup ignores it.
+- `who_writes_from_hive_id(hive, type, identifier, tenant)`: §3.2's first two steps, in the shared memory.
+- `identifier_holder_from_hive_id(hive, type, identifier, scope)`: who holds an identifier in one scope.
+- `identifiers_of_from_hive_id(hive, ilk)`, and `identifier_to_write_to(identifiers, type, tenant)`: §3.5, for
+  an IO that writes to someone.
+- `read_identity_directory_from_hive_id(hive)`: the ILKs, the channels with their nodes and each ILK's
+  identifiers, read at once, for a reader that lists them or looks several things up in one go.
 - `stable_ich_id(channel_type, outside_name)`.
 - **In Go** nothing reads an identifier, so the Go SDK gets no such function, and its channel lookup, which no
   code called, is deleted.
 
 **What goes with the old shape:** the `cloud` type and its guards (`CLOUD_CHANNEL_RESERVED`, `INVALID_SCOPE`);
-`ACCOUNT_AMBIGUOUS` and the move of an account to the installation's scope at a restore, which only data from
-before 0.1.65 needed; a channel's `address`, `scope` and `primary`; the four-step lookup and its copies.
+`ACCOUNT_AMBIGUOUS`, `ACCOUNT_IN_ROOT_TENANT` and the move of an account to the installation's scope at a
+restore, which only data from before 0.1.65 needed; a channel's `address`, `scope` and `primary`; the four-step
+lookup and its copies.
+
+**The IO skeleton** (§5.2):
+
+- A node writes the channel it connects with `ILK_ADD_CHANNEL`, then enables it: on the ED it works for, with the
+  ED's own identifier on that medium, or on its own ILK when it works for nobody, with none.
+- Its status names its ICH in `extensions.ich`, for every IO, once identity holds its channel.
+  `extensions.person_ilk` says only whom the node works for: `{ilk, confirmed, reason}`.
+- A channel that identity refuses stops the instance, with or without a person, as FINDINGS A-512 settled.
 
 **What Fluxbee Cloud sees** (its notice goes on the operator's word):
 
 - `provision_node` takes no `add_channels` (and answers no `IDENTITY_UPDATE_FAILED`).
 - `get_ilk_details`: the record's `channels` are the channels a node connects, with no address; the person's
   email and phones are in `identifiers`, no longer in `identification` nor as a `cloud` channel.
-- `register_human` no longer answers `ACCOUNT_AMBIGUOUS`, `CLOUD_CHANNEL_RESERVED` or `INVALID_SCOPE`.
+- `register_human` no longer answers `ACCOUNT_AMBIGUOUS`, `CLOUD_CHANNEL_RESERVED`, `INVALID_SCOPE` or
+  `ACCOUNT_IN_ROOT_TENANT`. An email that is not one address answers `INVALID_REQUEST`.
+- `cd_deploy` of an executive refuses at once only an email that another deployment holds. One that another
+  identity holds fails the accepted deployment at the step that makes its person, with SY.identity's code.
+- The door's ICH, and so its `/e/<ich>` URL, change once: its id now comes from its type and its outside name.
+  `publish_cloud_endpoint` gives the new URL.
+- An IO's status names its ICH in `extensions.ich`; `extensions.person_ilk` holds no `ich`.
 
 ## 12. Open
 

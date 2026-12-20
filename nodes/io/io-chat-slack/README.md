@@ -9,7 +9,8 @@ every event is acknowledged at once and set aside, and the node sends nothing.
 
 ## Its contract
 
-- the channel `slack`, the ICH's type in identity; its config under `slack`;
+- the channel `slack`, the type in identity of its ICH and of a Slack identifier; its config under
+  `slack`;
 - no field to fill in;
 - one credential, `auth`, of resource type `slack`: `{bot_token, app_token}`, the app's Bot User
   OAuth Token (`xoxb-`) and its app-level token with `connections:write` (`xapp-`);
@@ -25,7 +26,8 @@ the node learns it once connected.
    the steps (`steps`). Fluxbee Cloud makes the link from the definition and guides the person.
 2. It checks the two tokens' shape (swapped tokens are said so), then calls `auth.test` with the
    bot's: who the app is in its workspace. Its address, `<team>/<bot user>`, is told to the
-   skeleton, which registers it on the ED as one more ICH; it stays in the node.
+   skeleton, which writes the app on the ED as one more ICH, its id made from that address, and
+   the address as the ED's own identifier of type `slack` (io-skeleton-v1 §4, row 10).
 3. It opens a Socket Mode connection (`apps.connections.open` with the app-level token), and
    acknowledges every envelope at once on the connection it came by.
 4. When Slack warns it will close a connection (`disconnect`), it opens the next one; when the old one
@@ -39,8 +41,8 @@ the node learns it once connected.
 ## Its status
 
 `extensions.channel`: `workspace` (its name), `connected_ms_ago`, `renewals`, `checked_ms_ago` (the
-last `auth.test` that went well) and `events_set_aside`. No Slack id: outside the node, only ICH and
-ILK.
+last `auth.test` that went well) and `events_set_aside`. No Slack id: the skeleton's
+`extensions.ich` names the node's channel by its ICH.
 
 ## Its files
 

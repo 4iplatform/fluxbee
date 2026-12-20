@@ -177,7 +177,7 @@ const ADMIN_EXECUTOR_PILOT_ACTIONS: &[&str] = &[
 // nodes/sy/cloud); a test there pins it to the CLOUD_OP_ACTIONS map so the relay gate and Cloud's
 // op translation can never drift (FIX-12).
 use fluxbee_sdk::cloud::{
-    is_cloud_door_node, CLOUD_DOOR_ADDRESS, CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NODE,
+    is_cloud_door_node, CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME, CLOUD_DOOR_NODE,
     CLOUD_EXPOSED_ACTIONS,
 };
 use fluxbee_sdk::stream::{is_stream_node_name, MSG_STREAM_STATUS, MSG_STREAM_STATUS_RESPONSE};
@@ -397,9 +397,9 @@ struct AdminContext {
     /// The tenant identity charges a node that publishes or takes down a page to
     /// (`publisher_tenant_from_shm`).
     publisher_tenant: PublisherTenant,
-    /// The channels (ICH) identity's shared memory holds now, their owners and whether each is
-    /// enabled (`channel_options_from_shm`).
-    channel_options: ChannelOptions,
+    /// The channels (ICH) identity's shared memory holds now, the node that operates each and
+    /// whether it is enabled (`identity_channels_from_shm`).
+    identity_channels: IdentityChannels,
     /// One ILK identity's shared memory holds now, by its id (`ilk_by_id_from_shm`): whether
     /// Fluxbee Cloud's person action names a virtual person (`refuse_cloud_action_on_a_virtual_ilk`).
     ilk_by_id: IlkById,
@@ -436,10 +436,10 @@ type IlkById = Arc<
         + Sync,
 >;
 
-/// Reads the channels (ICH) from identity's shared memory, given this hive's config dir.
-type ChannelOptions = Arc<
-    dyn Fn(&Path) -> Result<Vec<fluxbee_sdk::identity::IdentityIchOption>, String> + Send + Sync,
->;
+/// Reads the channels (ICH) from identity's shared memory, given this hive's config dir: each
+/// with the node that operates it and whether it is enabled.
+type IdentityChannels =
+    Arc<dyn Fn(&Path) -> Result<Vec<fluxbee_sdk::identity::IdentityChannel>, String> + Send + Sync>;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -844,7 +844,7 @@ async fn main() -> Result<(), AdminError> {
         name_resolver,
         connected_nodes: Arc::new(connected_nodes_from_shm),
         publisher_tenant: Arc::new(publisher_tenant_from_shm),
-        channel_options: Arc::new(channel_options_from_shm),
+        identity_channels: Arc::new(identity_channels_from_shm),
         ilk_by_id: Arc::new(ilk_by_id_from_shm),
         installation_update: installation_update::Updates::load(&state_dir),
     };
@@ -6551,9 +6551,9 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         | "restore_ilk"
         | "set_ilk_tenant"
         | "purge_ilk"
-        // A virtual person, for the operator's tests in this stage: Archi and the operator, never
-        // Fluxbee Cloud, whose create of a Digital Executive comes with SY.deploy
-        // (docs/digital-executive-v1-stage-1.md §1.2).
+        // A virtual person: Archi and the operator here, and SY.deploy for an ED's birth under its
+        // own row (`DEPLOY_STEP_ACTIONS`); never Fluxbee Cloud, whose create of a Digital Executive
+        // comes with SY.deploy (docs/digital-executive-v1-stage-1.md §1.2).
         | "create_virtual_person"
         // Whom an ILK works for and a person's document (docs/digital-executive-v1-stage-2.md
         // §1.1, §1.2): Archi and the operator in this stage. Fluxbee Cloud reaches an ED's parts
@@ -8285,13 +8285,15 @@ fn publisher_tenant_from_shm(config_dir: &Path, caller: &str) -> Result<String, 
     Ok(option.tenant_id)
 }
 
-/// The channels (ICH) identity's shared memory holds now (`ctx.channel_options`): `externalize`
-/// resolves a channel's owner from them, `publish_cloud_endpoint` SY.cloud's door channel, and
-/// `unexternalize` its owner.
-fn channel_options_from_shm(
+/// The channels (ICH) identity's shared memory holds now (`ctx.identity_channels`): `externalize`
+/// resolves the node that operates a channel from them, `publish_cloud_endpoint` SY.cloud's door
+/// channel, and `unexternalize` its node. A channel holds no address
+/// (docs/ich-and-identifiers-v1.md §5).
+fn identity_channels_from_shm(
     config_dir: &Path,
-) -> Result<Vec<fluxbee_sdk::identity::IdentityIchOption>, String> {
-    fluxbee_sdk::identity::list_ich_options_from_hive_config(config_dir)
+) -> Result<Vec<fluxbee_sdk::identity::IdentityChannel>, String> {
+    fluxbee_sdk::identity::read_identity_directory_from_hive_config(config_dir)
+        .map(|directory| directory.channels)
         .map_err(|err| err.to_string())
 }
 
@@ -9212,8 +9214,8 @@ async fn handle_publish_cloud_endpoint(
     }
 
     // SY.cloud's door channel, from identity's shared memory.
-    let ich = match (ctx.channel_options)(&ctx.config_dir) {
-        Ok(options) => match resolve_cloud_door_ich(options) {
+    let ich = match (ctx.identity_channels)(&ctx.config_dir) {
+        Ok(channels) => match resolve_cloud_door_ich(channels) {
             Ok(value) => value,
             Err(detail) => return Ok(internal_invalid_request("publish_cloud_endpoint", &detail)),
         },
@@ -9398,36 +9400,30 @@ fn is_cloud_door_edge(edge: &str) -> bool {
         .is_some_and(|(name, hive)| name == "SY.edge" && is_valid_hive_id(hive))
 }
 
-/// SY.cloud's door channel, the ICH `publish_cloud_endpoint` opens on an edge: the channel of type
-/// `cloud` and address `door` that `CLOUD_DOOR_NODE` owns, which SY.cloud registers on its own
-/// system ILK when it starts. A disabled one, or none, is refused with why.
+/// SY.cloud's door channel, the ICH `publish_cloud_endpoint` opens on an edge: the channel whose
+/// id comes from its type `cloud` and its outside name `door` (`fluxbee_sdk::stable_ich_id`, as
+/// SY.cloud computes it), which `CLOUD_DOOR_NODE` operates: it writes it on its own system ILK
+/// when it starts. A channel holds no address (docs/ich-and-identifiers-v1.md §5). A disabled one,
+/// one another node operates, or none, is refused with why.
 fn resolve_cloud_door_ich(
-    options: Vec<fluxbee_sdk::identity::IdentityIchOption>,
+    channels: Vec<fluxbee_sdk::identity::IdentityChannel>,
 ) -> Result<String, String> {
-    let mut seen_disabled = false;
-    for option in options {
-        if option.owner_l2_name.as_deref() != Some(CLOUD_DOOR_NODE)
-            || option.channel_type != CLOUD_DOOR_CHANNEL_TYPE
-            || option.address != CLOUD_DOOR_ADDRESS
-        {
-            continue;
-        }
-        if !option.enabled {
-            seen_disabled = true;
-            continue;
-        }
-        return Ok(option.ich_id);
-    }
-    if seen_disabled {
-        return Err(format!(
-            "{CLOUD_DOOR_NODE}'s door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_ADDRESS}) is \
+    let door_id = fluxbee_sdk::stable_ich_id(CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME)
+        .map_err(|err| format!("the door channel's id cannot be computed: {err}"))?;
+    let door = channels.into_iter().find(|channel| {
+        channel.ich_id.eq_ignore_ascii_case(&door_id) && channel.node == CLOUD_DOOR_NODE
+    });
+    match door {
+        Some(door) if door.enabled => Ok(door.ich_id),
+        Some(_) => Err(format!(
+            "{CLOUD_DOOR_NODE}'s door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_NAME}) is \
              disabled; enable it before publishing"
-        ));
+        )),
+        None => Err(format!(
+            "{CLOUD_DOOR_NODE} has no door channel ({CLOUD_DOOR_CHANNEL_TYPE}, \
+             {CLOUD_DOOR_NAME}) in identity: it registers it when it starts — is it running?"
+        )),
     }
-    Err(format!(
-        "{CLOUD_DOOR_NODE} has no door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_ADDRESS}) \
-         in identity: it registers it when it starts — is it running?"
-    ))
 }
 
 /// How long SY.admin gives SY.cloud, in all, to answer the CONFIG_GETs and the CONFIG_SETs of the
@@ -10678,10 +10674,10 @@ async fn externalize_channel(
         };
     }
 
-    // Resolve ICH -> owner_l2_name from identity SHM, and require the channel to
+    // Resolve ICH -> the node that operates it, from identity SHM, and require the channel to
     // be enabled before it can become public.
-    let owner_l2_name = match (ctx.channel_options)(&ctx.config_dir) {
-        Ok(options) => match resolve_externalize_owner(options, &ich) {
+    let owner_l2_name = match (ctx.identity_channels)(&ctx.config_dir) {
+        Ok(channels) => match resolve_externalize_owner(channels, &ich) {
             Ok(owner) => owner,
             Err(detail) => return Ok(internal_invalid_request("externalize", &detail)),
         },
@@ -10831,22 +10827,25 @@ async fn externalize_channel(
     }
 }
 
+/// The node that operates the channel `ich`, its owner for `externalize`: every channel identity
+/// holds names the node that connects it (docs/ich-and-identifiers-v1.md §5). A channel identity
+/// does not hold, or a disabled one, is refused with why.
 fn resolve_externalize_owner(
-    options: Vec<fluxbee_sdk::identity::IdentityIchOption>,
+    channels: Vec<fluxbee_sdk::identity::IdentityChannel>,
     ich: &str,
 ) -> Result<String, String> {
-    let Some(option) = options.into_iter().find(|o| o.ich_id == ich) else {
+    let Some(channel) = channels
+        .into_iter()
+        .find(|channel| channel.ich_id == ich && !channel.node.trim().is_empty())
+    else {
         return Err(format!("no ICH '{ich}' with an owner in identity"));
     };
-    let Some(owner_l2_name) = option.owner_l2_name else {
-        return Err(format!("no ICH '{ich}' with an owner in identity"));
-    };
-    if !option.enabled {
+    if !channel.enabled {
         return Err(format!(
             "ICH '{ich}' is disabled; enable the channel before externalize"
         ));
     }
-    Ok(owner_l2_name)
+    Ok(channel.node)
 }
 
 /// `unexternalize` — the inverse of `externalize` (§7): close a public URL. The owning IO
@@ -10881,11 +10880,11 @@ async fn handle_unexternalize(
     // Authz gate (v6 §11.1), symmetric to externalize: a node may only close ITS OWN channel.
     // Skip the identity resolve entirely on the trusted internal path (caller None).
     if caller_l2_name.is_some() {
-        let owner = match (ctx.channel_options)(&ctx.config_dir) {
-            Ok(options) => options
+        let owner = match (ctx.identity_channels)(&ctx.config_dir) {
+            Ok(channels) => channels
                 .into_iter()
-                .find(|o| o.ich_id == ich)
-                .and_then(|o| o.owner_l2_name),
+                .find(|channel| channel.ich_id == ich && !channel.node.trim().is_empty())
+                .map(|channel| channel.node),
             Err(err) => {
                 return Ok(internal_invalid_request(
                     "unexternalize",
@@ -15789,7 +15788,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "DEPLOYMENT_NOT_FORGETTABLE"
         // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
         // connection of one ED, and an email connection of an ED that carries another email than
-        // the ED's. SY.deploy's ADDRESS_TAKEN (another holds the address) is identity's 409 below.
+        // the ED's. SY.deploy's ADDRESS_TAKEN (another deployment holds the address) is identity's
+        // 409 below.
         | "ONE_EMAIL_PER_ED"
         | "ADDRESS_NOT_THE_EDS" => 409,
         "HIVE_UNAVAILABLE" | "DEPLOY_UNAVAILABLE" => 503,
@@ -17983,12 +17983,12 @@ fn admin_action_summary(action: &str) -> &'static str {
             "Mark one identity ILK deleted (reversible: hidden, its keys stay reserved until purge). Refuses well-known SY system ILKs (SYSTEM_ILK_PROTECTED)."
         }
         "restore_ilk" => "Undo the deleted mark of one identity ILK (a person also while their tenant is marked; any other ILK waits for its tenant). Refuses system ILKs (SYSTEM_ILK_PROTECTED).",
-        "set_ilk_tenant" => "Charge one person to another tenant, its cost center (a temporary only out of a deleted tenant); channels keep their scope.",
+        "set_ilk_tenant" => "Charge one person to another tenant, its cost center (a temporary only out of a deleted tenant); their identifiers keep their scope.",
         "purge_ilk" => {
             "Physically and finally remove one identity ILK that is ALREADY marked deleted (ILK_NOT_DELETED otherwise); a system ILK only once it is retired (SYSTEM_ILK_PROTECTED otherwise)."
         }
         "create_virtual_person" => {
-            "Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels but the email that identifies it, when one is given (unique in the installation). In this stage for the operator's tests: the operator and Archi, never Fluxbee Cloud."
+            "Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channel and, when one is given, the email that identifies it: its identifier in the installation's scope, which nobody else holds in any. The operator's and Archi's, and SY.deploy's for an ED's birth (cd_deploy); never Fluxbee Cloud's."
         }
         "set_ilk_works_for" => {
             "Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability); a capability may work for nobody, for every ED of its tenant. Null and null clear it. The identity SHM carries it."
@@ -18012,7 +18012,7 @@ fn admin_action_summary(action: &str) -> &'static str {
             "Fluxbee Cloud's alone (through its door, SY.cloud): remove one position of the claimed tenant's legal entity by its id; refused while another position reports to it or a responsibility names it as approver (POSITION_HAS_REPORTS)."
         }
         "update_person" => {
-            "Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phones, other emails or more (phones and emails each the whole list, each a channel of the person in identity's SHM; [] removes them all; a contact who wrote first from one of the emails merges into the person); never the account's email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED)."
+            "Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phones, other emails or more (phones and emails each the whole list, each an identifier of the person in identity's SHM; [] removes them all; a contact who wrote first from one of the emails merges into the person); never the account's email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED)."
         }
         "delete_tenant" => {
             "Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable."
@@ -19456,7 +19456,7 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "email",
                 "string",
-                "Optional. The email that identifies the person, unique in the installation: SY.identity keeps it as the person's vouched email and as its email channel in the installation's scope, which the IO that works for it takes over. ADDRESS_TAKEN (409) when another ILK holds it: another ED's address, a Fluxbee Cloud login, a vouched email or an email channel of any tenant; ILK_DELETED (409) while a marked ILK keeps it.",
+                "Optional. The email that identifies the person, theirs alone in the installation: SY.identity keeps it once, as the person's email identifier in the installation's scope. ADDRESS_TAKEN (409) when another ILK holds it in any scope: another ED's, a Fluxbee Cloud account's or a person's of any tenant; ILK_DELETED (409) while a marked ILK keeps it.",
             ),
         ],
         "set_ilk_works_for" => vec![admin_action_body_field(
@@ -20797,7 +20797,7 @@ const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), RESOURCE_TYPE_MISMATCH (a connection's credential key the tenant holds of another resource_type; payload.blank names the blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), RESOURCE_TYPE_MISMATCH (a connection's credential key the tenant holds of another resource_type; payload.blank names the blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (an address another deployment holds: SY.deploy checks its own records alone, and what identity holds fails the accepted deployment at its step), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
 const DEPLOY_HOUSEKEEPING_NOTE: &str = "Forwarded to SY.deploy@motherbee as a command with _caller {by, tenant_id: null} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST). Archi's over the mesh, and the operator's over HTTP and through the executor; never Fluxbee Cloud's. It does not undo itself: what goes does not come back. Codes besides its own: 400 INVALID_REQUEST; 503 BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
@@ -20890,6 +20890,9 @@ const LEGAL_ENTITY_TENANT_FIELD_NOTE: &str = "The tenant Fluxbee Cloud claims, c
 /// 1's contract").
 const LEGAL_ENTITY_POSITION_FIELD_NOTE: &str = "One position, whole, created or replaced: {id, name, reports_to, holder, responsibilities}, each of them named (reports_to and holder null when none, responsibilities [] when none), and nothing else. id: Cloud's own, 1 to 64 lower case letters, digits and hyphens, naming the position in every other write. name: at most 128 bytes. reports_to: a position's id, or null for a top. holder: null, or {ilk, contact_channels (optional)}, ilk a registered person of the tenant (an active human with an email, or an ED of the tenant), contact_channels some of email and phone, each once: which of the holder's channels may be given to a contact. responsibilities: a list of {id, text, limits, approver}, limits and approver optional, each id unique in the legal entity, text and limits at most 2048 bytes, approver a position's id, or null for the position above. A person may hold several positions; a position has one holder at most.";
 const PAGE_CURSOR_FIELD_NOTE: &str = "The next_cursor of the page before: the rows after it. Follow next_cursor until the answer has none.";
+/// How an ILK's row reads what it holds (docs/ich-and-identifiers-v1.md §2, §3): its channels and
+/// its identifiers, two lists that never mix.
+const ILK_CHANNELS_AND_IDENTIFIERS_NOTE: &str = "An ILK holds two lists, never mixed (docs/ich-and-identifiers-v1.md): channels, the physical channels a node connects for it, each {ich_id, channel_type, node (who operates it), enabled} and never an address; and identifiers, what it is known by outside, each {type, identifier, scope (installation, or a tenant's id), source (registration, io or edit)}, to which get_ilk adds written_by and written_at_ms. A person who only writes holds identifiers and no channel; an ED holds both; a node that connects a channel for nobody holds it on its own ILK.";
 const PAGE_NOTE: &str = "Pages (FINDINGS A-198): with limit, at most that many rows from cursor on, and next_cursor while rows follow (pass it back as cursor, query parameters ?limit=&cursor= in HTTP; an empty cursor is none); total is how many there are. Without limit, every row, as before. SY.admin assembles the rows from its source page by page, so a listing is no snapshot: a row written, changed or removed meanwhile may be in it or not, never twice. A cursor the listing did not give answers INVALID_CURSOR (400). Over the mesh an answer larger than one frame (128 KiB) comes back as REPLY_TOO_LARGE with the params to page and how many rows fit (error_detail.suggested_limit): ask it again with that limit and follow next_cursor.";
 const INSTALLATION_VERSIONS_LIMIT_NOTE: &str = "How many of the installation file's versions the motherbee's config lists (FINDINGS A-198): the newest ones, 1 to 100, 20 without it.";
 const INSTALLATION_VERSIONS_BEFORE_NOTE: &str = "List the versions older than this one: versions_next_before of the answer before, while older versions remain.";
@@ -20951,6 +20954,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "list_ilks" => vec![
             "SY.admin asks the primary's SY.identity, the motherbee's, whatever hive the /hives/{hive} path names: every hive's replica holds the same identities. ILKs come in the order of their ids.",
+            ILK_CHANNELS_AND_IDENTIFIERS_NOTE,
             PAGE_NOTE,
         ],
         "unpublish_artifact" => vec![
@@ -21185,7 +21189,8 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "SY.admin asks the primary's SY.identity, the motherbee's, whatever hive the /hives/{hive} path names: every hive's replica holds the same identities.",
             "The ilk_id path segment must use the prefixed UUID format ilk:<uuid>.",
             "Identity may resolve an old alias ILK to its canonical ILK if an alias mapping exists.",
-            "This lookup is by ILK identifier, not by channel address, node name, or tenant.",
+            "This lookup is by the ILK's id, never by what a person is known by outside (an email, a phone, a Slack user), a channel, a node name or a tenant.",
+            ILK_CHANNELS_AND_IDENTIFIERS_NOTE,
         ],
         "set_ilk_definition" => vec![
             "This mutates the cognitive definition stored on one agent ILK.",
@@ -21196,7 +21201,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "delete_ilk" => vec![
             "MARKS one ILK deleted: hidden from lookups/SHM/listings (list with ?include_deleted=true), reversible with restore_ilk.",
-            "Its keys (channels, node_name, email) stay RESERVED until purge: provisioning/registering them answers ILK_DELETED.",
+            "Its keys (its identifiers, its channels' ids, its node_name) stay RESERVED until purge: whoever writes from one of its identifiers, or registers with one, answers ILK_DELETED, and no other ILK takes one of its channels (ICH_ID_CONFLICT).",
             "Idempotent (already_deleted:true). Refuses a well-known SY system ILK with SYSTEM_ILK_PROTECTED.",
             "Physical removal is purge_ilk, which requires this mark first (the orchestrator's purge teardown does both).",
             VIRTUAL_PERSON_CLOUD_NOTE,
@@ -21204,13 +21209,13 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         "set_ilk_tenant" => vec![
             "A tenant is a cost center: changing it grants and revokes nothing (docs/ilk-tenant-model-v1.md).",
             "People only (a node is born and dies in its tenant): an account from anywhere, a temporary only out of a deleted tenant (INVALID_TENANT_TRANSITION otherwise), which is how a tenant is emptied before its purge. The target must be active and never the root tenant.",
-            "Refused with DUPLICATE_EMAIL when another person in the target holds the same email. Channels keep their scope, so every lookup still resolves; each change writes a history row.",
+            "Refused with DUPLICATE_EMAIL when another person in the target holds the same email. The person's identifiers keep their scope, so every lookup still resolves; each change writes a history row.",
             VIRTUAL_PERSON_CLOUD_NOTE,
         ],
         "restore_ilk" => vec![
             "Undoes delete_ilk: the ILK resolves again with the same keys.",
             "A person comes back even while their tenant is marked, still charged to it; any other ILK answers TENANT_DELETED until its tenant is restored. ILK_NOT_DELETED if it is not marked.",
-            "A virtual person comes back only while its email and channels are its alone in the installation: one another ILK of any tenant holds answers ADDRESS_TAKEN (409), the detail naming the form, never the address; one another marked ILK keeps, ILK_DELETED (409).",
+            "A virtual person comes back only while its identifiers (its email, what its nodes wrote of it) are its alone in every scope: one another ILK holds answers ADDRESS_TAKEN (409), the detail naming the scope, never the identifier; one another marked ILK keeps, ILK_DELETED (409).",
             VIRTUAL_PERSON_CLOUD_NOTE,
         ],
         "set_ilk_works_for" => vec![
@@ -21272,8 +21277,8 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         "update_person" => vec![
             CLOUD_IDENTITY_WRITE_NOTE,
             "Sent to the primary's SY.identity as ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?, emails?}: a registered person's informative data, any of them (INVALID_REQUEST, 400, with none). display_name is text of at most 128 bytes, not blank nor with a control character. phones and emails are each the person's whole list, at most 5, none twice; [] removes them all. SY.identity checks everything before it changes anything.",
-            "Each phone is a channel `phone` of the person in their tenant's scope, which every node reads in the identity SHM (docs/digital-executive-v1-layer-3.md §14, step 2's contract): kept as its digits, with the + when it starts with one, 6 to 15 of them; spaces, dots, hyphens and brackets dropped, anything else INVALID_REQUEST. A number another person of the tenant holds answers ADDRESS_TAKEN (409), one a marked ILK keeps ILK_DELETED (409).",
-            "Each other email (FINDINGS A-503) is a channel `email` of the person in their tenant's scope, where identity's provision finds it, so a mail from it reaches the tenant's nodes as the person: one address, trimmed and lowercased, anything else INVALID_REQUEST. Never the account's email, the Fluxbee Cloud login or the vouched email (INVALID_REQUEST). ADDRESS_TAKEN (409) for an ED's address, another person's Fluxbee Cloud login (a pending signup's included), another person's vouched email of the tenant or another person's email of the tenant; ILK_DELETED (409) while a marked ILK keeps it. A contact of the tenant who wrote first from it (a temporary person) merges into the person, as a registration merges one: their channels move to the person, and the contact's ILK stays an alias of theirs.",
+            "Each phone is a `phone` identifier of the person in their tenant's scope, which every node reads in the identity SHM (docs/digital-executive-v1-layer-3.md §14, step 2's contract): kept as its digits, with the + when it starts with one, 6 to 15 of them; spaces, dots, hyphens and brackets dropped, anything else INVALID_REQUEST. A number another person of the tenant holds answers ADDRESS_TAKEN (409), one a marked ILK keeps ILK_DELETED (409).",
+            "Each other email (FINDINGS A-503) is an `email` identifier of the person in their tenant's scope, where an IO of the tenant finds who writes from it, so a mail from it reaches the tenant's nodes as the person: one address, trimmed and lowercased, anything else INVALID_REQUEST. Never the account's email, the one a registration vouched: a Fluxbee Cloud account's or a registration's in the tenant (INVALID_REQUEST). ADDRESS_TAKEN (409) for an ED's email, another person's Fluxbee Cloud account's (a pending signup's included), another person's registration's email of the tenant or another person's email of the tenant; ILK_DELETED (409) while a marked ILK keeps it. A contact of the tenant who wrote first from it (a temporary person) merges into the person, as a registration merges one: their identifiers move to the person, and the contact's ILK stays an alias of theirs.",
             "Never the account's email, the key of the person's account: the request has no field for it, and SY.identity refuses any field it does not take (INVALID_REQUEST).",
             "The answer is {status, ilk_id, display_name, phones, emails}, as they stand after the change, and merged_from, the contacts merged, when there were any.",
             "404 ILK_NOT_FOUND (no active ILK with that id), 400 INVALID_ILK_TYPE (not a person), 409 ILK_TENANT_MISMATCH (a person of another tenant), 403 PERSON_IS_AN_ED (an ED, whose name, surname and email are born once).",
@@ -21281,15 +21286,15 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "create_virtual_person" => vec![
             "A virtual person is a human ILK marked virtual: a Digital Executive (docs/digital-executive-v1-design.md §3). It is created only this way, by the primary's SY.identity (ILK_CREATE_VIRTUAL, which takes it from SY.admin alone), never by a registration or a provision.",
-            "It is born with its registration complete, charged to tenant_id, with display_name and an optional company_name, and with no channels but its email. The tenant must exist, be active, and never be the root one: INVALID_TENANT (404) for one SY.identity does not hold, TENANT_DELETED, TENANT_PENDING or TENANT_SUSPENDED (409), or TENANT_ROOT_NOT_REGISTRABLE (403) otherwise; a display_name or company_name over 128 bytes answers INVALID_REQUEST.",
-            "An optional email (docs/digital-executive-v1-stage-4.md §1.1) identifies the person: SY.identity trims and lowercases it and refuses another shape (one @ between a local part and a domain with a dot, no spaces, at most 256 bytes) with INVALID_REQUEST. It must be the person's alone in the installation: ADDRESS_TAKEN (409) when another ILK holds it as an ED's address, a Fluxbee Cloud login, a vouched email or an email channel of any tenant, ILK_DELETED (409) while a marked ILK keeps it. SY.identity keeps it as the person's vouched email and as its email channel in the installation's scope, which the IO that works for it as its channel takes over when it registers its address.",
+            "It is born with its registration complete, charged to tenant_id, with display_name and an optional company_name, with no channel, and with no identifier but its email. The tenant must exist, be active, and never be the root one: INVALID_TENANT (404) for one SY.identity does not hold, TENANT_DELETED, TENANT_PENDING or TENANT_SUSPENDED (409), or TENANT_ROOT_NOT_REGISTRABLE (403) otherwise; a display_name or company_name over 128 bytes answers INVALID_REQUEST.",
+            "An optional email (docs/digital-executive-v1-stage-4.md §1.1) identifies the person: SY.identity trims and lowercases it and refuses another shape (one @ between a local part and a domain with a dot, no spaces, at most 256 bytes) with INVALID_REQUEST. It must be the person's alone in the installation: ADDRESS_TAKEN (409) when another ILK holds it in any scope (another ED's, a Fluxbee Cloud account's, a person's of any tenant), ILK_DELETED (409) while a marked ILK keeps it. SY.identity keeps it once, as the person's `email` identifier in the installation's scope (source registration), so whoever writes to it reaches the ED from any tenant; its mailbox's channel is its IO's to write when it connects (docs/ich-and-identifiers-v1.md §4, §5).",
             "The answer is {status, ilk_id, tenant_id, virtual: true}, and the email when one was given; get_ilk and list_ilks show virtual.",
-            "In this stage for the operator's tests: the operator's HTTP API and Archi, never Fluxbee Cloud. Remove one with delete_ilk, then purge_ilk.",
+            "The operator's HTTP API, Archi, and SY.deploy@motherbee for the step of an ED's birth (cd_deploy, which is how Fluxbee Cloud gets an ED); never Fluxbee Cloud itself. Remove one with delete_ilk, then purge_ilk.",
             "An optional ilk_id (ilk:<uuid>) names the person's ILK, minted by the caller (docs/digital-executive-v1-stage-2.md §1.3): with it the creation is idempotent, an active virtual person with that id, the same tenant, the same names and the same email (none being the same as none) answering ok with it, and any other holder of the id answers ILK_ID_TAKEN (409). The answer is the same whether SY.identity created the person or found it.",
-            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant and any merge into it: each answers ILK_VIRTUAL. Its email is its alone: Cloud's register_human with it, and any person's registration with it in any tenant, answer ADDRESS_TAKEN from SY.identity, and nothing is made or merged. It takes a channel only from an IO whose ILK works for it as its channel, in the installation's scope; any other caller's ILK_ADD_CHANNEL answers NOT_ITS_CHANNEL.",
+            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant and any merge into it: each answers ILK_VIRTUAL. Its email is its alone: Cloud's register_human with it, and any person's registration with it in any tenant, answer ADDRESS_TAKEN from SY.identity, and nothing is made or merged. It takes a channel only from a node whose ILK works for it as its channel, which writes with it the ED's own identifier on that medium when its login proved one (a Slack workspace and user), in the installation's scope; any other caller's ILK_ADD_CHANNEL on it answers NOT_ITS_CHANNEL.",
         ],
         "purge_ilk" => vec![
-            "Final: removes the ILK row, its ICHs and aliases; replicas get IlkDelete deltas.",
+            "Final: removes the ILK row, its channels, its identifiers and its aliases; replicas get IlkDelete deltas.",
             "Requires the ILK to be marked first (ILK_NOT_DELETED otherwise). The operator's: SY.admin's HTTP API, Archi's SCMD, or a plan Archi stages and the operator confirms; never Fluxbee Cloud, which only marks and restores.",
             "A system ILK is refused (SYSTEM_ILK_PROTECTED) unless it is retired: its hive removed (retire_hive_ilks) or its node no longer run by the release (FINDINGS A-191). Purge a retired one only on the operator's word and when it made no history; otherwise it stays retired.",
             PAGES_LEFT_UP_NOTE,
@@ -21303,7 +21308,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Undoes delete_tenant: the tenant comes back as it was, since nobody in it was marked.",
         ],
         "purge_tenant" => vec![
-            "Final: removes the tenant, the ILKs marked in it and the channels other ILKs hold in its scope. Requires the tenant to be marked first (TENANT_NOT_DELETED otherwise).",
+            "Final: removes the tenant, the ILKs marked in it and the identifiers other ILKs hold in its scope (the answer's dropped_identifiers). Requires the tenant to be marked first (TENANT_NOT_DELETED otherwise).",
             "Refused while people are charged to it (TENANT_HAS_PEOPLE: charge them elsewhere first), while SY.vault still holds secrets of the tenant (TENANT_HAS_SECRETS, keys listed), node identities remain or it sponsors tenants. The operator's: SY.admin's HTTP API, Archi's SCMD, or a plan Archi stages and the operator confirms; never Fluxbee Cloud, which only marks and restores.",
             PAGES_LEFT_UP_NOTE,
             "pages_left_up names the tenant's pages (tenant_id: its publisher's tenant when it published).",
@@ -21660,8 +21665,8 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "409 BUSY (payload.retryable true) while another exposure change holds the exposures' lock, one of Fluxbee Cloud's or another close: nothing was read or changed, ask again once it has answered. 500 RECORD_FAILED when the exposures registry could not be read at SY.admin's start: nothing was changed, and SY.admin pushes SY.web empty sets meanwhile; the operator removes the file, never repairs it, then restarts SY.admin.",
         ],
         "cd_deploy" => vec![
-            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 6), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
+            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address against its own deployments), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
+            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 6), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free. Another deployment's is refused at once (ADDRESS_TAKEN); SY.deploy reads no address in identity (docs/ich-and-identifiers-v1.md §5.6), so one another ILK holds there (another ED's, a Fluxbee Cloud account's, a person's of any tenant) is refused by SY.identity when the person is made: the order was accepted, and the deployment fails at that step with identity's code (ADDRESS_TAKEN, or ILK_DELETED while a marked ILK keeps it). Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
             "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first).",
             "A connection's own credential may come after its order: the tenant need not hold its key (no CREDENTIAL_MISSING for it), which is reserved for its IO with no value (vault_list's has_value false); the IO waits for it (waiting_credential) and connects once a put_token of the credential's resource_type gives it its value. A key of that name of another resource_type answers RESOURCE_TYPE_MISMATCH (409) before anything, payload.blank naming the blank. Every other key the blanks name must be in the tenant's vault with a value (CREDENTIAL_MISSING).",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
@@ -25876,8 +25881,8 @@ fn identity_command_hive(admin_hive: &str) -> String {
 /// §1.2): the tenant the person is charged to, its display name and its company's, if any, the
 /// ILK it is born with, if the caller minted one (docs/digital-executive-v1-stage-2.md §1.3), and
 /// the email that identifies it, if any (docs/digital-executive-v1-stage-4.md §1.1). A virtual
-/// person takes no other channel at its birth, so a field beyond these five is refused, never
-/// dropped. SY.identity decides the rest: the tenant (never the root one), its state, the names'
+/// person takes no channel and no other identifier at its birth, so a field beyond these five is
+/// refused, never dropped. SY.identity decides the rest: the tenant (never the root one), its state, the names'
 /// limits, the id's form, whether another ILK holds it (ILK_ID_TAKEN), the email's shape, and
 /// whether another ILK holds that address (ADDRESS_TAKEN).
 fn virtual_person_request(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -34536,63 +34541,64 @@ mod tests {
         assert!(authorize_channel_command(Some(CLOUD_DOOR_NODE), CLOUD_DOOR_NODE).is_err());
     }
 
-    fn ich_option(
+    /// A channel as identity's shared memory gives it: of type `http`, operated by `node`.
+    fn identity_channel(
         ich_id: &str,
-        owner_l2_name: Option<&str>,
+        node: &str,
         enabled: bool,
-    ) -> fluxbee_sdk::identity::IdentityIchOption {
-        fluxbee_sdk::identity::IdentityIchOption {
+    ) -> fluxbee_sdk::identity::IdentityChannel {
+        fluxbee_sdk::identity::IdentityChannel {
             ich_id: ich_id.to_string(),
             channel_type: "http".to_string(),
-            address: "addr".to_string(),
-            scope: "tnt:00000000-0000-0000-0000-000000000001".to_string(),
-            is_primary: false,
-            owner_l2_name: owner_l2_name.map(ToString::to_string),
+            ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440000".to_string(),
+            node: node.to_string(),
             enabled,
-            ilks: Vec::new(),
         }
     }
 
-    /// SY.cloud's door channel, the one `publish_cloud_endpoint` opens: its type `cloud` and its
-    /// address `door`, owned by `CLOUD_DOOR_NODE` and enabled. Another channel it owns (an
-    /// account's `cloud` email, or another type), the same channel of another owner (the old
-    /// IO.cloud's, an SY.cloud on another hive) or a disabled one is not the door.
+    /// SY.cloud's door channel, the one `publish_cloud_endpoint` opens: the channel whose id comes
+    /// from `(cloud, door)`, operated by `CLOUD_DOOR_NODE` and enabled. Another channel it
+    /// operates, another node's channel of that type (an SY.cloud on another hive), that id in
+    /// another node's hands, or a disabled one is not the door.
     #[test]
     fn the_cloud_door_ich_is_sy_clouds_cloud_door_channel() {
-        let channel = |ich: &str, owner: &str, channel_type: &str, address: &str, enabled: bool| {
-            fluxbee_sdk::identity::IdentityIchOption {
+        let door_id = fluxbee_sdk::stable_ich_id(CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME)
+            .expect("the door's id");
+        let channel = |ich: &str, node: &str, channel_type: &str, enabled: bool| {
+            fluxbee_sdk::identity::IdentityChannel {
                 channel_type: channel_type.to_string(),
-                address: address.to_string(),
-                ..ich_option(ich, Some(owner), enabled)
+                ..identity_channel(ich, node, enabled)
             }
         };
-        let door = channel("ich:door", CLOUD_DOOR_NODE, "cloud", "door", true);
+        let door = channel(&door_id, CLOUD_DOOR_NODE, "cloud", true);
         let others = vec![
             channel(
-                "ich:email",
+                "ich:550e8400-e29b-41d4-a716-446655440001",
                 CLOUD_DOOR_NODE,
-                "cloud",
-                "someone@acme.com",
+                "http",
                 true,
             ),
-            channel("ich:http", CLOUD_DOOR_NODE, "http", "door", true),
-            channel("ich:old", "IO.cloud@motherbee", "cloud", "door", true),
-            channel("ich:worker", "SY.cloud@worker1", "cloud", "door", true),
+            channel(
+                "ich:550e8400-e29b-41d4-a716-446655440002",
+                "SY.cloud@worker1",
+                "cloud",
+                true,
+            ),
         ];
         let with_door = others.iter().cloned().chain([door]).collect::<Vec<_>>();
-        assert_eq!(
-            resolve_cloud_door_ich(with_door),
-            Ok("ich:door".to_string())
-        );
+        assert_eq!(resolve_cloud_door_ich(with_door), Ok(door_id.clone()));
         let none = resolve_cloud_door_ich(others.clone()).expect_err("no door");
         assert!(
             none.contains("SY.cloud@motherbee has no door channel (cloud, door)"),
             "{none}"
         );
+        let anothers = vec![channel(&door_id, "IO.cloud@motherbee", "cloud", true)];
+        let not_its = resolve_cloud_door_ich(anothers).expect_err("another node's");
+        assert!(not_its.contains("has no door channel"), "{not_its}");
         let disabled = others
             .iter()
             .cloned()
-            .chain([channel("ich:door", CLOUD_DOOR_NODE, "cloud", "door", false)])
+            .chain([channel(&door_id, CLOUD_DOOR_NODE, "cloud", false)])
             .collect::<Vec<_>>();
         let refused = resolve_cloud_door_ich(disabled).expect_err("a disabled door");
         assert!(refused.contains("is disabled"), "{refused}");
@@ -34602,23 +34608,23 @@ mod tests {
     fn externalize_requires_enabled_ich_with_owner() {
         assert_eq!(
             resolve_externalize_owner(
-                vec![ich_option("ich:ok", Some("IO.api.sales@motherbee"), true)],
+                vec![identity_channel("ich:ok", "IO.api.sales@motherbee", true)],
                 "ich:ok"
             )
             .unwrap(),
             "IO.api.sales@motherbee"
         );
         assert!(resolve_externalize_owner(
-            vec![ich_option(
+            vec![identity_channel(
                 "ich:disabled",
-                Some("IO.api.sales@motherbee"),
+                "IO.api.sales@motherbee",
                 false
             )],
             "ich:disabled"
         )
         .is_err());
         assert!(resolve_externalize_owner(
-            vec![ich_option("ich:no-owner", None, true)],
+            vec![identity_channel("ich:no-owner", " ", true)],
             "ich:no-owner"
         )
         .is_err());
@@ -34893,7 +34899,7 @@ mod tests {
             name_resolver: Arc::new(NoDns),
             connected_nodes: Arc::new(|_| Err("no shared memory in the tests".to_string())),
             publisher_tenant: Arc::new(|_, _| Err("no shared memory in the tests".to_string())),
-            channel_options: Arc::new(|_| Err("no shared memory in the tests".to_string())),
+            identity_channels: Arc::new(|_| Err("no shared memory in the tests".to_string())),
             ilk_by_id: Arc::new(|_, _| Err("no shared memory in the tests".to_string())),
             installation_update: installation_update::Updates::load(&state_dir),
         };
@@ -47665,21 +47671,29 @@ mod tests {
         assert_eq!(set.payload["config"], back);
     }
 
-    const CLOUD_ICH: &str = "ich:14b66389-d425-531c-a140-a591d25e8f39";
+    /// The door's ICH: `fluxbee_sdk::stable_ich_id("cloud", "door")`, as SY.cloud computes it.
+    const CLOUD_ICH: &str = "ich:ce77906d-1dab-5fdf-a00a-28f621ab4e3e";
+
+    #[test]
+    fn the_tests_door_ich_is_the_one_the_sdk_computes() {
+        assert_eq!(
+            fluxbee_sdk::stable_ich_id(CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME).expect("an id"),
+            CLOUD_ICH
+        );
+    }
 
     /// SY.cloud's door channel in identity: `(cloud, door)`, on its system ILK, enabled.
-    fn cloud_door_option() -> fluxbee_sdk::identity::IdentityIchOption {
-        fluxbee_sdk::identity::IdentityIchOption {
+    fn cloud_door_channel() -> fluxbee_sdk::identity::IdentityChannel {
+        fluxbee_sdk::identity::IdentityChannel {
             channel_type: "cloud".to_string(),
-            address: "door".to_string(),
-            ..ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)
+            ..identity_channel(CLOUD_ICH, CLOUD_NODE, true)
         }
     }
 
     /// An admin whose identity holds SY.cloud's door channel, CLOUD_ICH.
     fn cloud_door_admin(prefix: &str) -> (AdminContext, fluxbee_sdk::RouterDispatcherTestHarness) {
         let (mut ctx, harness) = opa_test_admin(prefix);
-        ctx.channel_options = Arc::new(|_| Ok(vec![cloud_door_option()]));
+        ctx.identity_channels = Arc::new(|_| Ok(vec![cloud_door_channel()]));
         (ctx, harness)
     }
 
@@ -48584,20 +48598,20 @@ mod tests {
         for (owners, said) in [
             (
                 vec![
-                    ich_option(CLOUD_ICH, Some("IO.cloud@motherbee"), true),
-                    ich_option("ich:other", Some("IO.api.support@worker1"), true),
+                    identity_channel(CLOUD_ICH, "IO.cloud@motherbee", true),
+                    identity_channel("ich:other", "IO.api.support@worker1", true),
                 ],
                 "has no door channel (cloud, door)",
             ),
             (
-                vec![fluxbee_sdk::identity::IdentityIchOption {
+                vec![fluxbee_sdk::identity::IdentityChannel {
                     enabled: false,
-                    ..cloud_door_option()
+                    ..cloud_door_channel()
                 }],
                 "is disabled",
             ),
         ] {
-            ctx.channel_options = Arc::new(move |_| Ok(owners.clone()));
+            ctx.identity_channels = Arc::new(move |_| Ok(owners.clone()));
             let answer =
                 handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }))
                     .await
@@ -48912,7 +48926,7 @@ mod tests {
         prefix: &str,
     ) -> (AdminContext, fluxbee_sdk::RouterDispatcherTestHarness) {
         let (mut ctx, harness) = opa_test_admin(prefix);
-        ctx.channel_options = Arc::new(|_| Ok(vec![cloud_door_option()]));
+        ctx.identity_channels = Arc::new(|_| Ok(vec![cloud_door_channel()]));
         ctx.web = Arc::new(WebRoutes::new(
             Arc::clone(&ctx.exposures),
             Arc::new(|| Ok(CLOUD_EDGE.to_string())),
@@ -52254,8 +52268,9 @@ mod tests {
 
     /// create_virtual_person is an action of the catalog with its route, help and example: a write
     /// the operator confirms, which Archi asks for over the mesh or stages in a plan. Not Fluxbee
-    /// Cloud's in this stage, nor anybody else's on the mesh (docs/digital-executive-v1-stage-1.md
-    /// §1.2). The help of Cloud's person actions names the virtual case.
+    /// Cloud's, nor anybody else's on the mesh but SY.deploy under its own row
+    /// (docs/digital-executive-v1-stage-1.md §1.2). The help of Cloud's person actions names the
+    /// virtual case.
     #[test]
     fn create_virtual_person_is_an_action_of_the_catalog_archi_reaches() {
         let spec = resolve_internal_action_spec("create_virtual_person").expect("registered");
@@ -52292,8 +52307,10 @@ mod tests {
             "human ILK marked virtual",
             "Digital Executive",
             "only this way",
-            "no channels",
-            "operator's tests",
+            "with no channel",
+            "installation's scope",
+            "SY.deploy's for an ED's birth",
+            "never Fluxbee Cloud's",
         ] {
             assert!(summary.contains(words), "{words}: {summary}");
         }

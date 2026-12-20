@@ -48,8 +48,7 @@ use fluxbee_sdk::cloud::{
     admin_action_for_cloud_op, cloud_action_catalog, cloud_deploy_op_params, is_cloud_local_op,
 };
 use fluxbee_sdk::identity::{
-    IdentityIchOption, IdentityIlkAlias, IdentityIlkOption, IdentityShmError,
-    ResolvedIdentityOption,
+    IdentityDirectory, IdentityIlkAlias, IdentityIlkOption, IdentityShmError,
 };
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
@@ -98,23 +97,27 @@ const CLOUD_INBOUND_FAMILY: &str = "user";
 /// decoupled from the inbound-family gate.
 const USER_KIND: &str = "user";
 
-/// The channel type of SY.cloud's door and of a Fluxbee Cloud account's email (`register_human`
-/// provisions it so, installation-wide).
-const CLOUD_CHANNEL_TYPE: &str = fluxbee_sdk::cloud::CLOUD_DOOR_CHANNEL_TYPE;
+/// The channel type of SY.cloud's door, the one channel SY.cloud connects
+/// (`fluxbee_sdk::cloud::CLOUD_DOOR_CHANNEL_TYPE`). No person's identifier has this type: a Fluxbee
+/// Cloud account is its person's `email` identifier (`EMAIL_TYPE`).
+const DOOR_CHANNEL_TYPE: &str = fluxbee_sdk::cloud::CLOUD_DOOR_CHANNEL_TYPE;
 
-/// FROZEN channel identity: the address of SY.cloud's door (`fluxbee_sdk::cloud::CLOUD_DOOR_ADDRESS`),
-/// `(cloud, door)` in the root tenant's scope, the identity of the public URL.
-const DOOR_ADDRESS: &str = fluxbee_sdk::cloud::CLOUD_DOOR_ADDRESS;
+/// FROZEN channel identity: what names SY.cloud's door outside
+/// (`fluxbee_sdk::cloud::CLOUD_DOOR_NAME`). With its type it is the seed of the door's ICH id
+/// (`stable_ich_id("cloud", "door")`), the identity of the public URL; the channel itself holds no
+/// address (docs/ich-and-identifiers-v1.md §5).
+const DOOR_OUTSIDE_NAME: &str = fluxbee_sdk::cloud::CLOUD_DOOR_NAME;
 
 /// How many times SY.cloud tries to register its door channel at start, 2 s apart, before it exits
 /// for systemd to start it again.
 const REGISTER_ATTEMPTS: u32 = 30;
 
-/// The channel type of an ED's email, SY.identity's `EMAIL_CHANNEL` (`src/bin/sy_identity.rs`): an
-/// ED is born with its email as an `email` channel in the installation-wide scope
-/// (`ILK_CREATE_VIRTUAL`), and the channels its IOs add later live there too
-/// (docs/digital-executive-v1-stage-4.md §1.1, §1.2).
-const ED_EMAIL_CHANNEL_TYPE: &str = "email";
+/// The type of an email's identifier, SY.identity's `EMAIL_TYPE` (`src/bin/sy_identity.rs`). The
+/// two emails the whole installation answers for are `email` identifiers in the installation's
+/// scope (`fluxbee_sdk::INSTALLATION_SCOPE`, docs/ich-and-identifiers-v1.md §3.2): the one an ED
+/// is born with (`ILK_CREATE_VIRTUAL`), and a Fluxbee Cloud account's, which `register_human`
+/// provisions there and its registration verifies.
+const EMAIL_TYPE: &str = "email";
 
 /// Who SY.cloud is, and the nodes it answers to: never config (a `node.*_target` a config could
 /// name would point Cloud's relay, put_token's values among it, at another node: FINDINGS A-350).
@@ -201,8 +204,7 @@ async fn main() -> Result<(), DynError> {
         Ok(ich_id) => {
             tracing::info!(
                 ich_id = %ich_id,
-                channel_type = %CLOUD_CHANNEL_TYPE,
-                address = %DOOR_ADDRESS,
+                channel_type = %DOOR_CHANNEL_TYPE,
                 "SY.cloud door channel enabled — ready for admin-driven externalize on SY.edge"
             );
             ich_id
@@ -548,10 +550,11 @@ async fn ensure_own_channel_with_retry(
     ))
 }
 
-/// SY.cloud's door channel in SY.identity, `(cloud, door)` in the root tenant's scope, on its own
-/// system ILK, the one SY.identity seeds from its name: it never provisions an ILK for itself
-/// (docs/io-to-sy-v1.md §2, decisions 5 and 8). Returns the ICH id, the stable identity of the
-/// public URL that `publish_cloud_endpoint` binds to an edge endpoint.
+/// SY.cloud's door channel in SY.identity, the ICH of `(cloud, door)`, on its own system ILK, the
+/// one SY.identity seeds from its name: it never provisions an ILK for itself (docs/io-to-sy-v1.md
+/// §2, decisions 5 and 8). The channel is the node's own, of the ILK that speaks through it, and
+/// holds no address (docs/ich-and-identifiers-v1.md §5). Returns the ICH id, the stable identity
+/// of the public URL that `publish_cloud_endpoint` binds to an edge endpoint.
 async fn ensure_own_channel(
     dispatcher: &Arc<RouterDispatcher>,
     identity_target: &str,
@@ -565,16 +568,15 @@ async fn ensure_own_channel(
         dispatcher,
         &cfg,
         own_ilk,
-        fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-        CLOUD_CHANNEL_TYPE,
-        DOOR_ADDRESS,
+        DOOR_CHANNEL_TYPE,
+        DOOR_OUTSIDE_NAME,
     )
     .await
     .map_err(|e| format!("ensure_own_ich failed: {e}"))?;
     tracing::info!(
         ilk = %own_ilk,
         ich_id = %result.ich_id,
-        owner_l2_name = ?result.owner_l2_name,
+        node = ?result.node,
         enabled = result.enabled,
         "SY.cloud door channel ensured"
     );
@@ -808,18 +810,18 @@ fn copy_optional_field(
 /// tested on plain data (`shm_read_answer`); SY.cloud itself reads its hive's region
 /// (`HiveIdentityShm`).
 trait IdentityShm {
-    /// The ILK that holds `(channel_type, address)` in `scope`, by the region's index (the key
-    /// trimmed and lowercased, as SY.identity writes it).
+    /// The ILK that holds the identifier `(id_type, identifier)` in `scope`, the installation's
+    /// (`fluxbee_sdk::INSTALLATION_SCOPE`) or a tenant's id, by the region's index: the identifier
+    /// taken by its type's rule, its letters' case ignored.
     fn resolve(
         &self,
-        channel_type: &str,
-        address: &str,
+        id_type: &str,
+        identifier: &str,
         scope: &str,
-    ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError>;
-    /// Every active channel, with the ILKs that hold it.
-    fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError>;
-    /// Every active ILK.
-    fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError>;
+    ) -> Result<Option<IdentityIlkOption>, IdentityShmError>;
+    /// The region's people and channels, read at once: every active ILK, the channels nodes
+    /// connect, and each ILK's identifiers.
+    fn directory(&self) -> Result<IdentityDirectory, IdentityShmError>;
     /// The ILKs merged into another while their aliases last (FINDINGS A-507).
     fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError>;
 }
@@ -832,24 +834,15 @@ struct HiveIdentityShm<'a>(&'a str);
 impl IdentityShm for HiveIdentityShm<'_> {
     fn resolve(
         &self,
-        channel_type: &str,
-        address: &str,
+        id_type: &str,
+        identifier: &str,
         scope: &str,
-    ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-        fluxbee_sdk::identity::resolve_identity_option_from_hive_id_strict(
-            self.0,
-            channel_type,
-            address,
-            scope,
-        )
+    ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+        fluxbee_sdk::identity::identifier_holder_from_hive_id(self.0, id_type, identifier, scope)
     }
 
-    fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
-        fluxbee_sdk::identity::list_ich_options_from_hive_id(self.0)
-    }
-
-    fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError> {
-        fluxbee_sdk::identity::list_ilks_from_hive_id(self.0).map(|snapshot| snapshot.ilks)
+    fn directory(&self) -> Result<IdentityDirectory, IdentityShmError> {
+        fluxbee_sdk::identity::read_identity_directory_from_hive_id(self.0)
     }
 
     fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
@@ -857,38 +850,34 @@ impl IdentityShm for HiveIdentityShm<'_> {
     }
 }
 
-/// The ED an email is the address of (FINDINGS A-394): an `email` channel in the
-/// installation-wide scope that a virtual person holds, whatever tenant the ED is charged to. An
-/// ED's email channels live only in that scope (`ILK_CREATE_VIRTUAL`, `add_virtual_channel`), so
-/// one probe of the index finds it. Another holder of such a key (a temporary that an IO of the
-/// root tenant, whose scope it is, provisioned) is no ED and is passed over, as SY.identity's
-/// ILK_PROVISION passes it over (`installation_holder_of`).
-fn ed_by_email(
+/// The one identity an email names for the whole installation (docs/ich-and-identifiers-v1.md
+/// §3.2): the ILK that holds it as an `email` identifier in the installation's scope, whatever
+/// tenant it is charged to. An ED's own email (FINDINGS A-394) and a Fluxbee Cloud account's both
+/// live there, and one key names one ILK, so ONE probe of the index finds either: an ED when the
+/// holder is a virtual person (`is_virtual`), else the account's person, a pending signup while it
+/// is temporary (`is_pending_signup`). An email only a tenant knows someone by (a contact who wrote
+/// in, a person's other email) lives in that tenant's scope and names no account: it is not found.
+///
+/// An email no identifier can be (empty, or past what identity's region holds:
+/// `fluxbee_sdk::canonical_identifier`) names nobody: `None`, not the refusal of its input the
+/// probe would give, which would read as a region that cannot be read.
+fn email_holder(
     identity: &impl IdentityShm,
     email: &str,
 ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
-    Ok(identity
-        .resolve(
-            ED_EMAIL_CHANNEL_TYPE,
-            email,
-            fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-        )?
-        .map(|found| found.ilk)
-        .filter(|ilk| ilk.is_virtual))
+    if fluxbee_sdk::canonical_identifier(EMAIL_TYPE, email).is_none() {
+        return Ok(None);
+    }
+    identity.resolve(EMAIL_TYPE, email, fluxbee_sdk::INSTALLATION_SCOPE)
 }
 
-/// The Fluxbee Cloud account an email belongs to (docs/ilk-tenant-model-v1.md §2.1): the `cloud`
-/// channel in the installation-wide scope, the root tenant's, where `register_human` provisions it,
-/// whatever tenant the person is charged to. One probe of the index.
+/// The Fluxbee Cloud account an email belongs to (docs/ilk-tenant-model-v1.md §2.1): the person
+/// `email_holder` finds, whatever tenant it is charged to. An ED's email names no account.
 fn account_by_email(
     identity: &impl IdentityShm,
     email: &str,
-) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    identity.resolve(
-        CLOUD_CHANNEL_TYPE,
-        email,
-        fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-    )
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+    Ok(email_holder(identity, email)?.filter(|holder| !holder.is_virtual))
 }
 
 /// The answer to a read the identity SHM could not give: never "it does not exist".
@@ -1067,12 +1056,7 @@ fn translate_cloud_op(
             let mut provision = serde_json::Map::new();
             provision.insert("node_name".to_string(), json!(node_name));
             provision.insert("tenant_id".to_string(), json!(tenant_id));
-            for field in [
-                "runtime",
-                "runtime_version",
-                "add_channels",
-                "identity_change_reason",
-            ] {
+            for field in ["runtime", "runtime_version"] {
                 copy_optional_field(params, &mut provision, field);
             }
             if let Some(config) = params.get("config") {
@@ -1087,13 +1071,15 @@ fn translate_cloud_op(
         }
         "get_ilk_details" => {
             // FULL identity read — relayed to SY.admin's `get_ilk` (reads the DB record: all
-            // identification PII + channels + tenant). The FAST existence/subset read is the LOCAL
-            // `get_ilk` (SHM); this is the "give me everything" path. An email selector is
-            // accepted too: `dispatch_cloud_op` pre-resolves email -> ilk_id from the SHM BEFORE
-            // this translation runs, so by the time we get here a valid request always carries
-            // ilk_id (translation stays pure; admin/identity need no email selector). Not
-            // tenant-filtered: a tenant is a cost center, not a boundary
-            // (docs/ilk-tenant-model-v1.md).
+            // identification PII, the tenant, the channels its nodes connect, each `{ich_id,
+            // channel_type, node, enabled}` with no address, and its `identifiers`, a person's
+            // email and phones among them: docs/ich-and-identifiers-v1.md §11.1). The FAST
+            // existence/subset read is the LOCAL `get_ilk` (SHM); this is the "give me
+            // everything" path. An email selector is accepted too: `dispatch_cloud_op`
+            // pre-resolves email -> ilk_id from the SHM BEFORE this translation runs, so by the
+            // time we get here a valid request always carries ilk_id (translation stays pure;
+            // admin/identity need no email selector). Not tenant-filtered: a tenant is a cost
+            // center, not a boundary (docs/ilk-tenant-model-v1.md).
             let ilk_id = match required_string(params, "ilk_id") {
                 Ok(v) => v,
                 Err(_) => {
@@ -1599,11 +1585,11 @@ async fn dispatch_cloud_op(
     let mut params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
     // get_ilk_details accepts an email selector: pre-resolve email -> canonical ilk_id from the
-    // local identity SHM (one probe of the index, `account_by_email`: the installation-wide
-    // account, as the LOCAL `get_ilk` email path finds it), then relay by ilk_id exactly as before.
-    // Admin/identity never learn about the email selector; the translation below stays pure. The
-    // email selects an account only: an ED's email, which `get_ilk` answers too, is none and
-    // answers NOT_FOUND.
+    // local identity SHM (the one probe of the index the LOCAL `get_ilk` email path makes,
+    // `email_holder`: the email's holder in the installation's scope), then relay by ilk_id
+    // exactly as before. Admin/identity never learn about the email selector; the translation
+    // below stays pure. The email selects an account only (`account_by_email`): an ED's email,
+    // which `get_ilk` answers too, is none and answers NOT_FOUND.
     if op == "get_ilk_details" {
         // Exactly-one selector, mirroring the local get_ilk arm: both present is ambiguous
         // (a stale ilk_id next to a fresh email would silently win) — fail loud instead.
@@ -1626,8 +1612,8 @@ async fn dispatch_cloud_op(
                 return cloud_error("params.email must be a valid email address");
             }
             match account_by_email(&HiveIdentityShm(hive_id), &email) {
-                Ok(Some(resolved)) => {
-                    params["ilk_id"] = json!(resolved.ilk.ilk_id);
+                Ok(Some(account)) => {
+                    params["ilk_id"] = json!(account.ilk_id);
                 }
                 // The same answer SY.identity gives by ilk_id.
                 Ok(None) => {
@@ -1864,37 +1850,41 @@ async fn handle_local_cloud_op(
 }
 
 /// The SHM subset of one ilk returned by the fast reads (get_ilk / list_ilks). The full
-/// `identification` PII + channels live behind the `get_ilk_details` relay, not in this SHM view.
-/// `pending` holds the pending signups (see `pending_signups`). `virtual` is the identity SHM's
-/// flag (FINDINGS A-396): `true` for an ED, a virtual person, and `false` for anyone else. It is
-/// always there, as `pending_signup` is, so Cloud tells an ED from a person by it, and both from
-/// an older SY.cloud's answer, which has no `virtual`.
-fn ilk_shm_subset(i: &IdentityIlkOption, pending: &std::collections::HashSet<String>) -> Value {
+/// `identification` PII, the channels and the identifiers live behind the `get_ilk_details` relay,
+/// not in this SHM view. `pending_signup` is whether it is a pending signup (`is_pending_signup`).
+/// `virtual` is the identity SHM's flag (FINDINGS A-396): `true` for an ED, a virtual person, and
+/// `false` for anyone else. It is always there, as `pending_signup` is, so Cloud tells an ED from
+/// a person by it, and both from an older SY.cloud's answer, which has no `virtual`.
+fn ilk_shm_subset(i: &IdentityIlkOption, pending_signup: bool) -> Value {
     json!({
         "ilk_id": i.ilk_id,
         "ilk_type": i.ilk_type,
         "registration_status": i.registration_status,
         "tenant_id": i.tenant_id,
         "display_name": i.display_name,
-        "pending_signup": pending.contains(&i.ilk_id),
+        "pending_signup": pending_signup,
         "virtual": i.is_virtual,
     })
 }
 
-/// The pending signups, as SY.identity defines them: a temporary person holding a Fluxbee Cloud
-/// account's key, the `cloud` channel in the installation-wide scope (the root tenant's). Nobody
-/// finished registering them; the next `register_human` of that email takes one over
-/// (docs/ilk-tenant-model-v1.md D11).
-fn pending_signups(options: &[IdentityIchOption]) -> std::collections::HashSet<String> {
-    options
-        .iter()
-        .filter(|option| {
-            option.channel_type == CLOUD_CHANNEL_TYPE && fluxbee_sdk::is_root_tenant(&option.scope)
+/// A temporary person: what a pending signup is, with the email it was born with.
+fn is_temporary_person(ilk: &IdentityIlkOption) -> bool {
+    ilk.ilk_type == "human" && ilk.registration_status == "temporary"
+}
+
+/// Whether `ilk` is a pending signup, as SY.identity defines one (`is_pending_signup` there): a
+/// temporary person holding an `email` identifier in the installation's scope, the one a Fluxbee
+/// Cloud signup is born with (`register_human`'s provision). Nobody finished registering them;
+/// the next `register_human` of that email takes one over (docs/ilk-tenant-model-v1.md D11). A
+/// contact who wrote in from an email holds it in their tenant's scope, and is none.
+fn is_pending_signup(directory: &IdentityDirectory, ilk: &IdentityIlkOption) -> bool {
+    is_temporary_person(ilk)
+        && directory.identifiers_of(&ilk.ilk_id).iter().any(|held| {
+            held.id_type.eq_ignore_ascii_case(EMAIL_TYPE)
+                && held
+                    .scope
+                    .eq_ignore_ascii_case(fluxbee_sdk::INSTALLATION_SCOPE)
         })
-        .flat_map(|option| option.ilks.iter())
-        .filter(|ilk| ilk.ilk_type == "human" && ilk.registration_status == "temporary")
-        .map(|ilk| ilk.ilk_id.clone())
-        .collect()
 }
 
 /// FAST SY.cloud-LOCAL identity reads served straight from the local identity SHM (SY.cloud
@@ -1927,42 +1917,33 @@ fn shm_read_answer(
     envelope_tenant: Option<&Value>,
     op: &str,
 ) -> Value {
-    // Which people are pending signups, for the summaries the reads below answer.
-    let pending = if matches!(op, "get_ilk" | "list_ilks") {
-        match identity.channels() {
-            Ok(options) => pending_signups(&options),
-            Err(err) => return identity_shm_unavailable(err),
-        }
-    } else {
-        std::collections::HashSet::new()
-    };
     match op {
         "get_ilk" => {
-            // Two selectors, exactly one: params.ilk_id (canonical id), or params.email, the
-            // address of an ED's `email` channel or of an account's `cloud` channel (register_human
-            // provisions it that way): `get_ilk_by_email`.
+            // Two selectors, exactly one: params.ilk_id (canonical id), or params.email, an ED's
+            // own email or a Fluxbee Cloud account's (register_human provisions it), each an
+            // `email` identifier in the installation's scope: `get_ilk_by_email`.
             let ilk_id = optional_trimmed(params, "ilk_id");
             let email = optional_trimmed(params, "email");
             match (ilk_id, email) {
                 // By id: any ilk, whatever tenant it is charged to. A tenant is a cost center,
-                // not a boundary (docs/ilk-tenant-model-v1.md); the subset says which one.
-                (Some(ilk_id), None) => match identity.ilks() {
-                    Ok(ilks) => {
-                        let found = ilks.iter().find(|i| i.ilk_id == ilk_id);
+                // not a boundary (docs/ilk-tenant-model-v1.md); the subset says which one. The
+                // directory is one read: the ILK, and its identifiers for `pending_signup`.
+                (Some(ilk_id), None) => match identity.directory() {
+                    Ok(directory) => {
+                        let ilk = directory
+                            .ilks
+                            .iter()
+                            .find(|ilk| ilk.ilk_id == ilk_id)
+                            .map(|ilk| ilk_shm_subset(ilk, is_pending_signup(&directory, ilk)));
                         json!({
                             "status": "ok",
                             "op": "get_ilk",
-                            "result": {
-                                "exists": found.is_some(),
-                                "ilk": found.map(|ilk| ilk_shm_subset(ilk, &pending)),
-                            },
+                            "result": { "exists": ilk.is_some(), "ilk": ilk },
                         })
                     }
                     Err(err) => identity_shm_unavailable(err),
                 },
-                (None, Some(email)) => {
-                    get_ilk_by_email(identity, &email, envelope_tenant, &pending)
-                }
+                (None, Some(email)) => get_ilk_by_email(identity, &email, envelope_tenant),
                 _ => cloud_error(
                     "get_ilk requires exactly one of params.ilk_id (ilk:<uuid>) or params.email (by email the envelope tenant_id is optional)",
                 ),
@@ -1976,25 +1957,24 @@ fn shm_read_answer(
             // A contact merged into a person (a registration's merge, `update_person`'s) is no
             // longer one of the tenant's people: its record, a nameless temporary, stays in the
             // region until its alias ends, and SY.identity's listings leave it out meanwhile
-            // (FINDINGS A-507). The aliases are read after the ILKs, so a merge between the two
-            // reads still leaves it out.
-            let ilks = identity.ilks().and_then(|ilks| {
+            // (FINDINGS A-507). The aliases are read after the directory (the ILKs, and their
+            // identifiers for `pending_signup`), so a merge between the two reads still leaves
+            // it out.
+            let read = identity.directory().and_then(|directory| {
                 let merged: std::collections::HashSet<String> = identity
                     .aliases()?
                     .into_iter()
                     .map(|alias| alias.old_ilk_id)
                     .collect();
-                Ok(ilks
-                    .into_iter()
-                    .filter(|ilk| !merged.contains(&ilk.ilk_id))
-                    .collect::<Vec<_>>())
+                Ok((directory, merged))
             });
-            match ilks {
-                Ok(ilks) => {
-                    let ilks: Vec<Value> = ilks
+            match read {
+                Ok((directory, merged)) => {
+                    let ilks: Vec<Value> = directory
+                        .ilks
                         .iter()
-                        .filter(|i| i.tenant_id == tenant_id)
-                        .map(|ilk| ilk_shm_subset(ilk, &pending))
+                        .filter(|ilk| ilk.tenant_id == tenant_id && !merged.contains(&ilk.ilk_id))
+                        .map(|ilk| ilk_shm_subset(ilk, is_pending_signup(&directory, ilk)))
                         .collect();
                     json!({
                         "status": "ok",
@@ -2009,27 +1989,25 @@ fn shm_read_answer(
     }
 }
 
-/// `get_ilk` by `params.email`: `{exists, ilk}`, one identity at most (FINDINGS A-399). What it
-/// finds, in this order (`email_holder`):
-/// 1. An ED's email (FINDINGS A-394, `ed_by_email`), whatever tenant the ED is charged to, as by
-///    id: Cloud asks before it sends a proof code, which an ED's mailbox would hand to its
-///    conscious. The subset says so (`virtual: true`). SY.identity keeps an email from being both
-///    an ED's and a Fluxbee Cloud login (`check_address_free` at the ED's birth,
-///    `check_email_not_an_eds` at a signup); were both ever found, the ED answers alone: the
-///    address's mailbox is the ED's, so a code sent there reaches it whoever holds the login, and
-///    SY.identity's ILK_PROVISION looks for an ED's address first too (`installation_holder_of`).
-/// 2. The Fluxbee Cloud account (`account_by_email`): the `cloud` channel in the installation-wide
-///    scope, whatever tenant the person is charged to.
-/// 3. Nothing: `exists: false`.
+/// `get_ilk` by `params.email`: `{exists, ilk}`, one identity at most (FINDINGS A-399): the one
+/// holder of the email in the installation's scope (`email_holder`, one probe), or none
+/// (`exists: false`). What the holder is, the subset says:
+/// - An ED (`virtual: true`), whose own email it is (FINDINGS A-394), whatever tenant the ED is
+///   charged to, as by id: Cloud asks before it sends a proof code, which an ED's mailbox would
+///   hand to its conscious. An email is never both an ED's and a Fluxbee Cloud account's: one key
+///   names one ILK, and SY.identity refuses each to the other (`check_identifier_free` at the ED's
+///   birth, `check_email_not_an_eds` at a signup).
+/// - The Fluxbee Cloud account's person (`virtual: false`), whatever tenant it is charged to:
+///   `pending_signup: true` while it is temporary (found by the very email a signup is born with,
+///   a temporary person is a pending signup: `is_pending_signup`).
 ///
 /// A tenant at the envelope root is optional, checked as every op's (`claimed_tenant`), and changes
-/// nothing in the answer. The resolvers trim and lowercase the email, as the provisions did. A read
-/// of the SHM that fails answers `IDENTITY_SHM_UNAVAILABLE`, never `exists: false`.
+/// nothing in the answer. The probe trims the email and ignores its letters' case, as SY.identity
+/// does. A read of the SHM that fails answers `IDENTITY_SHM_UNAVAILABLE`, never `exists: false`.
 fn get_ilk_by_email(
     identity: &impl IdentityShm,
     email: &str,
     envelope_tenant: Option<&Value>,
-    pending: &std::collections::HashSet<String>,
 ) -> Value {
     if !email.contains('@') || email.len() < 3 {
         return cloud_error("params.email must be a valid email address");
@@ -2042,7 +2020,7 @@ fn get_ilk_by_email(
         }
     }
     let ilk = match email_holder(identity, email) {
-        Ok(holder) => holder.map(|ilk| ilk_shm_subset(&ilk, pending)),
+        Ok(holder) => holder.map(|ilk| ilk_shm_subset(&ilk, is_temporary_person(&ilk))),
         Err(err) => return identity_shm_unavailable(err),
     };
     json!({
@@ -2052,35 +2030,14 @@ fn get_ilk_by_email(
     })
 }
 
-/// The one identity an email names, in the order `get_ilk_by_email` gives: the ED whose address
-/// it is, else the installation-wide account, else none.
-fn email_holder(
-    identity: &impl IdentityShm,
-    email: &str,
-) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
-    if let Some(ed) = ed_by_email(identity, email)? {
-        return Ok(Some(ed));
-    }
-    Ok(account_by_email(identity, email)?.map(|account| account.ilk))
-}
-
 /// An account that already exists answers here, with no frontdesk handoff and nothing created: a
-/// complete person holds the email (charging them to another tenant is `set_ilk_tenant`), or a
-/// person registered into the root tenant before 0.1.54 does, whom the operator must reassign or
-/// purge first. A temporary goes on to the frontdesk: SY.identity has already charged it to the
-/// requesting tenant.
+/// complete person holds the email (charging them to another tenant is `set_ilk_tenant`). Their
+/// tenant is never the root one: nobody registers there, and nobody is charged there later
+/// (SY.identity's ILK_REGISTER and ILK_SET_TENANT both refuse it). A temporary goes on to the
+/// frontdesk: SY.identity has already charged it to the requesting tenant.
 fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
     if outcome.created || outcome.registration_status != "complete" {
         return None;
-    }
-    if outcome.tenant_id.as_deref() == Some(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID) {
-        return Some(json!({
-            "status": "error",
-            "op": "register_human",
-            "ilk_id": outcome.ilk_id,
-            "error_code": "ACCOUNT_IN_ROOT_TENANT",
-            "error_detail": "this email's account is charged to the root tenant; the operator must reassign or purge it",
-        }));
     }
     Some(json!({
         "status": "ok",
@@ -2094,17 +2051,17 @@ fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
     }))
 }
 
-/// A provision SY.identity refused keeps its code (an ambiguous email, a reserved channel, a
-/// deleted person, a Digital Executive's email: FINDINGS A-378); anything else is the identity
-/// service being unreachable.
+/// A provision SY.identity refused keeps its code: a deleted person or tenant, a Digital
+/// Executive's email or a phone another person holds (`ADDRESS_TAKEN`: FINDINGS A-378, A-495), or
+/// an email that is not one address (`INVALID_REQUEST`: SY.identity's rule for a signup's email is
+/// stricter than this node's gate, and its reason says what an email takes). Anything else is the
+/// identity service being unreachable.
 fn provision_error_reply(err: &IdentityError) -> Value {
     const PASSED_THROUGH: &[&str] = &[
-        "ACCOUNT_AMBIGUOUS",
         "ILK_DELETED",
         "TENANT_DELETED",
-        "CLOUD_CHANNEL_RESERVED",
-        "INVALID_SCOPE",
         "ADDRESS_TAKEN",
+        "INVALID_REQUEST",
     ];
     // `provision rejected: CODE`, or `provision rejected: CODE: why` (A-495: a phone another
     // person holds and an ED's email are both ADDRESS_TAKEN, and the why tells them apart).
@@ -2194,9 +2151,10 @@ fn parse_register_human_request(payload: &Value) -> Result<RegisterHumanRequest,
             "register_human cannot register a person into the root tenant",
         ));
     }
-    // The email is the person's account key, in the whole hive: the handler provisions its `cloud`
-    // channel installation-wide, so one email is one account. Require a real address so a bare
-    // token can never collide with SY.cloud's own channel keys.
+    // The email is the person's account key, in the whole hive: the handler provisions it as their
+    // `email` identifier in the installation's scope, so one email is one account. An address is
+    // required here; whether it is one address is SY.identity's rule, the stricter one, and its
+    // refusal reaches Cloud as INVALID_REQUEST with the reason (`provision_error_reply`).
     let Some(email) = handoff
         .get("subject")
         .and_then(|s| s.get("email"))
@@ -2277,8 +2235,9 @@ fn check_handoff_subject(subject: &Value) -> Result<(), String> {
             return Err(format!("params.subject.{field} must be a string"));
         }
     }
-    // A phone is the key of the person's `phone` channel: one that is no phone is refused here,
-    // before anything is created, not at the frontdesk, whose codes carry no reason (A-495).
+    // A phone becomes one of the person's identifiers, by `phone_key`: one that is no phone is
+    // refused here, before anything is created, not at the frontdesk, whose codes carry no reason
+    // (A-495).
     if let Some(phone) = subject
         .get("phone")
         .and_then(Value::as_str)
@@ -2348,17 +2307,19 @@ async fn handle_register_human(
         Err(error) => return error,
     };
 
-    // (1) Provision the person's account: the `cloud` channel (the email) in the installation-wide
-    // scope, so one email is one account, and the person charged to the requesting tenant
-    // (docs/ilk-tenant-model-v1.md §2.1).
+    // (1) Provision the person's account, a signup: their email, an `email` identifier in the
+    // installation's scope, so one email is one account, and the person charged to the requesting
+    // tenant (docs/ilk-tenant-model-v1.md §2.1, docs/ich-and-identifiers-v1.md §3.2). SY.identity
+    // takes a provision in that scope from this node alone, and answers the ILK that holds the
+    // email there, or a new temporary person born with it.
     let cfg = IdentityProvisionConfig {
         target: state.node.identity_target.clone(),
         timeout: Duration::from_secs(10),
     };
     let input = ProvisionInput {
-        channel_type: CLOUD_CHANNEL_TYPE.to_string(),
-        address: email,
-        scope: fluxbee_sdk::DEFAULT_ROOT_TENANT_ID.to_string(),
+        id_type: EMAIL_TYPE.to_string(),
+        identifier: email,
+        scope: fluxbee_sdk::INSTALLATION_SCOPE.to_string(),
         tenant_id,
         ilk_type: "human".to_string(),
         phone,
@@ -2539,6 +2500,7 @@ fn register_human_reply(temp_ilk: &str, structured: &serde_json::Map<String, Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluxbee_sdk::identity::PersonIdentifier;
     use fluxbee_sdk::managed_control_plane::ManagedNodeLifecycleState;
     use std::path::PathBuf;
     use sy_common::cloud_config::MISSING_EDGE_NODE;
@@ -4482,14 +4444,7 @@ mod tests {
         assert_eq!(reply["existing"], true);
         assert_eq!(reply["tenant_id"], tenant);
         assert_eq!(reply["registration_status"], "complete");
-        // Charged to the root tenant (registered before 0.1.54): the operator first.
-        let reply = existing_account_reply(&outcome(
-            false,
-            "complete",
-            fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-        ))
-        .expect("refused");
-        assert_eq!(reply["error_code"], "ACCOUNT_IN_ROOT_TENANT");
+        assert_eq!(reply["status"], "ok");
         // New, or a temporary: on to the frontdesk.
         assert!(existing_account_reply(&outcome(true, "temporary", tenant)).is_none());
         assert!(existing_account_reply(&outcome(false, "temporary", tenant)).is_none());
@@ -4497,11 +4452,29 @@ mod tests {
 
     #[test]
     fn a_refused_account_keeps_its_code() {
-        for code in ["ACCOUNT_AMBIGUOUS", "ADDRESS_TAKEN"] {
+        for code in [
+            "ILK_DELETED",
+            "TENANT_DELETED",
+            "ADDRESS_TAKEN",
+            "INVALID_REQUEST",
+        ] {
             let reply =
                 provision_error_reply(&IdentityError::Other(format!("provision rejected: {code}")));
             assert_eq!(reply["error_code"], code);
         }
+        // An email SY.identity's signup refuses as not one address: its reason goes along, and
+        // Cloud does not send the request again, as it would on IDENTITY_UNAVAILABLE.
+        let reply = provision_error_reply(&IdentityError::Other(
+            "provision rejected: INVALID_REQUEST: email must be one address: a local part, one @ \
+             and a domain with a dot, with no spaces, at most 256 bytes"
+                .to_string(),
+        ));
+        assert_eq!(reply["error_code"], "INVALID_REQUEST");
+        assert_eq!(
+            reply["error_detail"],
+            "SY.identity refused the account: INVALID_REQUEST: email must be one address: a local \
+             part, one @ and a domain with a dot, with no spaces, at most 256 bytes"
+        );
         // A-495: identity's reason goes along, and tells a phone from an ED's email.
         let reply = provision_error_reply(&IdentityError::Other(
             "provision rejected: ADDRESS_TAKEN: the phone +541155550101 is another person's of the tenant"
@@ -4553,105 +4526,99 @@ mod tests {
         }
     }
 
-    /// One channel as the identity SHM lists it (its address lowercased), held by `ilk`.
-    fn shm_channel(
-        channel_type: &str,
-        address: &str,
-        scope: &str,
-        ilk: IdentityIlkOption,
-    ) -> IdentityIchOption {
-        IdentityIchOption {
-            ich_id: format!("ich:{}", uuid::Uuid::new_v4()),
-            channel_type: channel_type.to_string(),
-            address: address.to_string(),
+    /// The installation's scope, where an ED's own email and a Fluxbee Cloud account's live.
+    const INSTALLATION: &str = fluxbee_sdk::INSTALLATION_SCOPE;
+
+    /// One identifier as the identity SHM lists it: of `id_type`, in `scope` (`INSTALLATION`, or a
+    /// tenant's id), as a registration wrote it.
+    fn shm_identifier(id_type: &str, identifier: &str, scope: &str) -> PersonIdentifier {
+        PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
             scope: scope.to_string(),
-            is_primary: false,
-            owner_l2_name: None,
-            enabled: false,
-            ilks: vec![ilk],
+            source: fluxbee_sdk::IDENTIFIER_SOURCE_REGISTRATION.to_string(),
+            written_at_ms: 1_765_700_000_000,
         }
     }
 
-    /// The identity SHM as plain data: its channels, each with the ILK that holds it. `resolve`
-    /// answers as the region's index does: the key trimmed and lowercased, its holder.
-    struct FakeIdentityShm(Vec<IdentityIchOption>);
+    /// The identity SHM as plain data: its directory (the ILKs, the channels nodes connect and
+    /// each ILK's identifiers) and the ILKs merged into others while their aliases last, whose
+    /// records the region keeps among its ILKs until each alias ends. `resolve` answers as the
+    /// region's strict reader does: the SDK's own lookup over the directory, the identifier by its
+    /// type's rule and its letters' case ignored, and an identifier no key can be refused as an
+    /// input.
+    #[derive(Default)]
+    struct FakeIdentityShm {
+        directory: IdentityDirectory,
+        aliases: Vec<IdentityIlkAlias>,
+    }
+
+    impl FakeIdentityShm {
+        /// With `ilk`, holding `identifiers`.
+        fn with(mut self, ilk: IdentityIlkOption, identifiers: Vec<PersonIdentifier>) -> Self {
+            if !identifiers.is_empty() {
+                self.directory
+                    .identifiers
+                    .insert(ilk.ilk_id.to_ascii_lowercase(), identifiers);
+            }
+            self.directory.ilks.push(ilk);
+            self
+        }
+
+        /// With an ILK merged into another, its alias lasting.
+        fn with_alias(mut self, alias: IdentityIlkAlias) -> Self {
+            self.aliases.push(alias);
+            self
+        }
+    }
 
     impl IdentityShm for FakeIdentityShm {
         fn resolve(
             &self,
-            channel_type: &str,
-            address: &str,
+            id_type: &str,
+            identifier: &str,
             scope: &str,
-        ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-            let key = |value: &str| value.trim().to_ascii_lowercase();
-            Ok(self
-                .0
-                .iter()
-                .find(|channel| {
-                    channel.channel_type == key(channel_type)
-                        && channel.address == key(address)
-                        && channel.scope == key(scope)
-                })
-                .map(|channel| ResolvedIdentityOption {
-                    ich_id: channel.ich_id.clone(),
-                    channel_type: channel.channel_type.clone(),
-                    address: channel.address.clone(),
-                    is_primary: channel.is_primary,
-                    owner_l2_name: channel.owner_l2_name.clone(),
-                    enabled: channel.enabled,
-                    ilk: channel.ilks[0].clone(),
-                }))
-        }
-
-        fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
-            Ok(self.0.clone())
-        }
-
-        fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError> {
-            let mut ilks: Vec<IdentityIlkOption> = Vec::new();
-            for ilk in self.0.iter().flat_map(|channel| channel.ilks.iter()) {
-                if !ilks.iter().any(|known| known.ilk_id == ilk.ilk_id) {
-                    ilks.push(ilk.clone());
-                }
+        ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+            if fluxbee_sdk::canonical_identifier(id_type, identifier).is_none() {
+                return Err(IdentityShmError::InvalidLookupInput);
             }
-            Ok(ilks)
+            Ok(self.directory.holder(id_type, identifier, scope).cloned())
+        }
+
+        fn directory(&self) -> Result<IdentityDirectory, IdentityShmError> {
+            Ok(self.directory.clone())
         }
 
         fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
-            Ok(Vec::new())
+            Ok(self.aliases.clone())
         }
     }
 
-    /// `FakeIdentityShm` with ILKs merged into others while their aliases last: the ILKs it lists
-    /// are the fake's and the merged ones' (`.1`), which the region keeps until each alias ends.
-    struct MergedIdentityShm(
-        FakeIdentityShm,
-        Vec<IdentityIlkOption>,
-        Vec<IdentityIlkAlias>,
-    );
+    /// An identity SHM that cannot be read: every read is an error.
+    struct UnreadableIdentityShm;
 
-    impl IdentityShm for MergedIdentityShm {
+    impl UnreadableIdentityShm {
+        fn error() -> IdentityShmError {
+            IdentityShmError::Custom("the region cannot be read".to_string())
+        }
+    }
+
+    impl IdentityShm for UnreadableIdentityShm {
         fn resolve(
             &self,
-            channel_type: &str,
-            address: &str,
-            scope: &str,
-        ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-            self.0.resolve(channel_type, address, scope)
+            _id_type: &str,
+            _identifier: &str,
+            _scope: &str,
+        ) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
+            Err(Self::error())
         }
 
-        fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
-            self.0.channels()
-        }
-
-        fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError> {
-            let mut ilks = self.0.ilks()?;
-            ilks.extend(self.1.iter().cloned());
-            Ok(ilks)
+        fn directory(&self) -> Result<IdentityDirectory, IdentityShmError> {
+            Err(Self::error())
         }
 
         fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
-            Ok(self.2.clone())
+            Err(Self::error())
         }
     }
 
@@ -4674,64 +4641,93 @@ mod tests {
     /// The tenant the tests' ED is charged to, another than the one Cloud claims (`TEST_TENANT`).
     const ED_TENANT: &str = "tnt:44444444-4444-4444-8444-444444444444";
     const ED_ILK: &str = "ilk:55555555-5555-4555-8555-555555555555";
-    /// The ED's email, its `email` channel in the installation-wide scope.
+    /// The ED's email, its `email` identifier in the installation's scope.
     const ED_EMAIL: &str = "ana.ed@acme.com";
     const ACCOUNT_ILK: &str = "ilk:66666666-6666-4666-8666-666666666666";
 
-    /// An installation with an ED, born with its email, and a Fluxbee Cloud account.
+    /// An installation with an ED, born with its email, and a Fluxbee Cloud account: each holds
+    /// its email in the installation's scope.
     fn an_ed_and_an_account() -> FakeIdentityShm {
-        let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
-        FakeIdentityShm(vec![
-            shm_channel("email", ED_EMAIL, root, shm_ed(ED_ILK, ED_TENANT)),
-            shm_channel(
-                "cloud",
-                "bob@acme.com",
-                root,
+        FakeIdentityShm::default()
+            .with(
+                shm_ed(ED_ILK, ED_TENANT),
+                vec![shm_identifier("email", ED_EMAIL, INSTALLATION)],
+            )
+            .with(
                 shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"),
-            ),
-        ])
+                vec![shm_identifier("email", "bob@acme.com", INSTALLATION)],
+            )
     }
 
     #[test]
-    fn a_pending_signup_is_a_temporary_person_holding_an_account_key() {
+    fn a_pending_signup_is_a_temporary_person_holding_an_email_of_the_installation() {
         let person = |ilk_id: &str, status: &str| shm_person(ilk_id, TEST_TENANT, status);
-        let channel = |channel_type: &str, scope: &str, ilk: IdentityIlkOption| {
-            shm_channel(channel_type, "someone@acme.com", scope, ilk)
+        let shm = FakeIdentityShm::default()
+            .with(
+                person("ilk:pending", "temporary"),
+                vec![shm_identifier("email", "pending@acme.com", INSTALLATION)],
+            )
+            .with(
+                person("ilk:account", "complete"),
+                vec![shm_identifier("email", "account@acme.com", INSTALLATION)],
+            )
+            // Contacts who wrote in: their tenant knows them by what they wrote from.
+            .with(
+                person("ilk:wrote-by-mail", "temporary"),
+                vec![shm_identifier("email", "wrote@acme.com", TEST_TENANT)],
+            )
+            .with(
+                person("ilk:wrote-in", "temporary"),
+                vec![shm_identifier("slack", "T0AAA/U0BBB", TEST_TENANT)],
+            )
+            .with(person("ilk:nameless", "temporary"), Vec::new());
+        let directory = &shm.directory;
+        let pending: Vec<&str> = directory
+            .ilks
+            .iter()
+            .filter(|ilk| is_pending_signup(directory, ilk))
+            .map(|ilk| ilk.ilk_id.as_str())
+            .collect();
+        assert_eq!(pending, ["ilk:pending"]);
+
+        // Each read says so: by id, in the tenant's list, and by the email itself.
+        let by_id = |ilk_id: &str| {
+            let answer = shm_read_answer(&shm, &json!({ "ilk_id": ilk_id }), None, "get_ilk");
+            answer["result"]["ilk"]["pending_signup"].clone()
         };
-        let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
-        let options = vec![
-            channel("cloud", root, person("ilk:pending", "temporary")),
-            channel("cloud", root, person("ilk:account", "complete")),
-            channel("cloud", TEST_TENANT, person("ilk:old-scope", "temporary")),
-            channel("slack", TEST_TENANT, person("ilk:wrote-in", "temporary")),
-        ];
-        let pending = pending_signups(&options);
-        assert_eq!(
-            pending,
-            std::collections::HashSet::from(["ilk:pending".to_string()])
-        );
-        let summary = ilk_shm_subset(&person("ilk:pending", "temporary"), &pending);
-        assert_eq!(summary["pending_signup"], true);
-        assert_eq!(
-            ilk_shm_subset(&person("ilk:account", "complete"), &pending)["pending_signup"],
-            false
-        );
+        assert_eq!(by_id("ilk:pending"), true);
+        assert_eq!(by_id("ilk:account"), false);
+        assert_eq!(by_id("ilk:wrote-by-mail"), false);
+        let listed = shm_read_answer(&shm, &json!({}), Some(&json!(TEST_TENANT)), "list_ilks");
+        let listed_pending: Vec<&str> = listed["result"]["ilks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ilk| ilk["pending_signup"] == true)
+            .map(|ilk| ilk["ilk_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed_pending, ["ilk:pending"]);
+        let by_email =
+            |email: &str| get_ilk_by_email_from(&shm, email, None)["result"]["ilk"].clone();
+        assert_eq!(by_email("pending@acme.com")["pending_signup"], true);
+        assert_eq!(by_email("account@acme.com")["pending_signup"], false);
+        // A contact's email is no account's: nobody answers for it in the installation.
+        assert_eq!(by_email("wrote@acme.com"), Value::Null);
     }
 
     /// FINDINGS A-396: the subset marks an ED `virtual: true`, and anyone else `virtual: false`,
     /// always there; in get_ilk by id and in list_ilks.
     #[test]
     fn the_subset_tells_an_ed_from_a_person() {
-        let none = std::collections::HashSet::new();
         assert_eq!(
-            ilk_shm_subset(&shm_ed(ED_ILK, ED_TENANT), &none),
+            ilk_shm_subset(&shm_ed(ED_ILK, ED_TENANT), false),
             json!({
                 "ilk_id": ED_ILK, "ilk_type": "human", "registration_status": "complete",
                 "tenant_id": ED_TENANT, "display_name": "Ana Executive",
                 "pending_signup": false, "virtual": true,
             })
         );
-        let person = ilk_shm_subset(&shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"), &none);
+        let person = ilk_shm_subset(&shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"), false);
         assert_eq!(person.get("virtual"), Some(&json!(false)));
 
         // By id: the ED whatever tenant Cloud claims, as any ILK.
@@ -4774,7 +4770,7 @@ mod tests {
             canonical_ilk_id: ACCOUNT_ILK.to_string(),
             expires_at_ms: 1_765_700_000_000,
         };
-        let listed = |shm: &MergedIdentityShm| {
+        let listed = |shm: &FakeIdentityShm| {
             let answer = shm_read_answer(shm, &json!({}), Some(&json!(TEST_TENANT)), "list_ilks");
             assert_eq!(answer["status"], "ok");
             let ids: Vec<String> = answer["result"]["ilks"]
@@ -4788,22 +4784,20 @@ mod tests {
         };
 
         // Before the merge: the person and both contacts.
-        let before = MergedIdentityShm(
-            an_ed_and_an_account(),
-            vec![contact.clone(), other_contact.clone()],
-            Vec::new(),
-        );
+        let before = an_ed_and_an_account()
+            .with(contact.clone(), Vec::new())
+            .with(other_contact.clone(), Vec::new());
         assert_eq!(
             listed(&before),
             vec![ACCOUNT_ILK, CONTACT_ILK, OTHER_CONTACT_ILK]
         );
 
-        // Merged: the person and the contact nobody merged.
-        let after = MergedIdentityShm(
-            an_ed_and_an_account(),
-            vec![contact, other_contact],
-            vec![merged],
-        );
+        // Merged: the person and the contact nobody merged. The merged contact's record stays
+        // among the region's ILKs while its alias lasts.
+        let after = an_ed_and_an_account()
+            .with(contact, Vec::new())
+            .with(other_contact, Vec::new())
+            .with_alias(merged);
         assert_eq!(listed(&after), vec![ACCOUNT_ILK, OTHER_CONTACT_ILK]);
 
         // By id, the merged contact's own record while its alias lasts.
@@ -4817,10 +4811,7 @@ mod tests {
     #[test]
     fn get_ilk_by_email_finds_an_eds_email() {
         let shm = an_ed_and_an_account();
-        let ed = ilk_shm_subset(
-            &shm_ed(ED_ILK, ED_TENANT),
-            &std::collections::HashSet::new(),
-        );
+        let ed = ilk_shm_subset(&shm_ed(ED_ILK, ED_TENANT), false);
         // The address in any letter case, as Cloud has it.
         for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
             assert_eq!(
@@ -4843,15 +4834,18 @@ mod tests {
         let refused =
             get_ilk_by_email_from(&shm, ED_EMAIL, Some(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID));
         assert_eq!(refused["error_code"], "TENANT_ROOT_PROTECTED");
+
+        // An ED's email names no account: `get_ilk_details` by email selects nobody with it.
+        assert_eq!(account_by_email(&shm, ED_EMAIL).expect("the read"), None);
     }
 
-    /// A Fluxbee Cloud account's email: the account in the installation-wide scope, whatever
-    /// tenant Cloud names, which changes nothing in the answer.
+    /// A Fluxbee Cloud account's email: the account in the installation's scope, whatever tenant
+    /// Cloud names, which changes nothing in the answer.
     #[test]
     fn get_ilk_by_email_answers_the_installation_wide_account() {
         let shm = an_ed_and_an_account();
-        let none = std::collections::HashSet::new();
-        let account = ilk_shm_subset(&shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"), &none);
+        let person = shm_person(ACCOUNT_ILK, TEST_TENANT, "complete");
+        let account = ilk_shm_subset(&person, false);
         assert_eq!(account["virtual"], false);
         for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
             assert_eq!(
@@ -4860,13 +4854,21 @@ mod tests {
                 "{tenant:?}"
             );
         }
+
+        // The same probe selects the account for `get_ilk_details` by email.
+        assert_eq!(
+            account_by_email(&shm, " BOB@acme.com ").expect("the read"),
+            Some(person)
+        );
     }
 
-    /// FINDINGS A-399: one identity at most. An email in a tenant's own scope, a leftover of
-    /// 0.1.65's scope migration, is no account: neither the tenant Cloud names nor a scan of every
-    /// scope finds it, and no answer lists `matches`.
+    /// FINDINGS A-399: one identity at most. An email a tenant knows someone by (a contact who
+    /// wrote in, a person's other email) lives in that tenant's scope and is no account: neither
+    /// the tenant Cloud names nor a scan of every scope finds it, and no answer lists `matches`.
+    /// The root tenant's scope is a tenant's as any other, never the installation's.
     #[test]
     fn get_ilk_by_email_finds_no_account_in_a_tenants_scope() {
+        let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
         let first = shm_person(
             "ilk:77777777-7777-4777-8777-777777777777",
             TEST_TENANT,
@@ -4877,72 +4879,68 @@ mod tests {
             ED_TENANT,
             "complete",
         );
-        let shm = FakeIdentityShm(vec![
-            shm_channel("cloud", "old@acme.com", TEST_TENANT, first),
-            shm_channel("cloud", "old@acme.com", ED_TENANT, second),
-        ]);
-        for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
-            assert_eq!(
-                get_ilk_by_email_from(&shm, "old@acme.com", tenant)["result"],
-                json!({ "exists": false, "ilk": null }),
-                "{tenant:?}"
-            );
+        // A contact who wrote to an IO of the root tenant.
+        let third = shm_person(
+            "ilk:99999999-9999-4999-8999-999999999999",
+            root,
+            "temporary",
+        );
+        let shm = FakeIdentityShm::default()
+            .with(
+                first,
+                vec![shm_identifier("email", "old@acme.com", TEST_TENANT)],
+            )
+            .with(
+                second,
+                vec![shm_identifier("email", "old@acme.com", ED_TENANT)],
+            )
+            .with(third, vec![shm_identifier("email", "wrote@acme.com", root)]);
+        for email in ["old@acme.com", "wrote@acme.com"] {
+            for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
+                assert_eq!(
+                    get_ilk_by_email_from(&shm, email, tenant)["result"],
+                    json!({ "exists": false, "ilk": null }),
+                    "{email} {tenant:?}"
+                );
+            }
+            assert_eq!(account_by_email(&shm, email).expect("the read"), None);
         }
     }
 
     #[test]
     fn get_ilk_by_an_unknown_email_does_not_exist() {
         let shm = an_ed_and_an_account();
-        for tenant in [None, Some(TEST_TENANT)] {
-            assert_eq!(
-                get_ilk_by_email_from(&shm, "nobody@acme.com", tenant)["result"],
-                json!({ "exists": false, "ilk": null }),
-                "{tenant:?}"
-            );
+        // An email nobody holds, and one longer than any identifier: it names nobody, and is no
+        // region that cannot be read.
+        let too_long = format!("{}@acme.com", "a".repeat(300));
+        for email in ["nobody@acme.com", too_long.as_str()] {
+            for tenant in [None, Some(TEST_TENANT)] {
+                assert_eq!(
+                    get_ilk_by_email_from(&shm, email, tenant),
+                    json!({ "status": "ok", "op": "get_ilk",
+                            "result": { "exists": false, "ilk": null } }),
+                    "{tenant:?}"
+                );
+            }
+            assert_eq!(account_by_email(&shm, email).expect("the read"), None);
         }
     }
 
-    /// The two choices `get_ilk_by_email` makes about an ED's email: should an email ever be both
-    /// an ED's and a Fluxbee Cloud login, the ED answers alone; an installation-wide `email` key
-    /// that a person holds (a temporary an IO of the root tenant provisioned) is no ED's.
+    /// A region SY.cloud cannot read is `IDENTITY_SHM_UNAVAILABLE` in every read, never "it does
+    /// not exist": by id, by email, and a tenant's list.
     #[test]
-    fn get_ilk_by_email_answers_the_ed_alone_and_only_a_virtual_person() {
-        let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
-        let none = std::collections::HashSet::new();
-        let shm = FakeIdentityShm(vec![
-            shm_channel(
-                "cloud",
-                ED_EMAIL,
-                root,
-                shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"),
-            ),
-            shm_channel("email", ED_EMAIL, root, shm_ed(ED_ILK, ED_TENANT)),
-        ]);
-        let ed = ilk_shm_subset(&shm_ed(ED_ILK, ED_TENANT), &none);
-        for tenant in [None, Some(TEST_TENANT)] {
-            assert_eq!(
-                get_ilk_by_email_from(&shm, ED_EMAIL, tenant)["result"],
-                json!({ "exists": true, "ilk": ed }),
-                "{tenant:?}"
-            );
+    fn an_unreadable_identity_shm_is_never_nobody() {
+        let shm = UnreadableIdentityShm;
+        let by_id = shm_read_answer(&shm, &json!({ "ilk_id": ACCOUNT_ILK }), None, "get_ilk");
+        let by_email = shm_read_answer(&shm, &json!({ "email": "bob@acme.com" }), None, "get_ilk");
+        let listed = shm_read_answer(&shm, &json!({}), Some(&json!(TEST_TENANT)), "list_ilks");
+        for answer in [by_id, by_email, listed] {
+            assert_eq!(answer["status"], "error", "{answer}");
+            assert_eq!(answer["error_code"], "IDENTITY_SHM_UNAVAILABLE", "{answer}");
+            assert!(answer.get("result").is_none(), "{answer}");
         }
-
-        let shm = FakeIdentityShm(vec![shm_channel(
-            "email",
-            "wrote@acme.com",
-            root,
-            shm_person(
-                "ilk:99999999-9999-4999-8999-999999999999",
-                root,
-                "temporary",
-            ),
-        )]);
-        for tenant in [None, Some(TEST_TENANT)] {
-            assert_eq!(
-                get_ilk_by_email_from(&shm, "wrote@acme.com", tenant)["result"]["exists"],
-                false
-            );
-        }
+        // And `get_ilk_details` by email selects nobody from it: the read's error.
+        assert!(account_by_email(&shm, "bob@acme.com").is_err());
     }
 
     const TEST_TENANT: &str = "tnt:11111111-1111-4111-8111-111111111111";
@@ -4970,12 +4968,8 @@ mod tests {
         );
         let state = Arc::new(RuntimeState {
             node: Node::of(&SyNode::on_hive(NODE_BASE_NAME, "motherbee")),
-            own_ich: fluxbee_sdk::stable_ich_id(
-                CLOUD_CHANNEL_TYPE,
-                DOOR_ADDRESS,
-                fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-            )
-            .expect("the door's ICH"),
+            own_ich: fluxbee_sdk::stable_ich_id(DOOR_CHANNEL_TYPE, DOOR_OUTSIDE_NAME)
+                .expect("the door's ICH"),
             config,
             dispatcher,
         });
@@ -5050,6 +5044,14 @@ mod tests {
                 provision.meta.msg.as_deref(),
                 Some(fluxbee_sdk::MSG_ILK_PROVISION)
             );
+            // A Fluxbee Cloud signup: the person's email, an `email` identifier in the
+            // installation's scope, charged to the tenant Cloud names (SY.identity's
+            // `provision_signup`).
+            assert_eq!(
+                provision.payload,
+                json!({"type": "email", "identifier": "juan@acme.com", "scope": "installation",
+                       "tenant_id": TEST_TENANT, "ilk_type": "human"})
+            );
             router
                 .inject(answer_to(
                     &provision,
@@ -5092,6 +5094,129 @@ mod tests {
         answer
     }
 
+    /// SY.cloud's door as SY.identity takes it (docs/ich-and-identifiers-v1.md §5, §11.1): the
+    /// channel of `(cloud, door)` written on SY.cloud's own system ILK with ILK_ADD_CHANNEL, with
+    /// no address and no tenant, and, born disabled, enabled with ICH_SET_ENABLED. Its ICH id is
+    /// the one a Cloud request arrives on (`authorize_cloud_message`).
+    #[tokio::test]
+    async fn the_door_is_written_on_the_own_ilk_and_enabled() {
+        let (state, mut router) = sy_cloud_on_a_test_router();
+        let own_ilk = fluxbee_sdk::deterministic_system_ilk_id(NODE);
+        let door = state.own_ich.clone();
+        let identity = async {
+            let add = router
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("SY.cloud writes its channel first");
+            assert_eq!(add.meta.msg_type, SYSTEM_KIND);
+            assert_eq!(
+                add.meta.msg.as_deref(),
+                Some(fluxbee_sdk::MSG_ILK_ADD_CHANNEL)
+            );
+            assert!(matches!(
+                &add.routing.dst,
+                Destination::Unicast(target) if target == &state.node.identity_target
+            ));
+            // Exactly these: SY.identity refuses a field it does not know.
+            assert_eq!(
+                add.payload,
+                json!({"ilk_id": own_ilk, "ich_id": door, "channel_type": "cloud"})
+            );
+            router
+                .inject(answer_to(
+                    &add,
+                    SYSTEM_KIND,
+                    Some("ILK_ADD_CHANNEL_RESPONSE"),
+                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
+                           "node": NODE, "enabled": false}),
+                ))
+                .await
+                .expect("SY.identity answers");
+            let enable = router
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("then SY.cloud enables it");
+            assert_eq!(enable.meta.msg_type, SYSTEM_KIND);
+            assert_eq!(
+                enable.meta.msg.as_deref(),
+                Some(fluxbee_sdk::MSG_ICH_SET_ENABLED)
+            );
+            assert_eq!(enable.payload, json!({"ich_id": door, "enabled": true}));
+            router
+                .inject(answer_to(
+                    &enable,
+                    SYSTEM_KIND,
+                    Some(fluxbee_sdk::MSG_ICH_SET_ENABLED_RESPONSE),
+                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
+                           "enabled": true, "node": NODE}),
+                ))
+                .await
+                .expect("SY.identity answers");
+        };
+        let (ensured, ()) = tokio::join!(
+            ensure_own_channel(&state.dispatcher, &state.node.identity_target, &own_ilk),
+            identity
+        );
+        assert_eq!(ensured.as_deref(), Ok(door.as_str()));
+
+        // A door SY.identity holds enabled already, as at every start after the first, is not
+        // enabled again; one it refuses is an error that names its code.
+        let identity = async {
+            let add = router
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("SY.cloud writes its channel");
+            router
+                .inject(answer_to(
+                    &add,
+                    SYSTEM_KIND,
+                    Some("ILK_ADD_CHANNEL_RESPONSE"),
+                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
+                           "node": NODE, "enabled": true}),
+                ))
+                .await
+                .expect("SY.identity answers");
+        };
+        let (ensured, ()) = tokio::join!(
+            ensure_own_channel(&state.dispatcher, &state.node.identity_target, &own_ilk),
+            identity
+        );
+        assert_eq!(ensured.as_deref(), Ok(door.as_str()));
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "no ICH_SET_ENABLED for a door already enabled"
+        );
+
+        let identity = async {
+            let add = router
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("SY.cloud writes its channel");
+            router
+                .inject(answer_to(
+                    &add,
+                    SYSTEM_KIND,
+                    Some("ILK_ADD_CHANNEL_RESPONSE"),
+                    json!({"status": "error", "error_code": "NOT_ITS_CHANNEL",
+                           "message": "a node writes a channel on its own ILK, or on the ED \
+                                       its ILK works for as its channel"}),
+                ))
+                .await
+                .expect("SY.identity refuses");
+        };
+        let (refused, ()) = tokio::join!(
+            ensure_own_channel(&state.dispatcher, &state.node.identity_target, &own_ilk),
+            identity
+        );
+        assert_eq!(
+            refused.unwrap_err(),
+            "ensure_own_ich failed: other: ILK_ADD_CHANNEL rejected: NOT_ITS_CHANNEL"
+        );
+    }
+
     /// FINDINGS A-378, through the handler: SY.identity refuses the signup of a Digital
     /// Executive's email with ADDRESS_TAKEN, and Cloud gets that code, where it got
     /// IDENTITY_UNAVAILABLE, a code it sends the request again on. Nobody is handed to the
@@ -5116,7 +5241,7 @@ mod tests {
                     SYSTEM_KIND,
                     Some(fluxbee_sdk::MSG_ILK_PROVISION_RESPONSE),
                     json!({"status": "error", "error_code": "ADDRESS_TAKEN",
-                           "message": "another ILK holds the address in the installation's scope: an ED's address"}),
+                           "message": "another ILK holds the identifier in the installation's scope"}),
                 ))
                 .await
                 .expect("SY.identity refuses");
@@ -5124,6 +5249,11 @@ mod tests {
         let (answer, ()) = tokio::join!(handle_register_human(&sender, &state, &request), identity);
         assert_eq!(answer["status"], "error");
         assert_eq!(answer["error_code"], "ADDRESS_TAKEN");
+        assert_eq!(
+            answer["error_detail"],
+            "SY.identity refused the account: ADDRESS_TAKEN: another ILK holds the identifier in \
+             the installation's scope"
+        );
         assert!(
             router
                 .next_outgoing_within(Duration::from_millis(200))
