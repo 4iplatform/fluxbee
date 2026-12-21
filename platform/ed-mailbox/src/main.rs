@@ -106,6 +106,8 @@ fn serve(config_path: PathBuf) -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_target(false)
+        // journald keeps its lines as they come: no colour codes when no terminal reads them.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
     let config = Config::load(&config_path)?;
     let listen: SocketAddr = config.listen.parse().context("listen")?;

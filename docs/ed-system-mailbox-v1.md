@@ -1,6 +1,7 @@
 # Every ED's own mailbox (v1)
 
-> **Status:** decided 2026-12-21, not built yet. The talk, point by point with the operator's words, is in
+> **Status:** decided 2026-12-21; stage 1 (the service) built and running on the lab's mail server since
+> 2026-12-21 (§7); stage 2 (the release) not built yet. The talk, point by point with the operator's words, is in
 > [FINDINGS](../lab/logbook/FINDINGS.md), A-516. It replaces, in part, [digital-executive-v1](digital-executive-v1.md)
 > §61 (an ED born with a nominal email that Fluxbee Cloud proves with a code) and the email blank of
 > [io-cloud-api](io-cloud-api.md)'s ED birth.
@@ -107,6 +108,35 @@ that connection.
    it makes false (sy-admin, sy-deploy, io-cloud-api, digital-executive). Its gate on 8.x: an ED born with its
    mailbox, a mail in and its answer out, a name taken, the service stopped at a birth, a removal and the
    address held, a customer's mailbox added after. Medium.
+
+## 7. Stage 1, as built (2026-12-21)
+
+The service is `fb-ed-mailbox` ([platform/ed-mailbox](../platform/ed-mailbox/)), a member of the root workspace
+so CI builds and tests it, and out of every installation's package.
+
+- **Its API** (`Authorization: Bearer <the installation's key>`; anything else answers 401 with no body):
+  `GET /v1/mailboxes` (the installation's mailboxes, active and held); `POST /v1/mailboxes`
+  `{"name", "password"}` (answers the address, or `INVALID_NAME`, `RESERVED`, `INVALID_PASSWORD` with 400,
+  `TAKEN` with 409); `DELETE /v1/mailboxes/{address}` (answers `held`, or `NOT_FOUND` with 404, `NOT_YOURS`
+  with 403). A failure of the server answers `SERVER_ERROR` with 500, and the users file is left as it was.
+- **Its files:** `/etc/fb-ed-mailbox/config.json` (0600: where it listens, the domain, Dovecot's users file,
+  the mail's root, the hash command `doveadm pw -s SHA512-CRYPT`, the command after a change, and the
+  installations, each by the SHA-256 of its key); `/var/lib/fb-ed-mailbox/state.json` (0600: each mailbox's
+  installation, active or held). It refuses to start on an unspecified address (`0.0.0.0`, `::`).
+- **An installation is added** with `fb-ed-mailbox installation add NAME KEY_SHA256`, then a restart. The key is
+  made where it is used and never reaches the mail server: only its SHA-256 does.
+- **Installed** by [install.sh](../platform/ed-mailbox/install.sh) (`BINARY LISTEN DOMAIN`), which writes the
+  configuration once, keeps it on a later run, and installs a hardened systemd unit.
+- **On the lab's server** (VM 104): it listens on `10.10.10.70:8790`; the server's firewall lets only the
+  motherbee (`10.10.10.10`) reach that port, and VM 102 forwards only port 25. A changed users file is taken
+  by `fb-mailbox rebuild`, which writes Postfix's map. It serves no installation yet: 8.x's key comes with
+  stage 2, from its SY.admin.
+- **Checked from the motherbee** with two throwaway installations (removed after, with their records): no key
+  and a wrong key answer 401; a mailbox made is listed and its password opens it over IMAP; making it again,
+  a mailbox made by hand and a reserved name are refused; another installation cannot delete it; deleted, its
+  password opens nothing and the address is held (the other installation cannot take it, its own makes it
+  again); an unknown address is not found. Dovecot's users file kept its owner and mode, and Postfix's map
+  its lines.
 
 ## 6. Open
 
