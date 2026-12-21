@@ -975,9 +975,20 @@ message to an IO node that is not the person's (a team's channel: a consult, a h
 on a thread that node never saw, so an IO built on the skeleton refuses it; the skeleton takes no WF post
 (`subject`, a menu) yet, before this stage either (FINDINGS A-528).
 
-**On 8.x after it:** Ana writes on Monday, Laura answers and leaves a task; Juan answers all and adds Marta;
-the task's reminder leaves as an answer to Juan's mail, with Marta. The message Laura got holds no address in
-its fields, and neither do the case's lines nor the task's payload.
+**On 8.x, checked at 0.1.222 (2026-12-20, lab/DEPLOYMENTS.md):** Ana writes to Laura Gate with Juan in copy
+and asks for a reminder; Laura answers Ana's mail, with Juan, opens a case and sets an alarm; Juan answers all
+and adds Carlos; at its time the reminder leaves as an answer to Juan's mail, the conversation's last, to Juan,
+Ana and Carlos. Of the four messages SY.storage kept, none holds an address in its meta and each says the
+connection's ICH; an arrival's `context.io` is the medium, the conversation's kind, the sender's kind and
+name and the message. The case's conversation is kept with the ICH and no route, and its person by name. A
+case of the shape before (a route, no ICH) was renewed by its person's next mail in its thread, and no second
+case was opened.
+
+**What it showed that is not settled:** the mail node writes the mail's `From`, `To` and `Cc` lines, with their
+addresses, at the head of the message's text (nodes/io/email/src/text.rs), so the model reads them and writes
+them in what it writes itself: a case's subject, a line of its log, an alarm's text. What Fluxbee writes names
+by name alone; what the model writes does not, until the text's own lines change (FINDINGS A-529, with stage
+4's copies).
 
 ## 12. Open
 

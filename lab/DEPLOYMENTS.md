@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.222** | 2026-12-20 | `a79d2466` | motherbee + spokes (core): the ICH revamp's stage 3, the message (A-515, A-513): a message says the connection's ICH and its writer by kind and name, no address and no route; the IO skeleton's index of conversations; the ED's conversations, answers and names alone; WF's `ich` (store's schema 10) | ✅ live, health clean on the four hives; gate 44 PASS and the standing ED's 4: the smoke node, the stopped node's read, the EDs' channels in identity, the thread with copies and its reminder (it left as an answer to the conversation's last mail), no address in any message's meta, a case of the shape before renewed by its person's next mail. Shown and not settled: the mail's text carries its From/To/Cc lines, so the model writes addresses (A-529) | the snapshots `pre-0-1-222` (each machine at 0.1.221, on fb-pve0012); not the package alone: 0.1.221 does not read a WF store at schema 10 nor a conversation kept in the new shape |
 | **0.1.221** | 2026-12-20 | `7cbb0974` | motherbee + spokes (core): a joined person's cases are told to the ED as that same person's (A-527), SY.identity says why it does not start when its database is missing and it may not create it (A-524), the factory reset leaves a legal entity to its tenant's step (A-526). No stored data changes. The first deploy with the hive's machines on fb-pve0012 (moved live the same evening, B-29) | ✅ live, health clean on the four hives; gate 17 PASS: the standing ED before, during and after, the smoke node, the stopped node's read, and A-527 live (after a merge the ED tells the person both of her cases, the one it had denied on 0.1.220 too). A-524 and A-526 not exercised (no database emptied, no reset run) | the snapshots `pre-0-1-221` (each machine at 0.1.220, on fb-pve0012), or `fluxbee=0.1.220` from the repo: nothing stored changed |
 | **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read; with the EDs born again (the operator's keys loaded): channels and identifiers as designed, contacts, registrations and merges, the end of a channel (A-519), 60 checks pass. Found A-527: a joined person's case is shown to the ED under the contact's old name, and the ED denies it (the fix written, to release) | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
 | **0.1.219** | 2026-12-18 | `af39a714` | motherbee + spokes (core): io.chat.slack and the package chat-slack 1 (an ED's own Slack app, by Socket Mode; the Slack IO's stage 1, which sends nothing yet), the IO skeleton's connection with no address (A-512: the address told once connected, the app's steps in the status, a refused login or address stops `listen`), A-431 (a version never changes an ED's personality) | ✅ live; its gate in tenant `pruebas`, 25 PASS and 6 FAIL, none the product's: Laura Gate's Slack connection born waiting for its keys with her app's definition, connected 2.6 s after them, one slack ICH, a DM set aside, the same ICH after a restart; the two keys swapped refused in words and not tried again; A-431's refusal live. The first deploy on qcow2 disks (B-23) | snapshot `pre-slack-0-1-219` |
@@ -231,6 +232,74 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.222 — The ICH revamp's stage 3: the message (A-515, A-513)
+
+- **Date:** 2026-12-20 (2026-12-21 00:39Z; 21:39 ART) · **Previous version:** 0.1.221 · **Commit:** `a79d2466`
+  (built at `79279521`, the notes after it).
+- **Scope:** motherbee and the three spokes (core): the IO skeleton and the mail node, the AI SDK and the AI node,
+  WF's engine and its example, the docs. Stored: each IO node makes its `conversations.db`; WF's store goes to
+  schema 10 (a column renamed); `cases.db` keeps its columns, and a conversation kept before reads as one that
+  takes no answer until its person writes again.
+- **Why:** the operator, on the stage's report: *"si, instala … borra lo necesario, pero si son ejemplos útiles
+  para las próximas pruebas dejalos"*. Nothing was deleted: Laura Gate's two cases of the shape before stayed as
+  the example the gate's last step uses. A-525's fix does not ride it: its pick is still the operator's.
+- **What changed** (docs/ich-and-identifiers-v1.md §11.3):
+  - A message that comes in says the connection's ICH (`ich:<uuid>`) and, in `context.io`, the medium, the
+    conversation's kind, the sender by kind and name, and the message; no address, no `entrypoint`, no
+    `reply_target`.
+  - A message to send says `dst_ilk`, `ich`, `thread_id` and, when it answers one, `context.io.in_reply_to`. The
+    IO node finds the way in its own index (`conversations.db`, 400 days) and refuses with `no_conversation`.
+  - The ED keeps a conversation as `{thread_id, person_ilk, io_node, ich, channel, takes_answer}`; a case, a task
+    and a forward name a person by name alone.
+  - WF keeps the connection's ICH as `ich`; its example and Archi's handbook write nothing of the person's
+    `context.io` in what a WF sends.
+- **Verified before:** on fb-build clippy (root and IO), every Rust test, the IO workspace's tests and Go's, over
+  the runs of `923d0130` and `7662b47e`; GitHub CI green on `a79d2466` (go-tests, posture-guards,
+  router-dispatcher-guards, rust-tests). The full runs had found 13 tests and one example in the shape before,
+  fixed at their source (logbook 2026-12-20).
+- **Build:** 00:21:43Z to 00:38:22Z, 16 min 39 s, `fluxbee_0.1.222_amd64.deb` 260,515,764 bytes; published in 9 s.
+- **The deploy:** `ops deploy 0.1.222 --snapshot pre-0-1-222 --drop pre-0-1-221`, 183 s in all (0.1.221: 156 s):
+  the snapshots 39.7 s (33.7), apt install on the motherbee 54.0 s (47.9), the motherbee's admin on the version
+  32.5 s, the spokes answering 10.8 s. `update_installation` answered in 10.9 s (partial), then: the motherbee on
+  target at +4.6 s, ingress1 +18.3 s, egress1 +22.6 s, worker1 +28.3 s. Core `006051eb0c7b766b`, installation file
+  v7.
+- **The timeline, read after:** no ERROR line from 00:39:29Z to 00:50:30Z. The restarts' own noise (the
+  motherbee's nodes losing the router, the gateways' WAN links closing, three retried identity publishes on
+  worker1), B-27's probe warning on the egress, and Syncthing's "Failed to delete directory" for two runtime
+  folders of 0.1.221 on worker1, already in FINDINGS.
+- **After it:** the four hives on 0.1.222, `failed=0` on each; the edge's certificate and the web exposure as
+  before.
+- **The gate (44 PASS, 0 FAIL, and the standing ED's 4):**
+  - The standing ED (ed5dkxmyfu): its two nodes on 0.1.222 with new processes (00:41:38Z), the mailbox connected;
+    the mail sent during the install (00:40:18Z) answered once, two seconds later, before its restart; a mail
+    after it answered in 5.3 s, the first answer on the stage's code.
+  - The smoke (10): a throwaway node run in 1.75 s, its status in 1.61 s, retired in 1.38 s, purged in 2.23 s. The
+    standing stopped node `AI.gate0233@worker1` read while stopped in 1.23 s, its ILK kept.
+  - The EDs in identity (11, `r220_gate.py records`): each ED's channels are its IO nodes', with the same ICHs as
+    before the deploy, no address and no switch; Laura Gate's Slack channel and the Slack user its IO wrote.
+  - The thread (18, `r222_gate.py thread`): Ana writes to Laura Gate with Juan in copy and asks for a reminder in
+    3 minutes. Laura answers Ana's mail in 17 s, with Juan in copy, opens the case `cnknq4` and sets the alarm
+    `t5af7i` for 00:47:00Z. Juan answers all and adds Carlos. At 00:47:04Z the reminder leaves as an answer to
+    Juan's mail (its In-Reply-To is Juan's Message-ID), to Juan and Ana with Carlos in copy; Carlos has it 19 s
+    after the alarm's time. The case's conversation is kept as `{channel, ich, io_node, person_ilk, takes_answer,
+    thread_id}`, its person as `Ana Lab`. SY.storage kept 4 messages of the thread: none with one of the
+    people's addresses in its meta, each with the mail connection's ICH (`ich:11f23927-…`); the two arrivals
+    say `sender {kind, name}`, `conversation {kind}` and the message; the answer says `in_reply_to`, the
+    reminder no `io` at all. The mail node's `conversations.db` (mode 600) knows the thread and how it goes on.
+  - A case of the shape before (5, `r222_gate.py renew`): Laura Gate held two conversations kept with
+    `entrypoint` and `reply_target`. Diego writes again in his old thread; Laura answers in 22 s, the case
+    `ci35co`'s conversation takes the new shape (the ICH, `takes_answer`), and no new case is opened.
+- **What the gate showed and the stage does not settle (A-529):** the mail node puts the mail's `From`, `To` and
+  `Cc` lines, with addresses, at the head of the message's text. The model reads them and writes them in what it
+  writes itself: the case's subject (*"Ana (ana@lab.test), con Juan (juan@lab.test) en copia…"*), a line of its
+  log, the alarm's text. §11.3 had said a case's lines hold no address: true of what Fluxbee writes, not of what
+  the model writes. The record says so now.
+- **Left as it was:** Laura Gate's case `cbebke` (Sofía's, of the shape before) and its alarm `townrj`, due
+  2026-12-21 13:00Z: when it comes due its conversation takes no answer, and the log says so, unless Sofía's
+  thread is renewed first.
+- **Not exercised:** WF (no WF runs in pruebas), the Slack IO's arrivals (nothing writes to it in the gate), a
+  forward, a pass between EDs.
 
 ## 0.1.221 — A joined person's cases are told as theirs (A-527); identity's missing database says why (A-524); the factory reset and a legal entity (A-526)
 
