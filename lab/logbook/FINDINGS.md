@@ -180,6 +180,10 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
+- B-30 🔴 A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
+  motherbee stood "running" with no disk for two hours on 2026-12-21 (14:45Z to 16:45Z), Cloud's door
+  answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20. Brought back by stop and start. Pending:
+  the operator picks (PROD's disks on the server's own disk, a watch on a machine that stops writing).
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
   is on fb-pve0012 since that evening and VM 301 was restarted there on the operator's word: its
@@ -14357,6 +14361,21 @@ router reviews.
 - **Not touched, by the operator's word** (2026-12-20, a Sunday: *"si se complica no lo toques… noe va a tener que el lunes ver varias cosas"*): VM 301 is left as it is for the Cloud developer.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
 - **2026-12-20 20:55Z, on the operator's word: VM 301 restarted, on the other server.** It did not shut down by itself in 90 s and was stopped; started on fb-pve0012 it came up by itself (its agent in 45 s) and its site answers from outside (200). So its stall was the machine's state after the NAS stopped answering, not damage to its disk that a start could not pass. Not looked at inside: its developer's. **Left:** the memory module of fb-pve0011, which now runs the build box alone; Cloud's side still names the old door of the hive (the new URL and token wait in `scratchpad/cloud-bearer-0.1.220.json`) and its tenants and keys are to be made again by Cloud.
+
+### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
+
+**Seen twice in two days, the same way.**
+
+- **2026-12-21, the motherbee (VM 100, on fb-pve0012):** the Cloud developer could not register again: Cloud's door answered `ADMIN_UNAVAILABLE`. Reproduced from the lab at 16:41Z: `get_legal_entity` and `list_tenants` each ended in SY.cloud's 20 s wait for SY.admin (`timeout waiting response … target=SY.admin@motherbee`). At the hypervisor the machine read `running`, its agent answered a ping, and its disk had completed no request for 7,192 s (`blockstat.scsi0.idle_time_ns`); its writes fell from about 12 kB/s to 0 between 14:43Z and 14:46Z, while VMs 101 to 104 on the same server and the same NAS went on writing. A script given to the guest by stdin never ended. The server's log has one line for it: `Dec 21 09:45:16 fb-pve0012 kernel: nfs: server 192.168.8.251 not responding, still trying` (the host's clock; 14:45:16Z). fb-pve0011 logged no NFS line then.
+- **What it looked like from inside the product:** what lives in memory answered (the router, SY.cloud, the edge's door), what writes did not (SY.admin). The motherbee's journal ends at 14:41:56Z. Nothing was reported anywhere for two hours: `ops health` was not run, and the hive has no check that would have said it.
+- **Brought back:** stop (forced, 73 s) and start on the same server, 16:44:31Z to 16:45:53Z; the agent 38 s later. The filesystem mounted with no error, no unit failed, the four hives read `failed=0` on 0.1.223, the door answers in under 1 s (`get_legal_entity`, `list_tenants`, `register_human` of a person who exists), and the standing ED answered a mail in 18.8 s. Lost: what the motherbee would have written between 14:43Z and 16:45Z (no request of Cloud's completed in that time).
+- **2026-12-20, Cloud's VM 301 (then on fb-pve0011):** the same line in that server's log at 00:51:53Z, the machine without disk until it was stopped and started 20 h later (B-28's entry).
+- **Why it is worse than B-25 said:** B-25 names the one NAS as a single point of failure when it is down. Here it answers again in a moment, the other machines go on, and one is left hung until someone stops it.
+- **Ways, the operator's to pick:**
+  1. PROD's machines keep their disks on the server's own disk (`local-lvm`, 0.78 TiB free on each server), the NAS for backups: no NFS under a running machine. Cost: a machine moves between servers with its disk, slower, and a snapshot there is LVM-thin's.
+  2. A watch outside the machines: one that reads each VM's disk counters at the hypervisor every minute and says when a running machine completes nothing for some minutes. It does not prevent the hang; it turns two hours into minutes.
+  3. The NFS mount's options on both servers (today the defaults), read against what the NAS takes. Not verified that any option avoids this.
+- **My recommendation:** 1 for the hive's four machines and the mail server, and 2 whatever is chosen.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
