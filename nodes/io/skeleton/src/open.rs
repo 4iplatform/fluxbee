@@ -1,14 +1,22 @@
 //! Opening a conversation to write first (docs/io/io-skeleton-v1-stage-2.md §4). Writing first is
 //! the ED's: its node, the IO's `io.dst_node`, asks the IO with `CONVERSATION_OPEN` naming a
-//! person's ILK, or an address nobody may hold yet (docs/digital-executive-v1-writes-first.md §4),
-//! and gets the conversation's thread, the person's ILK, the ICH of the connection and the medium's
-//! type: what the ED keeps of a conversation (docs/ich-and-identifiers-v1.md §6.1). The way to write
-//! in it stays in the node's index of conversations (§6.2). Its message then goes as any answer does
+//! person's ILK, or an address as text (docs/digital-executive-v1-writes-first.md §4), and gets the
+//! conversation's thread, the person's ILK, the ICH of the connection and the medium's type: what
+//! the ED keeps of a conversation (docs/ich-and-identifiers-v1.md §6.1). The way to write in it
+//! stays in the node's index of conversations (§6.2). Its message then goes as any answer does
 //! (row 8). The IO only opens and delivers.
+//!
+//! The node turns either into the identifier (docs/ich-and-identifiers-v1.md §7.1): a person's by
+//! the rule of §3.5; an address it looks up as a writer's is (§3.2), and one nobody holds it
+//! registers only when the request says so (`register`), which the ED's software says of an address
+//! written in the message it answers. The node's own address is written to by nobody
+//! (`own_address`).
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{identifier_to_write_to, stable_ich_id, PersonIdentifier};
+use fluxbee_sdk::identity::{
+    canonical_identifier, identifier_to_write_to, stable_ich_id, PersonIdentifier,
+};
 use fluxbee_sdk::protocol::Message;
 use serde_json::{json, Value};
 
@@ -25,12 +33,31 @@ pub(crate) const MSG_CONVERSATION_OPEN_RESPONSE: &str = "CONVERSATION_OPEN_RESPO
 /// A `CONVERSATION_OPEN` that passed the door, waiting for the channel: the request, answered once
 /// the channel opened the conversation or did not; the person's address in the channel; and the
 /// person, when the request named one. When it named an address, the send worker finds who holds
-/// it, or registers it, before the channel opens.
+/// it before the channel opens, and registers one nobody holds only when the request says so
+/// (`register`).
 #[derive(Debug, Clone)]
 pub(crate) struct OpenRequest {
     pub msg: Message,
     pub address: String,
     pub person: Option<String>,
+    pub register: bool,
+}
+
+/// The refusal of an address nobody holds that the request does not ask to register.
+pub(crate) const NOT_REGISTERED: &str = "not_registered";
+/// The refusal of the node's own address.
+pub(crate) const OWN_ADDRESS: &str = "own_address";
+
+/// Whether `address` is `own`, the node's own address in `channel`: as identity writes and looks up
+/// two identifiers of the channel's type, letter case aside.
+pub(crate) fn is_own_address(channel: &str, own: &str, address: &str) -> bool {
+    match (
+        canonical_identifier(channel, own),
+        canonical_identifier(channel, address),
+    ) {
+        (Some(own), Some(address)) => own.eq_ignore_ascii_case(&address),
+        _ => own.trim().eq_ignore_ascii_case(address.trim()),
+    }
 }
 
 /// Why a conversation was not opened: the answer's `error.code`, and what it says.
@@ -80,7 +107,7 @@ fn open_address(address: &str) -> Result<String, OpenRefused> {
 }
 
 /// Whether `value` is an ILK's id, `ilk:<uuid>`: what identity's shared memory is read with.
-fn is_ilk_id(value: &str) -> bool {
+pub(crate) fn is_ilk_id(value: &str) -> bool {
     value
         .strip_prefix("ilk:")
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
@@ -89,7 +116,8 @@ fn is_ilk_id(value: &str) -> bool {
 impl<C: Channel> Control<C> {
     /// The door of a `CONVERSATION_OPEN`: its sender is the IO's `io.dst_node` (stage 2 §5), the
     /// channel runs, and the request names one of two: a person, or an address, whose holder the
-    /// send worker finds or registers (docs/digital-executive-v1-writes-first.md §4).
+    /// send worker finds, and registers when `register` says so and nobody holds it
+    /// (docs/digital-executive-v1-writes-first.md §4).
     ///
     /// A person is written to at the identifier of the channel's type that this IO's tenant sees:
     /// `identifiers` gives the person's, read from identity's shared memory and never asked of
@@ -116,6 +144,7 @@ impl<C: Channel> Control<C> {
                     msg: msg.clone(),
                     address: open_address(address)?,
                     person: None,
+                    register: msg.payload.get("register").and_then(Value::as_bool) == Some(true),
                 })
             }
             _ => {
@@ -151,6 +180,7 @@ impl<C: Channel> Control<C> {
             msg: msg.clone(),
             address,
             person: Some(person.to_string()),
+            register: false,
         })
     }
 }

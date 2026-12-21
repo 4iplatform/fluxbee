@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
 use crate::conversations::{now_ms, Conversations};
 use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
-use crate::open::{refused, OpenRefused};
+use crate::open::{refused, OpenRefused, NOT_REGISTERED};
 use crate::outbound::AnsweredError;
 use crate::sent::{SentAction, SentEntry, SentMemory};
 
@@ -583,6 +583,11 @@ impl Inbound {
         &self.conversations
     }
 
+    /// The hive whose identity's shared memory the node reads.
+    pub(crate) fn hive(&self) -> &str {
+        &self.hive
+    }
+
     /// The writer's ILK: identity's shared memory, a writer provisioned in the last minute, or a new
     /// provision by SY.identity, waited for `identity_timeout`. Without an answer, the arrival is not
     /// taken (the operator, 2026-12-01: a message never goes with no writer).
@@ -1107,14 +1112,41 @@ impl ArrivalSink for InboundHandle {
 
 impl InboundHandle {
     /// Who holds `address` in the channel, for a `CONVERSATION_OPEN` that names an address
-    /// (docs/digital-executive-v1-writes-first.md §4): found as a writer is, or registered as a new
-    /// writer is, a person of the IO's tenant, waiting `identity_timeout` for SY.identity. Not found,
-    /// the conversation is not opened, with why.
+    /// (docs/digital-executive-v1-writes-first.md §4; docs/ich-and-identifiers-v1.md §7.1): found
+    /// as a writer is; one nobody holds is registered as a new writer is, a person of the IO's
+    /// tenant, waiting `identity_timeout` for SY.identity, only when the request says so
+    /// (`register`), else it is `not_registered`. Not found, the conversation is not opened, with
+    /// why.
     pub(crate) async fn holder(
         &self,
         address: &str,
+        register: bool,
         identity_timeout: Duration,
     ) -> Result<String, OpenRefused> {
+        if !register {
+            let inbound = &self.0;
+            let address = address.trim();
+            let held =
+                who_writes_from_hive_id(&inbound.hive, &inbound.channel, address, &inbound.tenant)
+                    .map_err(|error| {
+                        refused(
+                            "identity_unavailable",
+                            format!("identity's shared memory was not read: {error}"),
+                        )
+                    })?;
+            // A writer this node registered a moment ago, whom the shared memory does not show yet.
+            let just_registered = || {
+                let cache_key = format!("{}\u{1f}{address}", inbound.channel);
+                lock(&inbound.provisioned)
+                    .get(&cache_key)
+                    .filter(|(_, at)| at.elapsed() < PROVISIONED_FOR)
+                    .map(|(ilk, _)| ilk.clone())
+            };
+            return held
+                .map(|ilk| ilk.ilk_id)
+                .or_else(just_registered)
+                .ok_or_else(|| refused(NOT_REGISTERED, "nobody registered the address"));
+        }
         self.0
             .writer_ilk(&Writer::person(address), identity_timeout)
             .await

@@ -10,7 +10,7 @@ use fluxbee_sdk::control_rules::{
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
 };
 use fluxbee_sdk::delivery::Undelivered;
-use fluxbee_sdk::identity::{identifiers_of_from_hive_id, stable_ich_id};
+use fluxbee_sdk::identity::{identifier_to_write_to, identifiers_of_from_hive_id, stable_ich_id};
 use fluxbee_sdk::managed_node::managed_node_instance_dir_with_root;
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
@@ -37,7 +37,8 @@ use crate::inbound::{identity_timeout, Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::message::Outbound;
 use crate::open::{
-    open_through, refused, refused_payload, MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE,
+    is_own_address, open_through, refused, refused_payload, MSG_CONVERSATION_OPEN,
+    MSG_CONVERSATION_OPEN_RESPONSE, OWN_ADDRESS,
 };
 use crate::outbound::{
     error_of, is_for_the_channel, outbound_of, send_through, NotSent, Refusal, Work, SEND_DEADLINE,
@@ -703,7 +704,31 @@ impl<C: Channel> Sends<C> {
                         return;
                     }
                 };
-                match outbound_of(msg, &own_ich, conversations, C::forwards(), &self.blobs).await {
+                // A copy names a person: their identifier of the channel's type, as this IO's
+                // tenant sees it (docs/ich-and-identifiers-v1.md §3.5, §7.2).
+                let tenant = control.settings.tenant.as_deref().unwrap_or_default();
+                let hive = self.inbound.0.hive();
+                let copy_address = |person: &str| {
+                    let identifiers =
+                        identifiers_of_from_hive_id(hive, person).map_err(|error| {
+                            format!("identity's shared memory was not read: {error}")
+                        })?;
+                    identifier_to_write_to(&identifiers, channel, tenant)
+                        .map(|held| held.identifier.clone())
+                        .ok_or_else(|| {
+                            format!("{person} has no address in {channel} this IO can write to")
+                        })
+                };
+                let read = outbound_of(
+                    msg,
+                    &own_ich,
+                    conversations,
+                    C::forwards(),
+                    &self.blobs,
+                    copy_address,
+                )
+                .await;
+                match read {
                     Err(refusal) => {
                         refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
                     }
@@ -724,13 +749,29 @@ impl<C: Channel> Sends<C> {
                     .await;
             }
             Work::Open(request) => {
+                // Nobody writes to the node's own address, a person's or one written
+                // (docs/ich-and-identifiers-v1.md §7.1).
+                if is_own_address(channel, &address, &request.address) {
+                    let refusal = refused(
+                        OWN_ADDRESS,
+                        "the address is this connection's own: it writes to others",
+                    );
+                    tracing::warn!(node_name = %node, code = %refusal.code,
+                        "CONVERSATION_OPEN refused");
+                    answer_open(dispatcher, &request.msg, refused_payload(&refusal)).await;
+                    return;
+                }
                 let person = match &request.person {
                     Some(person) => person.clone(),
                     None => {
                         let config = control.state().effective_config.unwrap_or_default();
                         let holder = self
                             .inbound
-                            .holder(&request.address, identity_timeout(&config))
+                            .holder(
+                                &request.address,
+                                request.register,
+                                identity_timeout(&config),
+                            )
                             .await;
                         match holder {
                             Ok(person) => person,

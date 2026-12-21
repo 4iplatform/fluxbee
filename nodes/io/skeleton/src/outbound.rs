@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::channel::Channel;
 use crate::conversations::{Conversations, Route};
 use crate::message::{File, Forward, Outbound, Reply, Sent, CC_MAX};
-use crate::open::OpenRequest;
+use crate::open::{is_ilk_id, OpenRequest};
 
 /// The longest a channel's `send` may take.
 pub(crate) const SEND_DEADLINE: Duration = Duration::from_secs(60);
@@ -190,13 +190,16 @@ pub(crate) fn own_route(
 /// (the operator, 2026-12-01). The message it forwards, when it carries one (stage 2 §10), is read
 /// the same way: given to a channel that `forwards`, else folded into the text and files
 /// (`fold_forward`); one that cannot be read is refused, and nothing goes. So are the copies it asks
-/// for (stage 2 §11), when they cannot be read.
+/// for (stage 2 §11), when they cannot be read, or one of them has no address here: `copy_address`
+/// gives the address of the channel's type a person is written to at
+/// (docs/ich-and-identifiers-v1.md §3.5), or why none.
 pub(crate) async fn outbound_of(
     msg: &Message,
     own_ich: &str,
     conversations: &Conversations,
     forwards: bool,
     blobs: &BlobToolkit,
+    copy_address: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Outbound, Refusal> {
     let (reply, answers) = own_route(msg, own_ich, conversations)?;
     let (text, files) = text_and_files(&msg.payload, blobs)
@@ -210,6 +213,7 @@ pub(crate) async fn outbound_of(
             .context
             .as_ref()
             .and_then(|context| context.pointer("/io/cc")),
+        copy_address,
     )
     .map_err(|why| refusal(INVALID_CC, why))?;
     let forward = match msg
@@ -249,36 +253,45 @@ pub(crate) const NOT_FORWARDABLE: &str = "not_forwardable";
 /// The reason a message whose copies cannot be read is refused with (stage 2 §11).
 pub(crate) const INVALID_CC: &str = "invalid_cc";
 
-/// The copies a message for the channel asks for, `meta.context.io.cc` (stage 2 §11): a list of
-/// addresses in the channel, each trimmed and once in any case, at most `CC_MAX`; none when it is
-/// absent or `null`. Why not, when it cannot be read: not a list of strings, an empty address, or
-/// more than `CC_MAX`.
-fn cc_of(cc: Option<&Value>) -> Result<Vec<String>, String> {
+/// The copies a message for the channel asks for, `meta.context.io.cc` (stage 2 §11;
+/// docs/ich-and-identifiers-v1.md §7.2): a list of people, each by ILK (`ilk:<uuid>`), at most
+/// `CC_MAX`; none when it is absent or `null`. Each one's address in the channel is `copy_address`'s,
+/// once in any case. Why not, when it cannot be read: not a list of ILKs, more than `CC_MAX`, or a
+/// person with no address here, with `copy_address`'s reason.
+fn cc_of(
+    cc: Option<&Value>,
+    copy_address: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
     let Some(cc) = cc.filter(|cc| !cc.is_null()) else {
         return Ok(Vec::new());
     };
     let list = cc
         .as_array()
-        .ok_or_else(|| "the copies asked for are not a list of addresses".to_string())?;
-    let mut copies: Vec<String> = Vec::new();
-    for address in list {
-        let address = address
+        .ok_or_else(|| "the copies asked for are not a list of people's ILKs".to_string())?;
+    let mut people: Vec<String> = Vec::new();
+    for person in list {
+        let person = person
             .as_str()
-            .map(str::trim)
-            .ok_or_else(|| "a copy asked for is not an address".to_string())?;
-        if address.is_empty() {
-            return Err("a copy asked for is empty".to_string());
-        }
-        let lower = address.to_lowercase();
-        if copies.iter().any(|kept| kept.to_lowercase() == lower) {
+            .map(|person| person.trim().to_ascii_lowercase())
+            .filter(|person| is_ilk_id(person))
+            .ok_or_else(|| "a copy asked for is not a person's ILK ('ilk:<uuid>')".to_string())?;
+        if people.contains(&person) {
             continue;
         }
-        if copies.len() == CC_MAX {
+        if people.len() == CC_MAX {
             return Err(format!(
-                "the message asks to copy more than {CC_MAX} addresses"
+                "the message asks to copy more than {CC_MAX} people"
             ));
         }
-        copies.push(address.to_string());
+        people.push(person);
+    }
+    let mut copies: Vec<String> = Vec::new();
+    for person in &people {
+        let address = copy_address(person).map_err(|why| format!("a copy cannot go: {why}"))?;
+        let lower = address.to_lowercase();
+        if !copies.iter().any(|kept| kept.to_lowercase() == lower) {
+            copies.push(address);
+        }
     }
     Ok(copies)
 }
@@ -745,9 +758,16 @@ mod tests {
             "payload": payload,
         });
         let index = index();
-        let out = outbound_of(&forwarding(forward.clone()), OWN_ICH, &index, true, &blobs)
-            .await
-            .expect("an outbound");
+        let out = outbound_of(
+            &forwarding(forward.clone()),
+            OWN_ICH,
+            &index,
+            true,
+            &blobs,
+            nobody,
+        )
+        .await
+        .expect("an outbound");
         assert_eq!(out.text, "Juan, Carlos mandó el remito.");
         assert!(out.files.is_empty());
         let made = out.forward.expect("its forward");
@@ -766,7 +786,7 @@ mod tests {
         let mut other = forward;
         other["channel"] = json!("email");
         other["ich"] = json!("ich:0a0a0a0a-0000-5000-8000-000000000002");
-        let out = outbound_of(&forwarding(other), OWN_ICH, &index, true, &blobs)
+        let out = outbound_of(&forwarding(other), OWN_ICH, &index, true, &blobs, nobody)
             .await
             .expect("an outbound");
         assert!(!out.forward.expect("its forward").own);
@@ -784,9 +804,16 @@ mod tests {
             "message": {"id": "<r@acme.example>", "timestamp": "2026-12-11T13:30:00Z"},
             "payload": payload,
         });
-        let out = outbound_of(&forwarding(forward), OWN_ICH, &index(), false, &blobs)
-            .await
-            .expect("an outbound");
+        let out = outbound_of(
+            &forwarding(forward),
+            OWN_ICH,
+            &index(),
+            false,
+            &blobs,
+            nobody,
+        )
+        .await
+        .expect("an outbound");
         assert_eq!(out.forward, None);
         assert_eq!(
             out.text,
@@ -820,9 +847,16 @@ mod tests {
             "payload": {"type": "text", "content": "hola"},
         });
         let index = index();
-        let read = outbound_of(&forwarding(whole.clone()), OWN_ICH, &index, true, &blobs)
-            .await
-            .expect("an outbound");
+        let read = outbound_of(
+            &forwarding(whole.clone()),
+            OWN_ICH,
+            &index,
+            true,
+            &blobs,
+            nobody,
+        )
+        .await
+        .expect("an outbound");
         let made = read.forward.expect("its forward");
         assert_eq!(
             (made.text.as_str(), made.writer_line().as_str()),
@@ -834,7 +868,7 @@ mod tests {
         let mut not_text = whole;
         not_text["payload"] = json!({"type": "image"});
         for forward in [no_ich, not_text] {
-            let refused = outbound_of(&forwarding(forward), OWN_ICH, &index, true, &blobs)
+            let refused = outbound_of(&forwarding(forward), OWN_ICH, &index, true, &blobs, nobody)
                 .await
                 .unwrap_err();
             assert_eq!(refused.reason, NOT_FORWARDABLE, "{refused:?}");
@@ -846,48 +880,99 @@ mod tests {
         answer(json!({"in_reply_to": "m-1", "cc": cc}))
     }
 
-    /// The copies the agent asks for (stage 2 §11): trimmed, each once in any case, at most 5 once
-    /// the repeats are out; none when absent or `null`. A list that cannot be read is refused, and
-    /// nothing goes.
+    /// A copies' lookup that knows nobody: for a message that asks for no copy.
+    fn nobody(person: &str) -> Result<String, String> {
+        Err(format!("{person} has no address here"))
+    }
+
+    /// The ILK of the test person `n`.
+    fn person(n: usize) -> String {
+        format!("ilk:5d1f0c3e-0000-4c2b-9d3e-{n:012}")
+    }
+
+    /// A copies' lookup of the test people: person `n` is written to at `p<n>@acme.example`, but
+    /// 2, written to where 1 is, and 9, who has no address here.
+    fn in_acme(ilk: &str) -> Result<String, String> {
+        let n = (1..=9)
+            .find(|n| person(*n) == ilk)
+            .ok_or("not a test person")?;
+        match n {
+            2 => Ok("P1@acme.example".to_string()),
+            9 => Err(format!("{ilk} has no address in chat this IO can write to")),
+            n => Ok(format!("p{n}@acme.example")),
+        }
+    }
+
+    /// The copies the agent asks for (stage 2 §11; docs/ich-and-identifiers-v1.md §7.2): people by
+    /// ILK, each one's address found here and written once in any case, at most 5 people once the
+    /// repeats are out; none when absent or `null`. A list that cannot be read is refused, and so
+    /// is one that names a person with no address here, with the reason; nothing goes.
     #[tokio::test]
-    async fn the_copies_asked_for_are_read_once_each_and_a_bad_list_is_refused() {
+    async fn the_copies_asked_for_name_people_and_a_bad_list_is_refused() {
         let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig::default()).expect("blobs");
         let index = index();
-        let cc = json!([" Sur@Lab.test ", "sur@lab.test", "carlos@acme.example"]);
-        let out = outbound_of(&copying(cc), OWN_ICH, &index, true, &blobs)
+        let cc = json!([
+            format!(" {} ", person(1)),
+            person(1).to_uppercase().replace("ILK:", "ilk:"),
+            person(2),
+            person(3)
+        ]);
+        let out = outbound_of(&copying(cc), OWN_ICH, &index, true, &blobs, in_acme)
             .await
             .expect("an outbound");
-        assert_eq!(out.cc, ["Sur@Lab.test", "carlos@acme.example"]);
+        assert_eq!(out.cc, ["p1@acme.example", "p3@acme.example"]);
 
-        let mut five: Vec<String> = (1..=CC_MAX).map(|n| format!("p{n}@acme.example")).collect();
-        five.push("P1@acme.example".to_string());
-        let out = outbound_of(&copying(json!(five)), OWN_ICH, &index, true, &blobs)
-            .await
-            .expect("an outbound");
+        let mut five: Vec<String> = (3..=CC_MAX + 2).map(person).collect();
+        five.push(person(3));
+        let out = outbound_of(
+            &copying(json!(five)),
+            OWN_ICH,
+            &index,
+            true,
+            &blobs,
+            in_acme,
+        )
+        .await
+        .expect("an outbound");
         assert_eq!(out.cc.len(), CC_MAX);
 
         let absent = answer(json!({"in_reply_to": "m-1"}));
         for msg in [absent, copying(Value::Null)] {
-            let out = outbound_of(&msg, OWN_ICH, &index, true, &blobs)
+            let out = outbound_of(&msg, OWN_ICH, &index, true, &blobs, nobody)
                 .await
                 .expect("an outbound");
             assert!(out.cc.is_empty(), "{:?}", out.cc);
         }
 
-        let six: Vec<String> = (1..=CC_MAX + 1)
-            .map(|n| format!("p{n}@acme.example"))
-            .collect();
+        let six: Vec<String> = (3..=CC_MAX + 3).map(person).collect();
         for cc in [
-            json!("sur@lab.test"),
-            json!(["sur@lab.test", 7]),
-            json!(["sur@lab.test", "  "]),
+            json!(person(1)),
+            json!([person(1), 7]),
+            json!([person(1), "  "]),
+            json!(["sur@lab.test"]),
             json!(six),
         ] {
-            let refused = outbound_of(&copying(cc.clone()), OWN_ICH, &index, true, &blobs)
+            let refused = outbound_of(&copying(cc.clone()), OWN_ICH, &index, true, &blobs, in_acme)
                 .await
                 .unwrap_err();
             assert_eq!(refused.reason, INVALID_CC, "{cc}: {refused:?}");
         }
+        // A person with no address here refuses the message, with the reason.
+        let refused = outbound_of(
+            &copying(json!([person(1), person(9)])),
+            OWN_ICH,
+            &index,
+            true,
+            &blobs,
+            in_acme,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.reason, INVALID_CC, "{refused:?}");
+        assert!(
+            refused.detail.contains("has no address in chat"),
+            "{refused:?}"
+        );
     }
 
     #[test]

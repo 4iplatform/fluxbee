@@ -274,9 +274,10 @@ pub struct Outbound {
     /// The message it forwards, below its text (stage 2 §10): only for a channel that makes forwards
     /// of its own (`Channel::forwards`). Another gets it folded into `text` and `files`.
     pub forward: Option<Forward>,
-    /// The addresses the agent asks to copy, in the channel's terms (stage 2 §11), as
-    /// `meta.context.io.cc` names them: each once, at most `CC_MAX`. A channel with copies of its own
-    /// writes them, as a mail's `Cc`; another ignores them.
+    /// The addresses of the people the agent asks to copy, in the channel's terms (stage 2 §11):
+    /// `meta.context.io.cc` names each by ILK and the skeleton finds their address
+    /// (docs/ich-and-identifiers-v1.md §7.2), each once, at most `CC_MAX`. A channel with copies of
+    /// its own writes them, as a mail's `Cc`; another ignores them.
     pub cc: Vec<String>,
 }
 

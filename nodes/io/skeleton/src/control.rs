@@ -1828,8 +1828,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(unread.code, "identity_unavailable");
 
-        // An address nobody may hold yet passes the door: the send worker finds who holds it, or
-        // registers it (docs/digital-executive-v1-writes-first.md §4).
+        // An address passes the door as text: the send worker finds who holds it, and registers
+        // one nobody holds only when the request says so (docs/ich-and-identifiers-v1.md §7.1).
         let unheld = control
             .open_request(
                 &open_naming(
@@ -1841,6 +1841,36 @@ mod tests {
             .expect("an open to an address");
         assert_eq!(unheld.address, "ventas@papelera.example");
         assert_eq!(unheld.person, None);
+        assert!(!unheld.register, "nothing asked to register it");
+        for (register, registers) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!("yes"), false),
+        ] {
+            let written = control
+                .open_request(
+                    &open_naming(
+                        "AI.sales@motherbee",
+                        json!({"address": "ventas@papelera.example", "register": register}),
+                    ),
+                    |_| Err("never read".to_string()),
+                )
+                .expect("an open to an address");
+            assert_eq!(written.register, registers, "{register}");
+        }
+        assert!(!request.register, "a person is never registered");
+        // The node's own address, as identity compares two of its type.
+        assert!(crate::open::is_own_address(
+            "email",
+            "Laura@Lab.test",
+            " laura@lab.test "
+        ));
+        assert!(!crate::open::is_own_address(
+            "email",
+            "laura@lab.test",
+            "ana@lab.test"
+        ));
+        assert!(crate::open::is_own_address("fake", "Room-1", "room-1"));
         for payload in [
             json!({}),
             json!({"person_ilk": ANA, "address": "ana@acme.example"}),
