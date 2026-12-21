@@ -35,3 +35,6 @@ jobs:
 
       - name: Every channel IO node is built on the IO skeleton (A-149)
         run: python3 scripts/check_io_skeleton.py && python3 scripts/check_io_skeleton.py --self-test
+
+      - name: The ED's software reads no person's identifier (A-515)
+        run: python3 scripts/check_ed_reads_no_identifier.py && python3 scripts/check_ed_reads_no_identifier.py --self-test
