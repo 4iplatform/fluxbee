@@ -73,8 +73,9 @@ no change required
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
 - A-516 🔵 Every ED is born with a system mailbox at `@ed.fluxbee.ai` (decided 2026-12-19); how the
-  mailbox is made is to design, after the ICH revamp (the operator's idea: in `cd_deploy`, with the
-  package) (medium).
+  mailbox is made is to design (the operator's idea: in `cd_deploy`, with the package). NOT BUILT:
+  seen 2026-12-21 on the ED "Pepita" (ed43wbbwzu, born by Cloud in pruebas with plain-ed 6): one node,
+  no channel, no mailbox at ed.fluxbee.ai. The revamp is done, so its design talk can start (medium).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -96,6 +97,11 @@ no change required
   copy of the introduction reach her seconds apart and run as two turns at once, and the copy's turn (a
   notice, whose answer is never sent) writes by `case_write`. Found in 0.1.223's gate; of 0.1.213's
   build, not of stage 4. Pending: the operator picks the way (one talk).
+- A-529 🔵 The mail's text carries its From/To/Cc lines, so the model writes addresses in what it
+  writes itself (a case's subject, a mail). The operator's to decide: keep (my recommendation:
+  three things lean on those lines) or names alone. Not blocking.
+- A-528 🔵 An IO built on the skeleton takes no WF post to a team's channel; for the talk of WF
+  with the skeleton's IOs (with io.slack's stage 3).
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its four stages LIVE: 1 (identity's store) and 2 (one
   person, one ILK), with the end of a channel (A-519, A-520) and A-523, in 0.1.220; 3 (the message)
   in 0.1.222; 4 (naming whom to write to) in 0.1.223 (2026-12-21, gate 39 PASS). Open from it:
