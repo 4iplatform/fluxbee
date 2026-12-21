@@ -18,6 +18,9 @@ members = [
     "nodes/sy/cloud",
     "nodes/sy/web",
     "nodes/sy/blob",
+    # Platform services: they run on Fluxbee's own servers, outside every installation's package
+    # (docs/ed-system-mailbox-v1.md).
+    "platform/ed-mailbox",
 ]
 
 # CI runs clippy with warnings denied (.github/workflows/rust-tests.yml). These structural lints
