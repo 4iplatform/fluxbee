@@ -134,15 +134,19 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 **The skeleton's part: opening a conversation.**
 
 - **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK,
-  or, since 0.1.197, an address (below).
+  or, since 0.1.197, an address (below). Since 0.1.223 an address comes with `register`: one nobody
+  holds is registered only when it says `true`, else the open is refused with `not_registered`; and
+  the node's own address is refused with `own_address`
+  ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §11.4).
 - **The address:** one of the person's identifiers, read in identity's shared memory, as writers
   are, the other way around. Nothing is asked of SY.identity. Which one: below.
 - **The channel opens it its own way:** a new trait method, `open(address)`, which answers the
   conversation and the reply. A new mail's thread, WhatsApp's pair, a Slack DM
   (`conversations.open`). Nothing is sent to the person at the open.
-- **The answer,** `CONVERSATION_OPEN_RESPONSE`: the conversation's `thread_id` and the
-  `meta.context.io` an answer carries (`channel`, `entrypoint`, `conversation`, `reply_target`).
-  The message then goes by row 8, unchanged.
+- **The answer,** `CONVERSATION_OPEN_RESPONSE`: the conversation's `thread_id`, the person's ILK,
+  the node's ICH and the medium's type. Until 0.1.221 it carried the `meta.context.io` of an answer;
+  since 0.1.222 the way to write in the conversation stays in the node's index. The message then
+  goes by row 8.
 - **Refused,** to the sender and in the IO's log: `not_allowed` (another sender), `no_address` (no
   such person here, or no address on the channel), `not_opened` (the channel could not).
 - **Each channel's rules** stay with its IO: WhatsApp past 24 hours wants a template; a new mail's
@@ -359,13 +363,16 @@ the message; each IO makes its channel's forward.
 step 3's contract, point 8: an ED that passes a case introduces the new owner to the contact, with
 the new owner in copy. The agent asks for the copies; each IO makes them in its channel.
 
-- **What the ED's message carries:** `meta.context.io.cc`, beside the conversation's three (§5): a
-  list of addresses in the channel, normally one.
-- **What the channel is given:** `Outbound.cc`, each address trimmed and once in any case, at most 5
-  (`CC_MAX`). Absent or `null`, none.
-- **One that cannot be read** (not a list of strings, an empty address, more than 5) is refused,
-  `NOT_TAKEN` `invalid_cc`, and nothing goes. Whether an address is one the channel can write to is
-  the channel's to say: io.email.imap leaves out one that is not a mail address, with a WARN.
+- **What the ED's message carries:** `meta.context.io.cc`: a list of people, each by ILK
+  (`ilk:<uuid>`), normally one. Until 0.1.222 it was a list of addresses in the channel
+  ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §7.2, §11.4).
+- **What the channel is given:** `Outbound.cc`, the address of each person in the channel, which the
+  skeleton finds in identity's shared memory by the rule of a person's identifiers (§3.5 there), each
+  once in any case, 5 people at most (`CC_MAX`). Absent or `null`, none.
+- **One that cannot be read** (not a list of ILKs, more than 5 people, a person with no address in
+  the channel) is refused, `NOT_TAKEN` `invalid_cc`, with the reason, and nothing goes. Whether an
+  address is one the channel can write to is the channel's to say: io.email.imap leaves out one that
+  is not a mail address, with a WARN.
 - **A channel with copies of its own** writes them, as a mail's `Cc`
   ([io.email.imap](io-email-imap-v1.md) §9, §11); one without ignores them.
 - **`cc` joins the skeleton's names (§3):** an answer carries back the context of the message it

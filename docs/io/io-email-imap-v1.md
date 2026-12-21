@@ -322,8 +322,9 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   answer to it goes the same way. The AI keeps a copy's answer; step 3 sends it when the copy comes
   from the person of a case passed to this ED, and the ED that passed the case, which the person wrote
   to in `To`, gets the answer in copy and stays silent.
-- **The copies the ED asks for** (`meta.context.io.cc`, the skeleton's `Outbound.cc`,
-  [stage 2](io-skeleton-v1-stage-2.md) §11; A-492), as a pass's introduction: in `Cc` after the
+- **The copies the ED asks for** (`meta.context.io.cc` names people by ILK, and the skeleton gives
+  the node their addresses in `Outbound.cc`, [stage 2](io-skeleton-v1-stage-2.md) §11; A-492), as a
+  pass's introduction: in `Cc` after the
   people above, each once, never the ED nor someone in `To`. One that is not a mail address is left
   out, with a WARN. The skeleton's notice copies no one.
 - **The subject:** `Re: ` and the original subject without the `Re:` it carried, nor its forms in

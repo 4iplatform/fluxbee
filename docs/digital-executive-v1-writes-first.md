@@ -1,10 +1,10 @@
 # The Digital Executive v1: it writes first (A-114)
 
-> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §0, §2.1 and §4, where the
+> **Replaced in part (the operator's decisions of 2026-12-19; built for 0.1.223):** §0, §2.1 and §4, where the
 > ED's software looks a person's address up in identity (`person_address`) and hands it to the IO. The ED's
 > software reads no identifier: it names the person, by ILK or by an address it read in the message, and the
 > IO node finds the identifier. The rule of 2026-12-09 (§7) stays, in two halves. See [the ICH and a person's
-> identifiers](ich-and-identifiers-v1.md) §7.1 and §10.
+> identifiers](ich-and-identifiers-v1.md) §7.1, §10 and, for what its code fixed, §11.4.
 
 **Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; built for 0.1.197,
 with what the code refined in §0; a person's address fixed for 0.1.198, by what 0.1.197's gate found

@@ -2263,8 +2263,11 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
 - **An ED writes first** with `case_write` (docs/digital-executive-v1-cases.md §3.3): ask it to write
   to someone, by a name it knows or an address. It opens a new conversation through its own mailbox
   and sends the mail in that same turn, and the person joins the case; their answer falls in that
-  thread, and the ED tells whoever asked in their own conversation. An address nobody registered
-  goes only if it is written in the message that asks. An ED with no mailbox of its own says so.
+  thread, and the ED tells whoever asked in their own conversation. A name finds a registered
+  person of the ED's tenant, and the ED's mail node finds their address; two people of one name are
+  told apart by their place in the legal entity, or by an address written in a message. An address
+  nobody registered goes only if it is written in the message that asks. An ED with no mailbox of
+  its own says so.
 - **A correction goes through the ED:** tell it, in a conversation with it, to move, close or set a
   task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
 - **A task not done is logged:** a fire SY.timer could not deliver within its hour is its

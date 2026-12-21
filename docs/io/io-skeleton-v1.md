@@ -540,7 +540,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `NOT_TAKEN` `node_busy`, retryable.
 - **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
   `CONVERSATION_OPEN`, a `system` message, with a person's ILK (`person_ilk`) or, since 0.1.197, an
-  address (`address`), one of the two.
+  address (`address`), one of the two; with an address, `register` says whether one nobody holds is
+  registered ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §7.1, §11.4).
   - A person's address is one of their identifiers, read from identity's shared memory and never
     asked of SY.identity: of the channel's type, among the ones the IO's tenant sees. The SDK's
     `identifier_to_write_to` picks it
@@ -548,16 +549,21 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     first, then the IO's tenant's; in each, one declared at a registration, then one a later edit
     added, then one an IO wrote; in each, the oldest. With none, `no_address`.
   - An address, at most 255 bytes with no space or control character, has its holder found as a
-    writer's is, or registered as a new writer is (`ILK_PROVISION` in the IO's tenant), by the send
-    worker, before the channel opens.
+    writer's is, by the send worker, before the channel opens. One nobody holds is registered as a
+    new writer is (`ILK_PROVISION` in the IO's tenant) only when the request says `register: true`,
+    which the ED's software says of an address written in the message it answers; else the open is
+    refused with `not_registered`.
+  - The node's own address is written to by nobody: `own_address`.
   - The channel's `open` makes the conversation, through the send queue, within 60 s, and sends
     nothing to the person.
-  - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, person_ilk, context: {io: {channel,
-    entrypoint, conversation, reply_target}}}`. The message then goes as any answer does, and the
+  - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, person_ilk, ich, channel}`: the thread,
+    the person as the node found or registered them, the node's ICH and the medium's type. The way
+    to write in it stays in the node's index. The message then goes as any answer does, and the
     person's answers fall in the same thread.
   - Refused, with `{ok: false, error: {code, message}}` and a WARN: `not_allowed`, `no_address`,
-    `not_opened`, `invalid_request`, `identity_unavailable`, `identity_refused`, `node_busy`, or why
-    the channel does not run (`not_configured`, `channel_not_running`).
+    `not_registered`, `own_address`, `not_opened`, `invalid_request`, `identity_unavailable`,
+    `identity_refused`, `node_busy`, or why the channel does not run (`not_configured`,
+    `channel_not_running`).
 - **Failing:** a `Failed` send, one whose five tries ran out, or one past its 60 s, is told to the
   message's sender as `NOT_TAKEN` `not_sent`, on its trace. The IO logs a WARN with the trace, and
   counts it in `extensions.sends`: three in a row mark the node `DEGRADED` (row 4).

@@ -2,9 +2,9 @@
 
 **Status:** DECIDED, 2026-12-19. The record of the ICH talk of 2026-12-18 and 19 (FINDINGS A-515), written as
 the system it leaves and not as the talk went: nine points, each closed by the operator, whose words are quoted
-where a point was decided. Read against the code of 0.1.219. **Not built yet:** it is built in four stages, all
-of them before the Slack IO goes on (§11). Until a stage is live, the reference and the nodes' pages go on
-describing the code as it is.
+where a point was decided. Read against the code of 0.1.219. **Built in four stages** (§11), all of them
+before the Slack IO goes on: stages 1 and 2 are live since 0.1.220, stage 3 since 0.1.222, and stage 4 is
+written for 0.1.223 (§11.4). What each one settled as it was built is under its stage.
 
 **What it decides:**
 
@@ -989,6 +989,78 @@ addresses, at the head of the message's text (nodes/io/email/src/text.rs), so th
 them in what it writes itself: a case's subject, a line of its log, an alarm's text. What Fluxbee writes names
 by name alone; what the model writes does not, until the text's own lines change (FINDINGS A-529, with stage
 4's copies).
+
+### 11.4 Stage 4, naming whom to write to: what it settles
+
+Written on 0.1.222, for 0.1.223. §7 decided it; this is what its code fixed.
+
+1. **`CONVERSATION_OPEN` names a person or an address, and an address says whether it may be registered.** Its
+   payload is `{person_ilk}` or `{address, register}`. The node looks an address up as it looks a writer up
+   (§3.2). One nobody holds is registered as a new writer only with `register: true`, else the open is refused
+   with `not_registered`. `register` is the ED's software's half of the rule of 2026-12-09: true only for an
+   address written in the message of the turn. The node's half is the lookup.
+2. **Nobody writes to a node's own address.** An open that ends at it, named by address or found for a person,
+   is refused with `own_address`. Two addresses are compared as identity writes an identifier of that type,
+   letter case aside. The ED's software still leaves the ED itself out of the people a name finds, by ILK.
+3. **The ED's software reads no identifier.** In `write_first`:
+   - the ED's mailbox is its node and the ED's tenant, with no address;
+   - a name finds the people of the ED's tenant by name, no longer "the people the mailbox reaches". Whether
+     the mailbox has an address of theirs is the node's answer: its `no_address` reaches the model as
+     `not_registered`;
+   - an address goes on as text, with whether it is written in the message of the turn. Who holds it is the
+     node's answer.
+4. **Several people of one name** are listed by name, each with their place in the legal entity when they hold
+   one: `Ana Perez (Compras)`. The model names the one it means by their whole name, or by an address it read in
+   a message.
+5. **Who an address is, the open's answer says** (`person_ilk`). The case names them by identity's name, else by
+   the address's part before the `@`, as an IO node names a writer whose medium shows no name. Whether the case
+   has room for one more person is asked once the conversation is open and before anything is sent: a mail's
+   open sends nothing.
+6. **`case_write` with a case: a name finds the case's people first,** and takes the ILK the case holds
+   (§7.2.1). It is how the new owner of a passed case writes to its contact. A name that finds nobody of the
+   case, or several, is looked up in the tenant as before.
+7. **`case_tell`'s `whom` is a name.** An address names nobody of a case: the software looks no address up, and
+   a case's block names its people by name alone (§6.3).
+8. **A pass's contact is `{ilk, name, channel}`,** and reads `Pedro Ruiz (email)`: the name and the medium they
+   talked by. The case a pass opens names the contact by name alone.
+9. **A pass to a person who is no ED** opens the conversation by their ILK. The node finds their declared mail
+   (§3.5), or answers `no_address`.
+10. **The copies name people.** `meta.context.io.cc` is a list of ILKs, 5 people at most once the repeats are
+    out. The skeleton finds each one's address of the channel's type as the IO's tenant sees it (§3.5), and
+    gives the channel the addresses as before (`Outbound.cc`): the mail node did not change. A person with no
+    address there refuses the message, `invalid_cc`, with who and why. The ED's software copies a passed
+    case's new owner only when the org chart shows a declared mail of theirs, so no introduction is refused for
+    an owner with none.
+11. **A case's name for a person** is identity's name, else the name their medium showed, else their ILK. No
+    part of an address identity holds makes a name any more.
+12. **The guard** is `scripts/check_ed_reads_no_identifier.py`, run with its self-test by the posture guards
+    in CI. In the AI SDK and the AI nodes no source calls one of the SDK's readers of identifiers
+    (`who_writes`, `holder`, `identifier_of`, `identifiers_of`, `identifier_to_write_to` and their forms). It
+    does not read the org chart's file, nor a file's tests, where a fake of an IO node looks an address up as
+    the node does.
+
+**What the ED's software still reads, as §3.4 decided:** a colleague's declared emails and phones, in the org
+chart. They are shown where the structure allows it, tell whether a contact's new mail already copies the new
+owner (read in the mail's own head), and tell whether to ask for the copy of point 10.
+
+**The forward** (§7.2.5) was built with the message, in stage 3 (§11.3).
+
+**The mail's text keeps its head (FINDINGS A-529, read as by design).** §7.1.1 and §7.2.3 count on the model
+reading an address in a message: the mail node writes the mail's `From`, `To` and `Cc` lines ahead of its
+body, and a forwarded mail brings its header. So a line the model writes may hold an address it read there.
+What Fluxbee writes holds none.
+
+**Nothing stored changes shape,** so this stage deletes nothing on 8.x. A pass written before it carries the
+contact's address under `ich`, which is no longer read.
+
+**Limits:**
+
+- A name may find someone the mailbox cannot write to, a person known by Slack alone: the node refuses, and
+  the model is told the mailbox has no address of theirs. Before, such a person was left out without a word,
+  so two people of one name, one of them without mail, now have to be told apart.
+- Two people of one name with no place in the legal entity are told apart only by an address read in a
+  message.
+- Mail alone writes first, as before (§7.1.6).
 
 ## 12. Open
 
