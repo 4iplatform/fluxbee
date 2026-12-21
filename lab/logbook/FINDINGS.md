@@ -99,6 +99,10 @@ no change required
   copy of the introduction reach her seconds apart and run as two turns at once, and the copy's turn (a
   notice, whose answer is never sent) writes by `case_write`. Found in 0.1.223's gate; of 0.1.213's
   build, not of stage 4. Pending: the operator picks the way (one talk).
+- A-531 🟢 Identity cuts a node's name to 128 bytes without a word when it writes an ILK's
+  `handler_node` in its shared memory (`copy_bytes_with_len`, sy_identity.rs), while the router takes
+  names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
+  by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
 - A-529 🔵 The mail's text carries its From/To/Cc lines, so the model writes addresses in what it
   writes itself (a case's subject, a mail). The operator's to decide: keep (my recommendation:
   three things lean on those lines) or names alone. Not blocking.
@@ -1273,6 +1277,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-531 🟢 [SY.identity, its shared memory] pending — A node's name past 128 bytes is cut without a word in an ILK's entry
+
+**Found 2026-12-21 while naming a mailbox's IO by its address (A-516); verified in the code, not seen live.**
+
+- **In the code:** `IlkEntry.handler_node` is `[u8; 128]` (src/shm/mod.rs), and identity writes it with `copy_bytes_with_len` (sy_identity.rs, building an ILK's entry from `identification.node_name`), which keeps the first 128 bytes and says nothing. A channel's node is held in 128 too (`ICH_NODE_MAX_LEN`), and there identity refuses a longer name (*"the node's name passes 128 bytes"*). The router registers names of up to 256 (`NODE_NAME_MAX_BYTES`, src/router/mod.rs).
+- **What it would do:** a node launched with a name of 129 to 256 bytes registers in the router, and its ILK's node in identity's region is a cut name, which matches no node: whoever reads the region by node name finds nothing.
+- **Today:** SY.deploy names nodes of at most 128 bytes (A-516: an address too long is `BLANK_INVALID` at its order); the orchestrator's `run_node` from an operator or Archi takes any name of the router's characters.
+- **Ways:** identity refuses an ILK whose node's name passes 128, as it refuses a channel's; or the orchestrator refuses a managed node's name past 128 at `run_node`. The second guards every way in.
+- **Severity:** 🟢. Nobody makes such a name today.
 
 ### A-530 🟡 [the ED's cases, the AI runtime] to talk, one point — A passed case's new owner writes to its contact twice: the pass and the introduction's copy run as two turns at once
 
