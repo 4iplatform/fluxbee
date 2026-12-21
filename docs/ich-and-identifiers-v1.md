@@ -3,8 +3,8 @@
 **Status:** DECIDED, 2026-12-19. The record of the ICH talk of 2026-12-18 and 19 (FINDINGS A-515), written as
 the system it leaves and not as the talk went: nine points, each closed by the operator, whose words are quoted
 where a point was decided. Read against the code of 0.1.219. **Built in four stages** (§11), all of them
-before the Slack IO goes on: stages 1 and 2 are live since 0.1.220, stage 3 since 0.1.222, and stage 4 is
-written for 0.1.223 (§11.4). What each one settled as it was built is under its stage.
+before the Slack IO goes on: stages 1 and 2 are live since 0.1.220, stage 3 since 0.1.222, and stage 4
+since 0.1.223 (§11.4). What each one settled as it was built is under its stage.
 
 **What it decides:**
 
@@ -992,7 +992,7 @@ by name alone; what the model writes does not, until the text's own lines change
 
 ### 11.4 Stage 4, naming whom to write to: what it settles
 
-Written on 0.1.222, for 0.1.223. §7 decided it; this is what its code fixed.
+Written on 0.1.222, live in 0.1.223. §7 decided it; this is what its code fixed.
 
 1. **`CONVERSATION_OPEN` names a person or an address, and an address says whether it may be registered.** Its
    payload is `{person_ilk}` or `{address, register}`. The node looks an address up as it looks a writer up
@@ -1062,6 +1062,20 @@ contact's address under `ich`, which is no longer read.
 - Two people of one name with no place in the legal entity are told apart only by an address read in a
   message.
 - Mail alone writes first, as before (§7.1.6).
+
+**On 8.x, checked at 0.1.223 (2026-12-21, lab/DEPLOYMENTS.md):** Ana asks Laura Gate to write to Raul Rumbo, a
+registered person: the software hands his ILK to the mail node, which finds his address, and the case holds him
+by name. She asks her to write to an address written in her mail that nobody held: the node registers it on a
+temporary ILK and the case names him by the address's part before the `@`. She asks her to write to Leo Lab, a
+name two people hold: nothing is sent and Laura asks which one. An order from someone nobody knew is passed to
+Laura Sur: the introduction goes with her in copy, named by ILK in the message SY.storage kept and written to
+the address her node found; her case names the contact with no address, and she writes to him by the case's
+person. The refusals `own_address`, `not_registered` and `invalid_cc`, and a pass to a person who is no ED, ran
+in tests alone.
+
+**What the gate showed that the stage does not settle:** the model still writes an address it read in a
+message's text (FINDINGS A-529), and a pass's new owner wrote to its contact twice, once from the turn of the
+introduction's copy (FINDINGS A-530, of the pass's own build).
 
 ## 12. Open
 

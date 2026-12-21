@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.223** | 2026-12-21 | `cc4b28db` | motherbee + spokes (core): the ICH revamp's stage 4, naming whom to write to (A-515): an open takes a person's ILK or `{address, register}` and the node refuses `not_registered` and `own_address`; a copy names a person by ILK and the IO skeleton finds its address; the ED's software reads no identifier, kept so by a guard in CI; a pass's contact is an ILK, a name and a medium. No stored data changes shape, nothing deleted | ✅ live, health clean on the four hives; gate 39 PASS, the smoke's 21 and the standing ED's 4: a person written to by name, an address written in the mail, a name two people hold, a case's person told again by name, a pass with its copy and the new owner's own mail. In pruebas, to stay: the legal entity's structure, Marta Ruiz and Raul Rumbo. Found: a pass's new owner writes to its contact twice (A-530); shown again: A-529 | the snapshots `pre-0-1-223` (each machine at 0.1.222, on fb-pve0012) |
 | **0.1.222** | 2026-12-20 | `a79d2466` | motherbee + spokes (core): the ICH revamp's stage 3, the message (A-515, A-513): a message says the connection's ICH and its writer by kind and name, no address and no route; the IO skeleton's index of conversations; the ED's conversations, answers and names alone; WF's `ich` (store's schema 10) | ✅ live, health clean on the four hives; gate 44 PASS and the standing ED's 4: the smoke node, the stopped node's read, the EDs' channels in identity, the thread with copies and its reminder (it left as an answer to the conversation's last mail), no address in any message's meta, a case of the shape before renewed by its person's next mail. Shown and not settled: the mail's text carries its From/To/Cc lines, so the model writes addresses (A-529) | the snapshots `pre-0-1-222` (each machine at 0.1.221, on fb-pve0012); not the package alone: 0.1.221 does not read a WF store at schema 10 nor a conversation kept in the new shape |
 | **0.1.221** | 2026-12-20 | `7cbb0974` | motherbee + spokes (core): a joined person's cases are told to the ED as that same person's (A-527), SY.identity says why it does not start when its database is missing and it may not create it (A-524), the factory reset leaves a legal entity to its tenant's step (A-526). No stored data changes. The first deploy with the hive's machines on fb-pve0012 (moved live the same evening, B-29) | ✅ live, health clean on the four hives; gate 17 PASS: the standing ED before, during and after, the smoke node, the stopped node's read, and A-527 live (after a merge the ED tells the person both of her cases, the one it had denied on 0.1.220 too). A-524 and A-526 not exercised (no database emptied, no reset run) | the snapshots `pre-0-1-221` (each machine at 0.1.220, on fb-pve0012), or `fluxbee=0.1.220` from the repo: nothing stored changed |
 | **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read; with the EDs born again (the operator's keys loaded): channels and identifiers as designed, contacts, registrations and merges, the end of a channel (A-519), 60 checks pass. Found A-527: a joined person's case is shown to the ED under the contact's old name, and the ED denies it (the fix written, to release) | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
@@ -232,6 +233,94 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.223 — The ICH revamp's stage 4: naming whom to write to (A-515)
+
+- **Date:** 2026-12-21 (03:00Z; 00:00 ART) · **Previous version:** 0.1.222 · **Commit:** `cc4b28db`.
+- **Scope:** motherbee and the three spokes (core): the IO skeleton (the open, the copies), the AI SDK (writing
+  first, the cases' tools, a pass's contact), the tool catalog, a guard in CI, the docs. Nothing stored changes
+  shape.
+- **Why:** the operator, on the stage's report: *"si, hacelo por favor"*, to the install and to the gate making
+  the legal entity's structure in pruebas. Nothing was deleted.
+- **What changed** (docs/ich-and-identifiers-v1.md §11.4):
+  - `CONVERSATION_OPEN` takes `{person_ilk}` or `{address, register}`. The node finds who holds an address; one
+    nobody holds is registered only with `register`, true for an address written in the message of the turn,
+    else refused with `not_registered`. An open that ends at the node's own address is refused (`own_address`).
+  - The ED's software reads no person's identifier (`scripts/check_ed_reads_no_identifier.py`, in
+    posture-guards): a name finds people by name, an address goes on as text, and who it is the open's answer
+    says.
+  - A copy is a person's ILK in `meta.context.io.cc`; the skeleton finds each one's address, and refuses
+    `invalid_cc` with the reason when one has none.
+  - A pass's contact is `{ilk, name, channel}`; `case_tell` takes a name; `case_write` with a case finds the
+    case's people first.
+- **Verified before:** on fb-build clippy (root and IO), every Rust test and the IO workspace's tests on
+  `e131bbf0` (1439 s); GitHub CI green on `e131bbf0` (posture-guards with the new guard,
+  router-dispatcher-guards, rust-tests). The runs before had found one compile error and eight tests in the
+  shape before, fixed at their source (logbook 2026-12-20).
+- **Build:** 02:42:06Z to 02:59:55Z, 17 min 49 s, `fluxbee_0.1.223_amd64.deb` 260,447,028 bytes; published in
+  11 s.
+- **The deploy:** `ops deploy 0.1.223 --snapshot pre-0-1-223 --drop pre-0-1-222`, from 03:00:41Z, 165 s in all
+  (0.1.222: 183 s): the snapshots 32.7 s (39.7), apt install on the motherbee 50.9 s (54.0), the motherbee's
+  admin on the version 25.2 s (32.5), the spokes answering 10.1 s. `update_installation` answered in 10.4 s
+  (partial), then: the motherbee on target at +4.4 s, ingress1 +22.5 s, egress1 +26.8 s, worker1 +31.2 s. Core
+  `33718a43a4d33ba6`, installation file v7. No slow phase and no race seen: each phase before the update call is
+  under 0.1.222's; the spokes reached the target 3 to 4 s later than then (worker1 +28.3 s there).
+- **The timeline, read after:** no ERROR line from 03:00:41Z to 03:04:30Z. The restarts' own noise (the
+  motherbee's nodes losing the router, the gateways' WAN links closing, three retried identity publishes on
+  worker1) and B-27's probe warning on the egress, which was there before the deploy.
+- **After it:** the four hives on 0.1.223, `failed=0` on each, again after the gate; the edge's certificate and
+  the web exposure as before.
+- **The gate (39 PASS, 0 FAIL; the smoke's 21 and the standing ED's 4):**
+  - The standing ED (ed5dkxmyfu): its two nodes on 0.1.223 with new processes (03:02:14Z and 03:02:18Z), the
+    mailbox connected; the mail sent during the install (03:00:47Z) answered once, two seconds later, before
+    its restart; a mail after it answered in 14.6 s.
+  - The smoke (21, `r220_gate.py nodes stopped records`): a throwaway node's status in 1.44 s, retired in
+    1.28 s, purged in 1.65 s. The standing stopped node `AI.gate0233@worker1` stopped in 1.85 s and read while
+    stopped in 1.33 s, its ILK kept. Each ED's channels are its IO nodes', with the same ICHs as before the
+    deploy.
+  - The structure (7, `r223_gate.py structure people`): Marta Ruiz and Raul Rumbo registered by Cloud's door
+    (0.84 s, 0.92 s); the legal entity *Papeles del Sur S.A.* with three positions, Dirección General (Marta
+    Ruiz), Asistente de Compras (Laura Gate), Asistente de Ventas (Laura Sur), each written in under 1.8 s and
+    read back whole.
+  - By name (7, `name`): Ana asks Laura Gate to write to Raul Rumbo. His mail arrives in 12 s at
+    rumbo77@lab.test, starting its own thread; her software's line says `by_address=false`; her mail node
+    opened the conversation; the case `caguhp` holds `Raul Rumbo` by his ILK, and no address in its people or
+    conversations.
+  - By an address written in the mail (7, `address`): Ana asks her to write to rumbo78@lab.test, which nobody
+    held. The mail arrives in 12 s; `by_address=true`; identity now holds the address on a temporary ILK,
+    written by her mail node in the tenant's scope; the case `c4n6s5` names him `rumbo78`, with that ILK.
+  - A name two people hold (5, `several`): Ana asks her to write to Leo Lab. `case_write` is refused with
+    `several_people` in 3 ms, no conversation is opened, and Laura answers Ana in 16 s: *"Tengo registradas dos
+    personas llamadas "Leo Lab" y no sé a cuál te referís. ¿Me pasás el mail de Leo…?"*.
+  - Told again by name (4, `tell`): Ana asks her to tell Raul Rumbo one more thing in that case. `case_tell`
+    finds him by name; his second mail arrives in 14 s as an answer to the first, and no new conversation is
+    opened.
+  - A pass (9, `pass`): an order from rumbo79@lab.test, whom nobody knew. Laura Gate's introduction reaches
+    him in 19 s with Laura Sur in copy at laura@ed.fluxbee.ai, the address her node found for the ILK the
+    software named; SY.storage kept that message's copies as `['ilk:82b4b0e6-…']`. The case passed by the
+    internal path (`case_pass`, 7 ms); Laura Sur's case `c3ub2r` is there 10 s later and names the contact
+    `rumbo79`, as Laura Gate's does, with no address in its people. Laura Sur writes to him herself by the
+    case's person (`by_address=false`) and asks her director, Marta Ruiz, for the delivery time, by name.
+- **What the gate found (A-530):** Laura Sur wrote to the contact twice, 3.3 s apart. The pass by the internal
+  path and the copy of the introduction in her mailbox reached her 2.8 s apart and ran as two turns at once;
+  the copy's turn is a notice, whose answer is never sent, and it wrote by `case_write` with the address in
+  the copy's head. Not of this stage: the pass and the notice are 0.1.213's. Pending, the operator's to pick
+  the way.
+- **Shown again (A-529):** what Fluxbee writes names people by name alone; what the model writes still carries
+  an address it read (Laura Sur's case subject, her mail to her director).
+- **The gate's own misses, fixed in the tool:** its first cast failed three checks before any model ran. A
+  position an ED holds needs a filled position above it (`ED_WITHOUT_BOSS`, as built), so the structure got a
+  director; and juan@lab.test, like the lab's other four contact mailboxes, belongs to *Ana Lab* since the
+  gates of 0.1.220 and 0.1.221 joined them, so the door answered her ILK with `existing: true`. The cast uses
+  the spare mailboxes marta.ruiz and rumbo77/78/79 now.
+- **Left in pruebas, to stay:** the legal entity and its three positions; Marta Ruiz
+  (`ilk:6eaf8607-ec28-4015-869d-038ba19dc67e`, marta.ruiz@lab.test) and Raul Rumbo
+  (`ilk:fd80331f-8ef2-453b-8a3d-12d5ab72ee08`, rumbo77@lab.test), registered; two temporary contacts
+  (rumbo78, rumbo79); Laura Gate's cases `caguhp`, `c4n6s5` and `ctykuw` (passed), Laura Sur's `c3ub2r`, with
+  her question to Marta unanswered.
+- **Not exercised:** the refusals `own_address`, `not_registered` and `invalid_cc`; a pass to a person who is
+  no ED; the places in the legal entity in a `several_people` answer (neither Leo holds one); WF; the Slack
+  IO's arrivals.
 
 ## 0.1.222 — The ICH revamp's stage 3: the message (A-515, A-513)
 
