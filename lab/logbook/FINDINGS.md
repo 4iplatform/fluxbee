@@ -74,9 +74,9 @@ no change required
 
 - A-516 🔵 Every ED is born with a system mailbox at `@ed.fluxbee.ai` (decided 2026-12-19); DESIGNED
   2026-12-21: docs/ed-system-mailbox-v1.md (a service of ours on the one mail server, SY.admin makes the
-  mailbox at the birth), waits for the operator's OK on the record to build. NOT BUILT:
-  seen 2026-12-21 on the ED "Pepita" (ed43wbbwzu, born by Cloud in pruebas with plain-ed 6): one node,
-  no channel, no mailbox at ed.fluxbee.ai. The revamp is done, so its design talk can start (medium).
+  mailbox at the birth). STAGE 1 BUILT 2026-12-21: the service `fb-ed-mailbox`, package
+  `fluxbee-ed-mailbox`, running on the mail server (VM 104), serving no installation yet. STAGE 2 (the
+  release: SY.admin, SY.deploy, plain-ed 7) next. Pepita (ed43wbbwzu, plain-ed 6, no mailbox) waits (medium).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -1447,6 +1447,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
 ### A-516 🔵 [SY.deploy, the mail server] decided 2026-12-19, to design after the ICH revamp — Every ED is born with a system mailbox
+
+**Stage 1 (the service) BUILT 2026-12-21** (commits ac2662eb, 487f6b46, 08e5e232, 487ce014 on `daily_onworking_coa`; GitHub CI green on each; the record's §7). `platform/ed-mailbox/`: `fb-ed-mailbox`, a member of the root workspace, packaged by its own `build-deb.sh` as `fluxbee-ed-mailbox` and published in the same apt repo (fb-build, 192.168.8.241:8900); `fb-ed-mailbox init <listen> <domain>` writes the server's configuration once. On VM 104: installed by apt (its `fluxbee.list` source), active on 10.10.10.70:8790; two firewall rules added there (in: 8790 from the motherbee 10.10.10.10 alone; out: the apt repo's 8900), also in `scratchpad/gate-tools/fb-mail-domain.sh`. Checked from the motherbee with two throwaway installations, 16 of 16 as expected: no key or a wrong one 401; make, make again `TAKEN`, a mailbox made by hand `TAKEN`, `postmaster` `RESERVED`, a bad body `INVALID_REQUEST`; IMAP login with the new password; the other installation lists none and gets `NOT_YOURS`; delete, IMAP refused, the address held (`TAKEN` for the other, made again by its own); `NOT_FOUND`. The users file kept its owner and mode, the Postfix map lost the address, the state file 0600. The test installations and their records were removed after: it serves none. Found on the way and fixed: the Rust workflow did not run for a change under `platform/` (08e5e232 adds it). Next: stage 2, 8.x's key registered with it.
 
 - **Decided (the operator, 2026-12-19,** in the ICH revamp's talk, A-515's point 4): *"un ED no vive sin un email, así que acá tenemos dos opciones, o habilitamos siempre el email de @ed.fluxbee.ai a todos los ED para darle un email del sistema sí o sí, o tenemos pendiente este registro hasta que habilitan el email, es un registro en dos pasos"*; then *"sí, vamos con la casilla del sistema … imagino la creación de la casilla en el CD de deploy con el paquete.. pero te lo dejo para verlo, el tema de spam lo resolvemos, es un trámite.. queda pendiente pero no hay nada oscuro, se hace"*.
 - **What it is:** at an ED's birth the system gives it its address at `@ed.fluxbee.ai`, makes the mailbox and launches its mail connection, so an ED always has a mail that works. The address is the system's by construction, so Fluxbee Cloud no longer proves it with a code: the nominal email of docs/digital-executive-v1.md §61 goes. A customer's own address is one more connection, added later.
