@@ -1045,10 +1045,11 @@ owner (read in the mail's own head), and tell whether to ask for the copy of poi
 
 **The forward** (§7.2.5) was built with the message, in stage 3 (§11.3).
 
-**The mail's text keeps its head (FINDINGS A-529, read as by design).** §7.1.1 and §7.2.3 count on the model
-reading an address in a message: the mail node writes the mail's `From`, `To` and `Cc` lines ahead of its
-body, and a forwarded mail brings its header. So a line the model writes may hold an address it read there.
-What Fluxbee writes holds none.
+**The mail's text keeps its head (FINDINGS A-529, open: the operator's to decide).** The mail node writes the
+mail's `From`, `To` and `Cc` lines ahead of its body, and this stage left them. §7.1.1 and §7.2.3 count on the
+model reading an address in a message, and the ED's software reads those lines to tell whether a contact's new
+mail already copies the new owner. So a line the model writes may hold an address it read there. What Fluxbee
+writes holds none.
 
 **Nothing stored changes shape,** so this stage deletes nothing on 8.x. A pass written before it carries the
 contact's address under `ich`, which is no longer read.
