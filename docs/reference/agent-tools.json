@@ -2202,7 +2202,7 @@
       "when_to_use": "When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, open or closed, use case_tell.",
       "limits": [
         "`text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.",
-        "`to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.",
+        "`to` is a name or an address: a name finds the case's people, else people registered with one. An unregistered address goes only if written in the message you answer.",
         "`case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.",
         "It goes through your own connection for that channel: today, your mailbox.",
         "`forward` only when the writer of the message you answer asks for it."
@@ -2317,7 +2317,7 @@
         },
         {
           "code": "several_people",
-          "meaning": "Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one."
+          "meaning": "Several people have the name in `to`: the message names up to 5, each with their place in the legal entity when they hold one. Write `to` with the whole name of the one you mean, or with their address as you read it in a message, or ask which one."
         },
         {
           "code": "no_such_person",
@@ -2370,7 +2370,7 @@
       "summary": "Write now to someone of a case, in the conversation the case has with them.",
       "when_to_use": "To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them, except on a notice.",
       "limits": [
-        "`whom` is one of its people, as the case's block names them: a name or an address.",
+        "`whom` is one of its people, by name, as the case's block names them.",
         "`text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.",
         "A closed case opens again with it: close it once that is done.",
         "`forward` sends them the message you are answering, with its files: when what it says or carries is theirs to have."
@@ -2467,7 +2467,7 @@
         },
         {
           "code": "several_people",
-          "meaning": "Several people of the case are `whom`: write the address of the one you mean."
+          "meaning": "Several people of the case are `whom`: write the whole name of the one you mean, as the case's block names them."
         },
         {
           "code": "this_conversation",

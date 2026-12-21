@@ -2316,7 +2316,7 @@ Write to someone new for a case: open a conversation with them and send your mes
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.
-  - `to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.
+  - `to` is a name or an address: a name finds the case's people, else people registered with one. An unregistered address goes only if written in the message you answer.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
   - It goes through your own connection for that channel: today, your mailbox.
   - `forward` only when the writer of the message you answer asks for it.
@@ -2330,7 +2330,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
   - `no_mailbox`: You have no connection of your own that writes first: tell whoever asked.
   - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there.
-  - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
+  - `several_people`: Several people have the name in `to`: the message names up to 5, each with their place in the legal entity when they hold one. Write `to` with the whole name of the one you mean, or with their address as you read it in a message, or ask which one.
   - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
   - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
@@ -2434,7 +2434,7 @@ Write now to someone of a case, in the conversation the case has with them.
 - **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them, except on a notice.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
-  - `whom` is one of its people, as the case's block names them: a name or an address.
+  - `whom` is one of its people, by name, as the case's block names them.
   - `text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.
   - A closed case opens again with it: close it once that is done.
   - `forward` sends them the message you are answering, with its files: when what it says or carries is theirs to have.
@@ -2445,7 +2445,7 @@ Write now to someone of a case, in the conversation the case has with them.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
   - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them that takes an answer: case_write writes to them in a new one.
-  - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
+  - `several_people`: Several people of the case are `whom`: write the whole name of the one you mean, as the case's block names them.
   - `this_conversation`: `whom` is this conversation's person, whom your answer goes to: write it there.
   - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.

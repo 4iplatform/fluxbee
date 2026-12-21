@@ -4,15 +4,19 @@
 //! conversation through the ED's own mailbox (`CONVERSATION_OPEN`). The message goes now, and the
 //! case keeps the conversation, so the person's answer falls in that thread and the case shows it.
 //!
+//! The software reads no identifier (docs/ich-and-identifiers-v1.md §7.1): a name finds a person
+//! and gives their ILK; an address is handed on as text. The mailbox's node turns either into the
+//! identifier.
+//!
 //! - **The ED's mailbox** (§2.1): the IO node that connects the ED's mail, the channel of type
 //!   `email` the ED's ILK speaks through, whose node is an IO's (A-448). Mail alone in v1.
-//! - **Who `to` is** (§2.2), never the ED itself: an address, held by a person in SY.identity's
-//!   order, or, held by nobody, written in the message of the turn as the IO wrote it; or a name,
-//!   each of whose words starts a word of a person's name, among the people of the ED's tenant whom
-//!   the mailbox reaches.
+//! - **Who `to` is** (§2.2), never the ED itself: an address, which the mailbox looks up, and
+//!   registers when nobody holds it only if it is written in the message of the turn as the IO
+//!   wrote it; or a name, each of whose words starts a word of a person's name, among the people
+//!   of the ED's tenant.
 //! - **The open** (§2.3): `CONVERSATION_OPEN` to the mailbox, naming the address `to` is, so the
 //!   mail goes to the one written, or the person a name found, waited for up to `OPEN_WAIT`. Its
-//!   answer is the conversation the case keeps.
+//!   answer is the conversation the case keeps, with the person's ILK.
 
 use std::time::Duration;
 
@@ -40,8 +44,7 @@ pub const SEVERAL_PEOPLE: &str = "several_people";
 pub const NO_SUCH_PERSON: &str = "no_such_person";
 pub const NOT_OPENED: &str = "not_opened";
 
-/// The channel the ED writes first on in v1 (§2.1), and the type of a mail address among a
-/// person's identifiers.
+/// The channel the ED writes first on in v1 (§2.1): the type of its mailbox's ICH.
 pub(crate) const MAIL_CHANNEL: &str = "email";
 
 /// The longest address identity keeps, as the IO's door takes it.
@@ -72,12 +75,11 @@ fn not_opened(message: impl Into<String>) -> ToRefused {
     }
 }
 
-/// The ED's own mailbox (§2.1): the IO node that connects its mail, the ED's own mail address as
-/// identity holds it (empty when it holds none), and the ED's tenant, as identity holds its ILK.
+/// The ED's own mailbox (§2.1): the IO node that connects its mail, and the ED's tenant, as
+/// identity holds its ILK. Its address is its node's to know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailbox {
     pub io_node: String,
-    pub address: String,
     pub tenant: String,
 }
 
@@ -91,8 +93,8 @@ fn no_mailbox() -> ToRefused {
 }
 
 /// The ED's mailbox in identity's `directory`: a channel of type `email` that `ed` speaks through,
-/// whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its address is
-/// the ED's own mail identifier, its tenant the ED's ILK's. Without one, `no_mailbox`.
+/// whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its tenant is the ED's
+/// ILK's. Without one, `no_mailbox`.
 pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, ToRefused> {
     let held = directory.ilk(ed).ok_or_else(no_mailbox)?;
     let channel = directory
@@ -107,65 +109,92 @@ pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, To
         .ok_or_else(no_mailbox)?;
     Ok(Mailbox {
         io_node: channel.node.trim().to_string(),
-        address: directory
-            .identifier_of(ed, MAIL_CHANNEL, &held.tenant_id)
-            .unwrap_or_default()
-            .to_string(),
         tenant: held.tenant_id.clone(),
     })
 }
 
-/// Whom `to` names, as the software found them (§2.2).
+/// Whom `to` names, as the software found them (§2.2): a person a name found, by ILK, or an
+/// address, as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipient {
-    /// The person identity holds; None for an address nobody holds yet, which the mailbox
-    /// registers as it registers someone new who writes.
+    /// The person a name found. None when `to` was an address: the mailbox finds who holds it,
+    /// and its answer says who.
     pub person: Option<String>,
-    /// Their name, as identity has it.
+    /// Their name, as identity has it, when a name found them.
     pub name: Option<String>,
-    /// The address the conversation is opened to.
-    pub address: String,
-    /// Whether `to` was an address: the open names it then, so the mail goes to the address
-    /// written, never to another of the same person's.
-    pub by_address: bool,
+    /// The address `to` was, as the model wrote it: the open names it, so the mail goes to the
+    /// address written, never to another of the same person's. None when `to` was a name.
+    pub address: Option<String>,
+    /// For an address: whether it is written in the message of the turn as the IO wrote it, and
+    /// only then the mailbox registers one nobody holds; None on a turn that answers no person's
+    /// message.
+    pub written: Option<bool>,
 }
 
 impl Recipient {
+    /// A person the software holds already, by ILK, with the name it names them by: one of a
+    /// case's people, or a member of the legal entity.
+    pub fn person(ilk: &str, name: &str) -> Self {
+        Self {
+            person: Some(ilk.to_string()),
+            name: Some(name.to_string()),
+            address: None,
+            written: None,
+        }
+    }
+
+    /// Whether `to` was an address.
+    pub fn by_address(&self) -> bool {
+        self.address.is_some()
+    }
+
     /// How a case names them, by name alone (docs/ich-and-identifiers-v1.md §6.3): `Ana Lopez`, as
-    /// identity has it; for someone it has no name of, the name an IO node gives a writer whose
-    /// medium shows none, the part of the address before its `@`.
+    /// identity has it; for an address, the name an IO node gives a writer whose medium shows
+    /// none, its part before the `@`.
     pub fn line(&self) -> String {
         self.name
             .clone()
-            .or_else(|| crate::cases_tools::name_part(&self.address))
-            .unwrap_or_else(|| self.address.clone())
+            .or_else(|| {
+                self.address
+                    .as_deref()
+                    .and_then(crate::cases_tools::name_part)
+            })
+            .or_else(|| self.address.clone())
+            .or_else(|| self.person.clone())
+            .unwrap_or_default()
     }
 
-    /// What `CONVERSATION_OPEN` names: the address `to` was, or the person a name found.
+    /// What `CONVERSATION_OPEN` names: the address `to` was, with whether one nobody holds is
+    /// registered, or the person a name found.
     fn open_payload(&self) -> Value {
-        match (&self.person, self.by_address) {
-            (Some(person), false) => json!({"person_ilk": person}),
-            _ => json!({"address": self.address}),
+        match (&self.address, &self.person) {
+            (Some(address), _) => {
+                json!({"address": address, "register": self.written == Some(true)})
+            }
+            (None, Some(person)) => json!({"person_ilk": person}),
+            (None, None) => json!({}),
         }
     }
 }
 
 /// Who `to` is (§2.2), in identity's `directory`, for the ED `ed`, whose mailbox is `mailbox`: an
-/// address when it has an `@` (`mailto:` or an ICH's `email://` before it, too), else a name.
-/// `written` is the message of the turn as the IO wrote it, where an address nobody holds may be
-/// written; None on a task's own turn, and on a turn no IO wrote.
+/// address when it has an `@` (`mailto:` or `email://` before it, too), else a name. `written` is
+/// the message of the turn as the IO wrote it, where an address nobody holds may be written; None
+/// on a task's own turn, and on a turn no IO wrote. `known` says what identity knows of a person
+/// besides their name, their place in the legal entity: what tells two people of one name apart.
 pub fn resolve_to(
     directory: &IdentityDirectory,
     ed: &str,
     mailbox: &Mailbox,
     to: &str,
     written: Option<&str>,
+    known: impl Fn(&str) -> Option<String>,
 ) -> Result<Recipient, ToRefused> {
     let to = to.trim();
     if to.contains('@') {
-        by_address(directory, ed, &mailbox.tenant, to, written)
+        by_address(to, written)
     } else {
-        by_name(directory, ed, &mailbox.tenant, to)
+        by_name(directory, ed, &mailbox.tenant, to, known)
     }
 }
 
@@ -178,17 +207,13 @@ fn name_of(ilk: &IdentityIlkOption) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `to`, an address: its holder, or the address alone when nobody holds it and it is written in
-/// the message of the turn.
-fn by_address(
-    directory: &IdentityDirectory,
-    ed: &str,
-    tenant: &str,
-    to: &str,
-    written: Option<&str>,
-) -> Result<Recipient, ToRefused> {
+/// `to`, an address: handed on as text, never looked up here (docs/ich-and-identifiers-v1.md
+/// §7.1). The rule of 2026-12-09 is in two halves: this one says whether the address is written in
+/// the message of the turn; the mailbox's node says whether someone registered it, and registers
+/// one nobody holds only when it is written there.
+fn by_address(to: &str, written: Option<&str>) -> Result<Recipient, ToRefused> {
     let address = to.trim_start_matches('<').trim_end_matches('>').trim();
-    // As a link writes it, `mailto:`, or as an ICH does, `email://` (FINDINGS A-497).
+    // As a link writes it, `mailto:`, or with its medium before it, `email://` (FINDINGS A-497).
     let address = ["mailto:", "email://"]
         .iter()
         .find_map(|prefix| address.strip_prefix(prefix))
@@ -202,42 +227,32 @@ fn by_address(
             ),
         ));
     }
-    // Its holder in SY.identity's order, as an arrival's writer is found (the IO's `known_writer`):
-    // the one the installation answers for, an ED's own address or a Fluxbee Cloud account's
-    // verified one; then the one `tenant` knows it as.
-    match directory.who_writes(MAIL_CHANNEL, address, tenant) {
-        Some(holder) if holder.ilk_id.eq_ignore_ascii_case(ed) => Err(refused(
-            NO_SUCH_PERSON,
-            format!("{address} is your own address: you do not write to yourself"),
-        )),
-        Some(holder) => Ok(Recipient {
-            person: Some(holder.ilk_id.clone()),
-            name: name_of(holder),
-            address: address.to_string(),
-            by_address: true,
-        }),
-        None if written.is_some_and(|text| written_in(text, address)) => Ok(Recipient {
-            person: None,
-            name: None,
-            address: address.to_string(),
-            by_address: true,
-        }),
-        None => Err(refused(
-            NOT_REGISTERED,
-            match written {
-                Some(_) => format!(
-                    "nobody registered {address}, and it is not written in the message you are \
-                     answering: an address nobody registered goes only if it is written there. \
-                     Ask for it there, or write to someone registered."
-                ),
-                None => format!(
-                    "nobody registered {address}, and this turn answers no person's message: an \
-                     address nobody registered goes only if it is written in the message of \
-                     whoever asks."
-                ),
-            },
-        )),
-    }
+    Ok(Recipient {
+        person: None,
+        name: None,
+        address: Some(address.to_string()),
+        written: written.map(|text| written_in(text, address)),
+    })
+}
+
+/// The refusal of an address nobody registered that is not written in the message of the turn
+/// (`written`, as `Recipient` keeps it).
+fn not_registered(address: &str, written: Option<bool>) -> ToRefused {
+    refused(
+        NOT_REGISTERED,
+        match written {
+            Some(_) => format!(
+                "nobody registered {address}, and it is not written in the message you are \
+                 answering: an address nobody registered goes only if it is written there. \
+                 Ask for it there, or write to someone registered."
+            ),
+            None => format!(
+                "nobody registered {address}, and this turn answers no person's message: an \
+                 address nobody registered goes only if it is written in the message of \
+                 whoever asks."
+            ),
+        },
+    )
 }
 
 /// Whether `address` is a mail address one can write to: `local@domain`, the domain with a dot
@@ -273,20 +288,22 @@ fn written_in(text: &str, address: &str) -> bool {
     })
 }
 
-/// A person a name may be: their ILK, their name and the address the mailbox reaches them at.
+/// A person a name may be: their ILK and their name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Named {
     ilk: String,
     name: String,
-    address: String,
 }
 
-/// `to`, a name: the one person of `tenant` it names, among those the mailbox reaches (§2.2).
+/// `to`, a name: the one person of `tenant` it names (§2.2). Whether the mailbox reaches them is
+/// its node's to say, at the open. Several are told apart by what identity knows of each
+/// (`known`), never by an address read in identity (docs/ich-and-identifiers-v1.md §7.1).
 fn by_name(
     directory: &IdentityDirectory,
     ed: &str,
     tenant: &str,
     to: &str,
+    known: impl Fn(&str) -> Option<String>,
 ) -> Result<Recipient, ToRefused> {
     let words = words_of(to);
     if words.is_empty() {
@@ -297,43 +314,43 @@ fn by_name(
     }
     let mut people: Vec<Named> = Vec::new();
     for ilk in &directory.ilks {
-        let theirs = !ilk.ilk_id.eq_ignore_ascii_case(ed)
+        let theirs = !directory.same_person(&ilk.ilk_id, ed)
             && ilk.tenant_id.eq_ignore_ascii_case(tenant)
             && ilk.ilk_type.trim() == "human"
             && !people
                 .iter()
-                .any(|named| named.ilk.eq_ignore_ascii_case(&ilk.ilk_id));
-        let Some(name) = name_of(ilk).filter(|name| theirs && name_matches(&words, name)) else {
-            continue;
-        };
-        if let Some(address) = directory.identifier_of(&ilk.ilk_id, MAIL_CHANNEL, tenant) {
+                .any(|named| directory.same_person(&named.ilk, &ilk.ilk_id));
+        if let Some(name) = name_of(ilk).filter(|name| theirs && name_matches(&words, name)) {
             people.push(Named {
                 ilk: ilk.ilk_id.clone(),
                 name,
-                address: address.to_string(),
             });
         }
     }
-    people.sort_by(|a, b| (words_of(&a.name), &a.address).cmp(&(words_of(&b.name), &b.address)));
+    people.sort_by(|a, b| (words_of(&a.name), &a.ilk).cmp(&(words_of(&b.name), &b.ilk)));
     match people.as_slice() {
         [] => Err(refused(
             NO_SUCH_PERSON,
             format!(
-                "nobody you can write to is named {to:?}: a name finds only people registered with \
-                 one. If you know their address, write it in `to`; else ask whoever asked for it"
+                "nobody of your tenant is named {to:?}: a name finds only people registered with \
+                 one. If you read their address in a message, write it in `to`; else ask whoever \
+                 asked for it"
             ),
         )),
         [one] => Ok(Recipient {
             person: Some(one.ilk.clone()),
             name: Some(one.name.clone()),
-            address: one.address.clone(),
-            by_address: false,
+            address: None,
+            written: None,
         }),
         several => {
             let mut named = several
                 .iter()
                 .take(TO_PEOPLE_NAMED)
-                .map(|named| format!("{} ({})", named.name, named.address))
+                .map(|named| match known(&named.ilk) {
+                    Some(known) => format!("{} ({known})", named.name),
+                    None => named.name.clone(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let more = several.len().saturating_sub(TO_PEOPLE_NAMED);
@@ -343,8 +360,9 @@ fn by_name(
             Err(refused(
                 SEVERAL_PEOPLE,
                 format!(
-                    "{} people are named {to:?}: {named}. Write `to` with the address of the one \
-                     you mean, or ask which one.",
+                    "{} people are named {to:?}: {named}. Write `to` with the whole name of the \
+                     one you mean, or with their address as you read it in a message, or ask \
+                     which one.",
                     several.len()
                 ),
             ))
@@ -416,8 +434,10 @@ pub async fn open_conversation(
     conversation_of(&answer.payload, mailbox, recipient)
 }
 
-/// The conversation an open's answer `payload` gives: its thread, the person's ILK, the mailbox
-/// and the context an answer carries. Refused: the IO's `no_address` is `not_registered`; any other
+/// The conversation an open's answer `payload` gives: its thread, the person's ILK as the mailbox
+/// found or registered them, the mailbox and its ICH. Refused: the IO's `no_address` (a person it
+/// has no address of) and its `not_registered` (an address nobody holds, not written in the
+/// message of the turn) are `not_registered`; its `own_address` is `no_such_person`; any other
 /// refusal is `not_opened`, with the IO's words, which trying again may help unless the IO refused
 /// who asks or what.
 pub fn conversation_of(
@@ -440,6 +460,17 @@ pub fn conversation_of(
                 format!(
                     "your mailbox has no address of {} to write to: {words}",
                     recipient.line()
+                ),
+            ),
+            "not_registered" => not_registered(
+                recipient.address.as_deref().unwrap_or_default(),
+                recipient.written,
+            ),
+            "own_address" => refused(
+                NO_SUCH_PERSON,
+                format!(
+                    "{} is your own address: you do not write to yourself",
+                    recipient.address.as_deref().unwrap_or("that")
                 ),
             ),
             "not_allowed" | "invalid_request" => refused(
@@ -478,8 +509,7 @@ pub fn conversation_of(
 
 #[cfg(test)]
 mod tests {
-    use fluxbee_sdk::identity::{IdentityChannel, PersonIdentifier};
-    use fluxbee_sdk::{IDENTIFIER_SOURCE_IO, IDENTIFIER_SOURCE_REGISTRATION, INSTALLATION_SCOPE};
+    use fluxbee_sdk::identity::IdentityChannel;
 
     use super::*;
 
@@ -495,30 +525,10 @@ mod tests {
         .expect("an ILK")
     }
 
-    /// The mail address identity holds of `ilk` in `scope`, written by `source`.
-    fn mail(
-        ilk: &str,
-        address: &str,
-        scope: &str,
-        source: &str,
-    ) -> (String, Vec<PersonIdentifier>) {
-        let held = PersonIdentifier {
-            id_type: "email".to_string(),
-            identifier: address.to_string(),
-            scope: scope.to_string(),
-            source: source.to_string(),
-            written_at_ms: 1,
-        };
-        (ilk.to_ascii_lowercase(), vec![held])
-    }
-
-    /// Laura, an ED of Acme, with her mailbox; Ana Lopez and Ana Perez, Juan (a Fluxbee Cloud
-    /// account) and José, of Acme; Pedro, an ED of another tenant; Bob, of another tenant. An ED's
-    /// own address and an account's verified one are the installation's; a person's, as an IO
-    /// wrote it, is of the tenant that knows them.
+    /// Laura, an ED of Acme, with her mailbox; Ana Lopez and Ana Perez, Juan and José, of Acme;
+    /// Pedro, an ED of another tenant; Bob, of another tenant. Identity's identifiers are not here:
+    /// writing first reads none (docs/ich-and-identifiers-v1.md §7.1).
     fn directory() -> IdentityDirectory {
-        let registered = IDENTIFIER_SOURCE_REGISTRATION;
-        let io = IDENTIFIER_SOURCE_IO;
         IdentityDirectory {
             ilks: vec![
                 person(ED, TENANT, "Laura Gómez", true),
@@ -535,27 +545,6 @@ mod tests {
                 ilk_id: ED.to_string(),
                 node: MAILBOX.to_string(),
             }],
-            identifiers: [
-                mail(ED, "laura@ed.example", INSTALLATION_SCOPE, registered),
-                mail("ilk:ana", "ana@papelera.example", TENANT, io),
-                mail("ilk:anap", "ana.p@acme.example", TENANT, io),
-                mail(
-                    "ilk:juan",
-                    "juan@acme.example",
-                    INSTALLATION_SCOPE,
-                    registered,
-                ),
-                mail("ilk:jose", "jose@acme.example", TENANT, io),
-                mail(
-                    "ilk:pedro",
-                    "pedro@ed.example",
-                    INSTALLATION_SCOPE,
-                    registered,
-                ),
-                mail("ilk:bob", "bob@other.example", "tnt:other", io),
-            ]
-            .into_iter()
-            .collect(),
             ..IdentityDirectory::default()
         }
     }
@@ -564,8 +553,13 @@ mod tests {
         mailbox_of(&directory(), ED).expect("a mailbox")
     }
 
+    /// What identity knows of the test people besides their name: Ana Perez's place.
+    fn known(ilk: &str) -> Option<String> {
+        (ilk == "ilk:anap").then(|| "Compras".to_string())
+    }
+
     fn to(to: &str, written: Option<&str>) -> Result<Recipient, ToRefused> {
-        resolve_to(&directory(), ED, &mailbox(), to, written)
+        resolve_to(&directory(), ED, &mailbox(), to, written, known)
     }
 
     #[test]
@@ -574,7 +568,6 @@ mod tests {
             mailbox(),
             Mailbox {
                 io_node: MAILBOX.to_string(),
-                address: "laura@ed.example".to_string(),
                 tenant: TENANT.to_string(),
             }
         );
@@ -603,39 +596,41 @@ mod tests {
             mailbox_of(&two, ED).expect("a mailbox").io_node,
             "IO.imap.other@worker1"
         );
-        // With no mail address of the ED's in identity the mailbox stands: its node knows its own.
-        let mut bare = directory();
-        bare.identifiers.remove(ED);
-        assert_eq!(mailbox_of(&bare, ED).expect("a mailbox").address, "");
     }
 
-    /// §2.2: a name is matched among the people of the ED's tenant whom the mailbox reaches, each
-    /// word of `to` starting a word of the name, case and accents aside.
+    /// §2.2: a name is matched among the people of the ED's tenant, each word of `to` starting a
+    /// word of the name, case and accents aside. It gives the person's ILK and no address: the
+    /// mailbox's node finds where to write.
     #[test]
     fn a_name_is_one_person_of_the_tenant() {
         let ana = to("ana lop", None).expect("Ana Lopez");
         assert_eq!(ana.person.as_deref(), Some("ilk:ana"));
+        assert_eq!(ana.address, None);
+        assert!(!ana.by_address());
         assert_eq!(ana.line(), "Ana López");
         assert_eq!(ana.open_payload(), json!({"person_ilk": "ilk:ana"}));
-        let juan = to("JUAN", None).expect("Juan, by his Fluxbee Cloud account's email");
-        assert_eq!(juan.address, "juan@acme.example");
+        assert_eq!(
+            to("JUAN", None).expect("Juan").person.as_deref(),
+            Some("ilk:juan")
+        );
         assert_eq!(
             to("jose", None).expect("José").person.as_deref(),
             Some("ilk:jose")
         );
 
-        // Several people of one name are told apart by their addresses, for `to` takes an address
-        // until writing first names a person another way (docs/ich-and-identifiers-v1.md §11.3,
-        // what stays for stage 4).
+        // Several people of one name are told apart by what identity knows of each, never by an
+        // address (docs/ich-and-identifiers-v1.md §7.1).
         let several = to("Ana", None).unwrap_err();
         assert_eq!(several.code, SEVERAL_PEOPLE);
         assert!(
             several
                 .message
-                .contains("Ana López (ana@papelera.example), Ana Perez (ana.p@acme.example)"),
+                .contains("2 people are named \"Ana\": Ana López, Ana Perez (Compras)."),
             "{}",
             several.message
         );
+        assert!(!several.message.contains('@'), "{}", several.message);
+        // The ED itself, people of another tenant and nobody are no one to write to.
         for nobody in ["Carlos", "Bob", "Pedro", "Laura", "Mariana", "   "] {
             assert_eq!(
                 to(nobody, None).unwrap_err().code,
@@ -643,56 +638,70 @@ mod tests {
                 "{nobody}"
             );
         }
+        // An ILK merged into another is the same person: found once, and never the ED itself.
+        let mut merged = directory();
+        merged
+            .ilks
+            .push(person("ilk:ana-old", TENANT, "Ana López", false));
+        merged.aliases.insert("ilk:ana-old", "ilk:ana");
+        merged
+            .ilks
+            .push(person("ilk:laura-old", TENANT, "Laura Gómez", true));
+        merged.aliases.insert("ilk:laura-old", ED);
+        let one = resolve_to(&merged, ED, &mailbox(), "ana lopez", None, known).expect("one Ana");
+        assert_eq!(one.person.as_deref(), Some("ilk:ana"));
+        assert_eq!(
+            resolve_to(&merged, ED, &mailbox(), "laura", None, known)
+                .unwrap_err()
+                .code,
+            NO_SUCH_PERSON
+        );
     }
 
-    /// §2.2: an address is its holder's, in SY.identity's order, an ED of another tenant among
-    /// them; one nobody holds goes only when written in the turn's message.
+    /// §2.2: an address is handed on as text, with whether it is written in the turn's message;
+    /// nothing is looked up here.
     #[test]
-    fn an_address_is_its_holders_or_written_in_the_message() {
-        let ana = to(" <Ana@Papelera.example> ", None).expect("Ana's address");
-        assert_eq!(ana.person.as_deref(), Some("ilk:ana"));
-        assert_eq!(ana.address, "Ana@Papelera.example");
+    fn an_address_is_handed_on_as_text() {
+        let ana = to(" <Ana@Papelera.example> ", None).expect("an address");
+        assert_eq!(ana.person, None);
+        assert_eq!(ana.address.as_deref(), Some("Ana@Papelera.example"));
+        assert!(ana.by_address());
+        assert_eq!(ana.line(), "Ana");
         assert_eq!(
             ana.open_payload(),
-            json!({"address": "Ana@Papelera.example"})
+            json!({"address": "Ana@Papelera.example", "register": false})
         );
-        let pedro = to("pedro@ed.example", None).expect("an ED of another tenant");
-        assert_eq!(pedro.person.as_deref(), Some("ilk:pedro"));
-        // As an ICH writes it, as a pass names its contact (FINDINGS A-497).
-        let by_ich = to("email://ana@papelera.example", None).expect("Ana's ICH");
-        assert_eq!(by_ich.person.as_deref(), Some("ilk:ana"));
-        assert_eq!(by_ich.address, "ana@papelera.example");
+        // With its medium before it, or as a link writes it (FINDINGS A-497).
+        for written_as in [
+            "email://ana@papelera.example",
+            "mailto:ana@papelera.example",
+        ] {
+            let bare = to(written_as, None).expect("an address");
+            assert_eq!(bare.address.as_deref(), Some("ana@papelera.example"));
+        }
 
         let written = "Subject: Presupuesto\nFrom: Juan Pérez <juan@acme.example>\n\nPedile \
                        presupuesto a ventas@papelera.example.";
         let ventas = to("ventas@papelera.example", Some(written)).expect("written in the mail");
         assert_eq!(
-            (ventas.person.as_deref(), ventas.line()),
-            (None, "ventas".to_string())
+            (ventas.written, ventas.line()),
+            (Some(true), "ventas".to_string())
         );
         assert_eq!(
-            to("ventas@otra.example", Some(written)).unwrap_err().code,
-            NOT_REGISTERED,
-            "not written there"
+            ventas.open_payload(),
+            json!({"address": "ventas@papelera.example", "register": true})
         );
-        assert_eq!(
-            to("entas@papelera.example", Some(written))
-                .unwrap_err()
-                .code,
-            NOT_REGISTERED,
-            "a part of an address is not one"
-        );
-        assert_eq!(
-            to("ventas@papelera.example", None).unwrap_err().code,
-            NOT_REGISTERED,
-            "on a task's own turn"
-        );
-        for address in [
-            "laura@ed.example",
-            "ana@",
-            "@papelera.example",
-            "ana@papelera",
+        for (address, why) in [
+            ("ventas@otra.example", "not written there"),
+            ("entas@papelera.example", "a part of an address is not one"),
         ] {
+            let other = to(address, Some(written)).expect("an address");
+            assert_eq!(other.written, Some(false), "{why}");
+            assert_eq!(other.open_payload()["register"], false, "{why}");
+        }
+        let on_a_task = to("ventas@papelera.example", None).expect("an address");
+        assert_eq!(on_a_task.written, None, "on a task's own turn");
+        for address in ["ana@", "@papelera.example", "ana@papelera"] {
             assert_eq!(
                 to(address, Some(written)).unwrap_err().code,
                 NO_SUCH_PERSON,
@@ -710,8 +719,9 @@ mod tests {
         assert!(!written_in(text, "as@papelera.example"));
     }
 
-    /// §2.3: the open's answer is the case's conversation; the IO's `no_address` is
-    /// `not_registered`, any other refusal `not_opened`.
+    /// §2.3: the open's answer is the case's conversation, with the person the mailbox found; the
+    /// IO's `no_address` and `not_registered` are `not_registered`, its `own_address`
+    /// `no_such_person`, any other refusal `not_opened`.
     #[test]
     fn the_opens_answer_is_the_cases_conversation() {
         let ana = to("Ana López", None).expect("Ana");
@@ -731,20 +741,51 @@ mod tests {
                 takes_answer: true,
             }
         );
-        let refusal = |code: &str| {
+        // An address: who holds it is the mailbox's answer.
+        let by_address = to("ana@papelera.example", None).expect("an address");
+        let conversation =
+            conversation_of(&opened, &mailbox(), &by_address).expect("a conversation");
+        assert_eq!(conversation.person_ilk.as_deref(), Some("ilk:ana"));
+
+        let refusal = |recipient: &Recipient, code: &str| {
             conversation_of(
                 &json!({"ok": false, "error": {"code": code, "message": "scripted"}}),
                 &mailbox(),
-                &ana,
+                recipient,
             )
             .unwrap_err()
         };
-        assert_eq!(refusal("no_address").code, NOT_REGISTERED);
-        let busy = refusal("node_busy");
+        assert_eq!(refusal(&ana, "no_address").code, NOT_REGISTERED);
+        let busy = refusal(&ana, "node_busy");
         assert_eq!((busy.code, busy.retryable), (NOT_OPENED, true));
-        let other = refusal("not_allowed");
+        let other = refusal(&ana, "not_allowed");
         assert_eq!((other.code, other.retryable), (NOT_OPENED, false));
         let threadless = conversation_of(&json!({"ok": true}), &mailbox(), &ana).unwrap_err();
         assert_eq!(threadless.code, NOT_OPENED);
+
+        // The node's half of the rule of 2026-12-09: nobody registered the address.
+        let message = "Pedile presupuesto a ventas@papelera.example.";
+        let unwritten = to("otra@papelera.example", Some(message)).expect("an address");
+        let not_there = refusal(&unwritten, "not_registered");
+        assert_eq!(not_there.code, NOT_REGISTERED);
+        assert!(
+            not_there
+                .message
+                .contains("not written in the message you are answering"),
+            "{}",
+            not_there.message
+        );
+        let on_a_task = refusal(&by_address, "not_registered");
+        assert_eq!(on_a_task.code, NOT_REGISTERED);
+        assert!(
+            on_a_task
+                .message
+                .contains("this turn answers no person's message"),
+            "{}",
+            on_a_task.message
+        );
+        let own = refusal(&by_address, "own_address");
+        assert_eq!(own.code, NO_SUCH_PERSON);
+        assert!(own.message.contains("your own address"), "{}", own.message);
     }
 }

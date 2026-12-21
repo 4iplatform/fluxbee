@@ -1100,9 +1100,8 @@ impl AgentTool for TaskAddTool {
                     })
                 }),
             None => {
-                let ed = access.ed.as_deref().unwrap_or_default();
                 let directory = read_directory(&access.timers);
-                let (mut new, for_label) = turn_case(&directory, ed, &access.origin, &what);
+                let (mut new, for_label) = turn_case(&directory, &access.origin, &what);
                 new.alarm = Some(CaseAlarm {
                     task: task.id.clone(),
                     due_ms: due,
@@ -1792,15 +1791,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// A new conversation the mailbox opens with whom `request` names: the person, the holder of
-    /// the address in `directory`, or the one it provisions for an address nobody registered
-    /// (docs/io/io-skeleton-v1-stage-2.md §4).
+    /// A new conversation the mailbox opens with whom `request` names, as an IO node does
+    /// (docs/io/io-skeleton-v1-stage-2.md §4; docs/ich-and-identifiers-v1.md §7.1): the person, the
+    /// holder of the address in `directory`, or the one it provisions for an address nobody
+    /// registered when the request says `register`; else its `not_registered`.
     fn opened(directory: &IdentityDirectory, request: &Value) -> Value {
         let holder = request["address"].as_str().and_then(|address| {
             directory
                 .who_writes("email", address, TENANT)
                 .map(|ilk| ilk.ilk_id.as_str())
         });
+        if request["address"].is_string() && holder.is_none() && request["register"] != true {
+            return json!({"ok": false, "error": {
+                "code": "not_registered", "message": "nobody registered the address"}});
+        }
         json!({
             "ok": true,
             "thread_id": "thread:sha256:nueva",

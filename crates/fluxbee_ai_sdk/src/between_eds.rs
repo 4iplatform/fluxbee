@@ -73,24 +73,21 @@ pub struct PassContact {
     pub ilk: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The channel of the conversation the passing ED had with them, when it had one: `email`.
+    /// The medium of the conversation the passing ED had with them, when it had one: `email`.
+    /// Where to write to them is no part of a pass: the new owner names them, and its own node
+    /// finds their identifier by their ILK (docs/ich-and-identifiers-v1.md §7.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// Their ICH as identity holds it, `<channel>://<address>` (`email://juan@acme.example`): on
-    /// `channel` when there is one, else on any channel of theirs (FINDINGS A-497).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ich: Option<String>,
 }
 
 impl PassContact {
-    /// `Juan Perez (email://juan@acme.example)`, or what of it there is; their ILK only when
-    /// identity holds neither their name nor a channel of theirs.
+    /// `Juan Perez (email)`: their name, with the medium they talked by when there was one; their
+    /// ILK only when the pass brings no name.
     pub fn line(&self) -> String {
-        match (&self.name, &self.ich) {
-            (Some(name), Some(ich)) => format!("{name} ({ich})"),
-            (Some(name), None) => name.clone(),
-            (None, Some(ich)) => ich.clone(),
-            (None, None) => self.ilk.clone(),
+        let who = self.name.as_deref().unwrap_or(&self.ilk);
+        match &self.channel {
+            Some(channel) => format!("{who} ({channel})"),
+            None => who.to_string(),
         }
     }
 }
@@ -150,30 +147,31 @@ pub struct BetweenEdsTurn {
 
 /// The copies a turn's messages carry in a conversation (docs/digital-executive-v1-layer-3.md, step
 /// 3): after a pass, what goes to its contact in their conversation in the same turn, the turn's
-/// answer or a `case_tell`, carries the new owner's mail in `Cc` (`meta.context.io.cc`), on mail.
+/// answer or a `case_tell`, carries the new owner in copy (`meta.context.io.cc`), on mail. A copy
+/// names a person by ILK, and the IO node finds their address (docs/ich-and-identifiers-v1.md §7.2).
 #[derive(Debug, Default)]
 pub struct TurnCopies {
     copies: Mutex<Vec<(String, String)>>,
 }
 
 impl TurnCopies {
-    /// From now on in this turn, what goes in `thread` is copied to `address`.
-    pub fn add(&self, thread: &str, address: &str) {
+    /// From now on in this turn, what goes in `thread` is copied to the person `ilk`.
+    pub fn add(&self, thread: &str, ilk: &str) {
         let mut copies = self.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = (thread.to_string(), address.trim().to_ascii_lowercase());
+        let entry = (thread.to_string(), ilk.trim().to_ascii_lowercase());
         if !copies.contains(&entry) {
             copies.push(entry);
         }
     }
 
-    /// The addresses what goes in `thread` is copied to.
+    /// The people, by ILK, what goes in `thread` is copied to.
     pub fn of_thread(&self, thread: &str) -> Vec<String> {
         self.copies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(of, _)| of == thread)
-            .map(|(_, address)| address.clone())
+            .map(|(_, ilk)| ilk.clone())
             .collect()
     }
 }
@@ -531,7 +529,6 @@ mod tests {
                         ilk: "ilk:juan".to_string(),
                         name: Some("Juan Perez".to_string()),
                         channel: Some("email".to_string()),
-                        ich: Some("email://juan@acme.example".to_string()),
                     },
                     history: pass_history(
                         &[],
@@ -553,7 +550,7 @@ mod tests {
         let block = between_eds_prompt_block(&turn, None);
         assert!(block.contains("It is a pass"), "{block}");
         assert!(
-            block.contains("The contact: Juan Perez (email://juan@acme.example). They were told"),
+            block.contains("The contact: Juan Perez (email). They were told"),
             "{block}"
         );
         assert!(!block.contains("ilk:juan"), "{block}");
@@ -613,25 +610,28 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-497: a contact is named by their name and ICH, never by ILK while identity holds
-    /// either.
+    /// A contact is named by their name and the medium they talked by, with no address
+    /// (docs/ich-and-identifiers-v1.md §7.2); by ILK only when the pass brings no name.
     #[test]
-    fn a_pass_contact_reads_by_its_ich() {
-        let contact = |name: Option<&str>, ich: Option<&str>| PassContact {
+    fn a_pass_contact_reads_by_its_name_and_medium() {
+        let contact = |name: Option<&str>, channel: Option<&str>| PassContact {
             ilk: "ilk:ana".to_string(),
             name: name.map(str::to_string),
-            channel: Some("email".to_string()),
-            ich: ich.map(str::to_string),
+            channel: channel.map(str::to_string),
         };
         assert_eq!(
-            contact(Some("Ana López"), Some("email://ana@lab.test")).line(),
-            "Ana López (email://ana@lab.test)"
-        );
-        assert_eq!(
-            contact(None, Some("email://ana@lab.test")).line(),
-            "email://ana@lab.test"
+            contact(Some("Ana López"), Some("email")).line(),
+            "Ana López (email)"
         );
         assert_eq!(contact(Some("Ana López"), None).line(), "Ana López");
+        assert_eq!(contact(None, Some("slack")).line(), "ilk:ana (slack)");
         assert_eq!(contact(None, None).line(), "ilk:ana");
+        // A pass written before carried an address: it is not read.
+        let old: PassContact = serde_json::from_value(json!({
+            "ilk": "ilk:ana", "name": "Ana López", "channel": "email",
+            "ich": "email://ana@lab.test"
+        }))
+        .expect("a contact");
+        assert_eq!(old.line(), "Ana López (email)");
     }
 }

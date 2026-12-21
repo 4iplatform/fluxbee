@@ -210,8 +210,9 @@ const WRITE_WHEN: &str = "When someone asks you to write to a person, or you mus
 const WRITE_TEXT_LIMIT: &str = "`text` is the message as it goes: on mail, its first line is \
     `Subject: …`, then a blank line and the body.";
 
-const WRITE_TO_LIMIT: &str = "`to` is a name or an address: a name finds only people registered \
-    with one. An address nobody registered goes only if it is written in the message you answer.";
+const WRITE_TO_LIMIT: &str = "`to` is a name or an address: a name finds the case's people, \
+    else people registered with one. An unregistered address goes only if written in the message \
+    you answer.";
 
 const WRITE_CASE_LIMIT: &str = "`case` is the case it is for. Without it, a case about `what` \
     opens in this conversation, for its person: the answer says so.";
@@ -230,8 +231,8 @@ const TELL_WHEN: &str = "To tell someone of a case what came of it, or ask them 
     another conversation. Never for this conversation's person: your answer goes to them, except on \
     a notice.";
 
-const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, as the case's block names them: a \
-    name or an address.";
+const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, by name, as the case's block names \
+    them.";
 
 const TELL_TEXT_LIMIT: &str = "`text` is the message as it goes. Where they have not written yet, \
     it is a first message again: on mail, its first line is `Subject: …`.";
@@ -317,8 +318,8 @@ const WHAT_MISSING_MEANING: &str =
 const NOT_IN_CASE_MEANING: &str = "No one of the case is `whom`, or the case has no conversation \
     with them that takes an answer: case_write writes to them in a new one.";
 
-const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write the address of \
-    the one you mean.";
+const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write the whole name \
+    of the one you mean, as the case's block names them.";
 
 const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person, whom your answer \
     goes to: write it there.";
@@ -346,7 +347,8 @@ const NOT_OPENED_MEANING: &str = "Your mailbox did not open the conversation, or
 fn write_several_meaning() -> String {
     format!(
         "Several people have the name in `to`: the message names up to {TO_PEOPLE_NAMED}, each \
-         with an address. Write `to` with the address of the one you mean, or ask which one."
+         with their place in the legal entity when they hold one. Write `to` with the whole name \
+         of the one you mean, or with their address as you read it in a message, or ask which one."
     )
 }
 
@@ -460,14 +462,6 @@ pub(crate) fn read_directory(timers: &TaskTimers) -> IdentityDirectory {
     })
 }
 
-/// The ED's tenant, as identity holds its ILK; else the person's own.
-fn tenant_for(directory: &IdentityDirectory, ed: &str, ilk: &str) -> Option<String> {
-    directory
-        .ilk(ed)
-        .or_else(|| directory.ilk(ilk))
-        .map(|held| held.tenant_id.clone())
-}
-
 /// The person `ilk`'s name, as identity holds it, when it holds one.
 fn person_name(directory: &IdentityDirectory, ilk: &str) -> Option<String> {
     directory
@@ -481,34 +475,20 @@ fn person_name(directory: &IdentityDirectory, ilk: &str) -> Option<String> {
 
 /// How a case names the person `ilk` (§2.1; docs/ich-and-identifiers-v1.md §6.3): by name alone,
 /// `Juan Perez`, never with an address. Identity's name; else `shown`, the name their medium showed
-/// in their message; else the name an IO node gives a writer whose medium shows none, the part of
-/// their address on `channel` before its `@` (`name_part`); their ILK only when identity holds
-/// nothing a name can be made of.
+/// in their message, which an IO node makes of the address for a writer whose medium shows none;
+/// their ILK only when there is neither. No identifier of theirs is read (§3.4).
 pub(crate) fn person_label(
     directory: &IdentityDirectory,
-    ed: &str,
-    channel: Option<&str>,
     ilk: &str,
     shown: Option<&str>,
 ) -> String {
-    if let Some(name) = person_name(directory, ilk) {
-        return name;
-    }
-    if let Some(shown) = shown.map(str::trim).filter(|shown| !shown.is_empty()) {
-        return shown.to_string();
-    }
-    let on_channel = channel
-        .zip(tenant_for(directory, ed, ilk))
-        .and_then(|(channel, tenant)| directory.identifier_of(ilk, channel, &tenant));
-    on_channel
-        .into_iter()
-        .chain(
-            directory
-                .identifiers_of(ilk)
-                .iter()
-                .map(|held| held.identifier.as_str()),
-        )
-        .find_map(name_part)
+    person_name(directory, ilk)
+        .or_else(|| {
+            shown
+                .map(str::trim)
+                .filter(|shown| !shown.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| ilk.to_string())
 }
 
@@ -524,43 +504,6 @@ pub(crate) fn name_part(address: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The person `ilk`'s ICH as identity holds it, `<channel>://<address>`, the form of `meta.ich`
-/// (FINDINGS A-497): their identifier of the type `channel`. On `channel`: the address their
-/// message came from (`used`) when identity holds it as theirs there, else the one an IO of the
-/// ED's tenant writes to them at (`IdentityDirectory::identifier_of`). With no channel, or none of
-/// theirs on it: their identifier of any type that comes first in identity's order. None when
-/// identity holds no identifier of theirs.
-pub(crate) fn person_ich(
-    directory: &IdentityDirectory,
-    ed: &str,
-    channel: Option<&str>,
-    ilk: &str,
-    used: Option<&str>,
-) -> Option<String> {
-    let theirs = directory.identifiers_of(ilk);
-    let on_channel = channel.and_then(|channel| {
-        let used = used.map(str::trim).and_then(|used| {
-            theirs
-                .iter()
-                .find(|held| {
-                    held.id_type.eq_ignore_ascii_case(channel)
-                        && held.identifier.eq_ignore_ascii_case(used)
-                })
-                .map(|held| held.identifier.as_str())
-        });
-        used.or_else(|| {
-            tenant_for(directory, ed, ilk)
-                .and_then(|tenant| directory.identifier_of(ilk, channel, &tenant))
-        })
-        .map(|address| format!("{channel}://{address}"))
-    });
-    on_channel.or_else(|| {
-        theirs
-            .first()
-            .map(|held| format!("{}://{}", held.id_type, held.identifier))
-    })
-}
-
 /// Whether `node` is an IO's (`IO.<name>@<hive>`): only an IO's conversation joins a case, as only
 /// one carries a capability's result.
 fn is_io_node(node: &str) -> bool {
@@ -573,7 +516,6 @@ fn is_io_node(node: &str) -> bool {
 /// IO. With the label of whom it is for.
 pub(crate) fn turn_case(
     directory: &IdentityDirectory,
-    ed: &str,
     origin: &TurnOrigin,
     what: &str,
 ) -> (NewCase, Option<String>) {
@@ -588,17 +530,8 @@ pub(crate) fn turn_case(
         new.asked_within = Some(between.case.clone());
         if let Some(pass) = &between.between.pass {
             let contact = &pass.contact;
-            let label = if contact.name.is_some() || contact.ich.is_some() {
-                contact.line()
-            } else {
-                person_label(
-                    directory,
-                    ed,
-                    contact.channel.as_deref(),
-                    &contact.ilk,
-                    None,
-                )
-            };
+            // By name alone: the name the pass brings, when identity has none here.
+            let label = person_label(directory, &contact.ilk, contact.name.as_deref());
             new.people.push(CasePerson {
                 ilk: contact.ilk.clone(),
                 role: CaseRole::For,
@@ -606,7 +539,7 @@ pub(crate) fn turn_case(
             });
             new.passed_by = Some(CaseParty {
                 ilk: between.from_ed.clone(),
-                label: person_label(directory, ed, None, &between.from_ed, None),
+                label: person_label(directory, &between.from_ed, None),
             });
             return (new, Some(label));
         }
@@ -631,13 +564,7 @@ pub(crate) fn turn_case(
         return (new, None);
     };
     // The name their medium showed is the turn's writer's: on a turn of the conversation's person.
-    let label = person_label(
-        directory,
-        ed,
-        conversation.channel.as_deref(),
-        ilk,
-        origin.shown_name.as_deref(),
-    );
+    let label = person_label(directory, ilk, origin.shown_name.as_deref());
     new.people.push(CasePerson {
         ilk: ilk.to_string(),
         role: CaseRole::For,
@@ -1862,10 +1789,9 @@ impl AgentTool for CaseOpenTool {
         let started = Instant::now();
         let args: CaseOpenArgs = arguments(CASE_OPEN_TOOL, "{what}", arguments_value)?;
         let access = &self.access;
-        let ed = match access.confirmed(CASE_OPEN_TOOL) {
-            Ok(ed) => ed,
-            Err(error) => return Ok(error),
-        };
+        if let Err(error) = access.confirmed(CASE_OPEN_TOOL) {
+            return Ok(error);
+        }
         let what = one_line(&args.what);
         if what.is_empty() {
             return Err(empty(CASE_OPEN_TOOL, "what"));
@@ -1877,7 +1803,7 @@ impl AgentTool for CaseOpenTool {
             Err(error) => return Ok(access.refused(CASE_OPEN_TOOL, None, error, started)),
         };
         let directory = read_directory(&access.timers);
-        let (new, for_label) = turn_case(&directory, ed, &access.origin, &what);
+        let (new, for_label) = turn_case(&directory, &access.origin, &what);
         let id = match store.open_case(&new, Utc::now().timestamp_millis()) {
             Ok(Ok(id)) => id,
             Ok(Err(refusal)) => {
@@ -2098,14 +2024,37 @@ impl AgentTool for CaseWriteTool {
         let target = match access.member_ed(&to, &ed) {
             Some((member, label)) => WriteTarget::Ed { member, label },
             None => {
+                // A person of the case named is written to by the ILK the case holds
+                // (docs/ich-and-identifiers-v1.md §7.2): a passed case's contact, whom its new
+                // owner has no conversation with yet.
+                let of_the_case = case.as_ref().and_then(|case| {
+                    match named_people(&case.people, &to, &store.people()).as_slice() {
+                        [one] if !directory.same_person(&one.ilk, &ed) => {
+                            Some(Recipient::person(&one.ilk, &one.label))
+                        }
+                        _ => None,
+                    }
+                });
+                // What tells two people of one name apart: their place in the legal entity.
+                let chart = access.chart();
+                let known = |ilk: &str| {
+                    chart
+                        .as_ref()
+                        .map(|chart| chart.positions_of(ilk).join(", "))
+                        .filter(|place| !place.is_empty())
+                };
                 let found = mailbox_of(&directory, &ed).and_then(|mailbox| {
-                    resolve_to(
-                        &directory,
-                        &ed,
-                        &mailbox,
-                        &to,
-                        access.origin.written.as_deref(),
-                    )
+                    match of_the_case {
+                        Some(recipient) => Ok(recipient),
+                        None => resolve_to(
+                            &directory,
+                            &ed,
+                            &mailbox,
+                            &to,
+                            access.origin.written.as_deref(),
+                            known,
+                        ),
+                    }
                     .map(|recipient| (mailbox, recipient))
                 });
                 match found {
@@ -2119,22 +2068,32 @@ impl AgentTool for CaseWriteTool {
             WriteTarget::Mail { recipient, .. } => (
                 recipient.person.clone(),
                 recipient.line(),
-                recipient.by_address,
+                recipient.by_address(),
             ),
         };
-        if let Some(case) = &case {
-            let held = person.as_deref().is_some_and(|person| {
-                case.people
-                    .iter()
-                    .any(|held| directory.same_person(&held.ilk, person))
-            });
-            if !held && case.people.len() >= CASE_PEOPLE_MAX {
-                let refusal = CaseRefusal::CaseFull {
+        // Whether the case named has no room for `person`, someone it does not hold yet.
+        let no_room = |person: Option<&str>| {
+            case.as_ref().is_some_and(|case| {
+                let held = person.is_some_and(|person| {
+                    case.people
+                        .iter()
+                        .any(|held| directory.same_person(&held.ilk, person))
+                });
+                !held && case.people.len() >= CASE_PEOPLE_MAX
+            })
+        };
+        let case_full = || {
+            refusal_error(
+                tool,
+                &CaseRefusal::CaseFull {
                     holds: "people",
                     max: CASE_PEOPLE_MAX,
-                };
-                return Ok(refused(refusal_error(tool, &refusal)));
-            }
+                },
+            )
+        };
+        // Who holds an address is its mailbox's to say: asked once its conversation is open.
+        if !by_address && no_room(person.as_deref()) {
+            return Ok(refused(case_full()));
         }
         // The case's reference, the named case's or the one it opens with, for a message between
         // EDs; its root is the parent's when the turn brought one.
@@ -2179,6 +2138,17 @@ impl AgentTool for CaseWriteTool {
                     false,
                 )))
             }
+        };
+        // An address: its holder is the one the mailbox found or registered, named as identity
+        // names them, else by the name the address gives. Nothing went yet.
+        let label = match conversation.person_ilk.as_deref().filter(|_| by_address) {
+            Some(holder) => {
+                if no_room(Some(holder)) {
+                    return Ok(refused(case_full()));
+                }
+                person_label(&directory, holder, Some(&label))
+            }
+            None => label,
         };
         // It goes now.
         let went = match &drawn {
@@ -2243,7 +2213,7 @@ impl AgentTool for CaseWriteTool {
                 }),
             None => {
                 let what = what.as_deref().unwrap_or_default();
-                let (mut new, for_label) = turn_case(&directory, &ed, &access.origin, what);
+                let (mut new, for_label) = turn_case(&directory, &access.origin, what);
                 new.people.extend(asked);
                 new.conversations.push(joined);
                 new.lines.push(line);
@@ -2279,7 +2249,6 @@ impl AgentTool for CaseWriteTool {
             io_node = %conversation.io_node,
             channel = %channel,
             by_address,
-            registered = person.is_some(),
             between_eds = drawn.is_some(),
             forwarded = forwarding.is_some(),
             files = files.blobs.len(),
@@ -2333,25 +2302,15 @@ struct WrittenCase {
     reopened: bool,
 }
 
-/// Whether `text` is written as an address: a mail address, or an ICH, `<channel>://<address>`
-/// (FINDINGS A-497).
+/// Whether `text` is written as an address: a mail address, or one with its medium before it,
+/// `<channel>://<address>` (FINDINGS A-497).
 fn is_address(text: &str) -> bool {
     text.contains('@') || text.contains("://")
 }
 
-/// An address as a case compares it, without an ICH's `<channel>://`, its brackets or its letter
-/// case: `juan@acme.example` for `email://juan@acme.example` and for `<Juan@acme.example>`.
-fn bare_address(text: &str) -> String {
-    let text = text.trim().trim_matches(|c: char| c == '<' || c == '>');
-    text.split_once("://")
-        .map_or(text, |(_, address)| address)
-        .trim()
-        .to_ascii_lowercase()
-}
-
 /// The part of a person's label that is their name: the label, which names by name alone
-/// (`person_label`), or what stands before a pass's contact's ICH in `Juan Perez
-/// (email://juan@acme.example)`; none for a label that is an address, an ICH or an ILK.
+/// (`person_label`), or what stands before a bracket in one written before that; none for a label
+/// that is an address or an ILK.
 fn label_name(label: &str) -> Option<&str> {
     let name = match label.trim().rsplit_once(" (") {
         Some((name, _)) => name,
@@ -2366,15 +2325,10 @@ fn people_where(people: &[CasePerson], fits: impl Fn(&CasePerson) -> bool) -> Ve
 }
 
 /// The people of `people` that `whom` names (§3.2): by their ILK or the ILK of anyone merged with
-/// them (`who`), by their label whole, by an address, or by name, each of whose words starts a word
-/// of their name. An address names the person identity holds it for (`holder`): a case's label is a
-/// name alone (docs/ich-and-identifiers-v1.md §6.3), so no address is read in it.
-fn named_people<'a>(
-    people: &'a [CasePerson],
-    whom: &str,
-    who: &IlkAliases,
-    holder: impl Fn(&str) -> Option<String>,
-) -> Vec<&'a CasePerson> {
+/// them (`who`), by their label whole, or by name, each of whose words starts a word of their name.
+/// An address names nobody: a case's label is a name alone, and the ED's software looks no address
+/// up (docs/ich-and-identifiers-v1.md §3.4, §6.3).
+fn named_people<'a>(people: &'a [CasePerson], whom: &str, who: &IlkAliases) -> Vec<&'a CasePerson> {
     let whom = whom.trim();
     let by_ilk = people_where(people, |person| who.same_person(&person.ilk, whom));
     if !by_ilk.is_empty() {
@@ -2387,10 +2341,7 @@ fn named_people<'a>(
         return by_label;
     }
     if is_address(whom) {
-        return match holder(&bare_address(whom)) {
-            Some(held_by) => people_where(people, |person| who.same_person(&person.ilk, &held_by)),
-            None => Vec::new(),
-        };
+        return Vec::new();
     }
     let words = words_of(whom);
     if words.is_empty() {
@@ -2467,10 +2418,9 @@ impl AgentTool for CaseTellTool {
             arguments_value,
         )?;
         let access = &self.access;
-        let ed = match access.confirmed(tool) {
-            Ok(ed) => ed,
-            Err(error) => return Ok(error),
-        };
+        if let Err(error) = access.confirmed(tool) {
+            return Ok(error);
+        }
         let whom = one_line(&args.whom);
         let text = args.text.trim().to_string();
         if whom.is_empty() {
@@ -2501,15 +2451,7 @@ impl AgentTool for CaseTellTool {
             Err(error) => return Ok(refused(error)),
         };
         let who = store.people();
-        // An address the model read names whoever identity holds it for, as a mail's writer is found.
-        let directory = read_directory(&access.timers);
-        let tenant = directory.ilk(ed).map(|held| held.tenant_id.clone());
-        let people = named_people(&case.people, &whom, &who, |address| {
-            let tenant = tenant.as_deref()?;
-            directory
-                .who_writes(crate::write_first::MAIL_CHANNEL, address, tenant)
-                .map(|holder| holder.ilk_id.clone())
-        });
+        let people = named_people(&case.people, &whom, &who);
         let person = match people.as_slice() {
             [] => {
                 return Ok(refused(tool_error(
@@ -2534,8 +2476,8 @@ impl AgentTool for CaseTellTool {
                     tool,
                     SEVERAL_PEOPLE,
                     &format!(
-                        "several people of case {} are {whom:?}: {}. Write the address of the one \
-                         you mean.",
+                        "several people of case {} are {whom:?}: {}. Write the whole name of the \
+                         one you mean.",
                         case.id,
                         several
                             .iter()
@@ -3194,7 +3136,7 @@ impl AgentTool for CasePassTool {
         let channel = contact_conversation
             .as_ref()
             .and_then(|conversation| conversation.channel.clone());
-        let label_of = |ilk: &str| person_label(&directory, &ed, channel.as_deref(), ilk, None);
+        let label_of = |ilk: &str| person_label(&directory, ilk, None);
         let writer = access
             .origin
             .conversation
@@ -3212,13 +3154,7 @@ impl AgentTool for CasePassTool {
                     // The turn's writer, by the name their medium showed when identity has none.
                     writer
                         .map(|ilk| {
-                            person_label(
-                                &directory,
-                                &ed,
-                                channel.as_deref(),
-                                ilk,
-                                access.origin.shown_name.as_deref(),
-                            )
+                            person_label(&directory, ilk, access.origin.shown_name.as_deref())
                         })
                         .unwrap_or_else(|| contact.label.clone()),
                     text,
@@ -3231,10 +3167,9 @@ impl AgentTool for CasePassTool {
                 ilk: contact.ilk.clone(),
                 name: person_name(&directory, &contact.ilk)
                     .or_else(|| label_name(&contact.label).map(str::to_string)),
+                // The medium they talked by; where to write to them is the new owner's node's to
+                // find, by their ILK (docs/ich-and-identifiers-v1.md §7.2).
                 channel: channel.clone(),
-                // Their identifier on the conversation's channel is identity's: a message holds
-                // no address of its writer's (docs/ich-and-identifiers-v1.md §6.1).
-                ich: person_ich(&directory, &ed, channel.as_deref(), &contact.ilk, None),
             },
             history: if in_its_conversation {
                 pass_history(&access.origin.recent, current, &ed_label, label_of)
@@ -3281,20 +3216,11 @@ impl AgentTool for CasePassTool {
             );
             (conversation, sent)
         } else {
-            let Some(address) = member.emails.first().cloned() else {
-                return Ok(refused(tool_error(
-                    tool,
-                    NOT_OPENED,
-                    &format!("{label} has no mail identity knows of: nothing was sent."),
-                    false,
-                )));
-            };
-            let opened = mailbox_of(&directory, &ed).and_then(|mailbox| {
-                resolve_to(&directory, &ed, &mailbox, &address, None)
-                    .map(|recipient| (mailbox, recipient))
-            });
-            let (mailbox, recipient) = match opened {
-                Ok(found) => found,
+            // A person is named by ILK: the mailbox's node finds their declared mail
+            // (docs/ich-and-identifiers-v1.md §7.2), or says it has none.
+            let recipient = Recipient::person(&member.ilk, &label);
+            let mailbox = match mailbox_of(&directory, &ed) {
+                Ok(mailbox) => mailbox,
                 Err(refusal) => return Ok(refused(refused_by(tool, refusal))),
             };
             let conversation =
@@ -3369,13 +3295,15 @@ impl AgentTool for CasePassTool {
         };
         let (canceled, not_canceled) = cancel_alarms(&access.timers, &alarms).await;
         // The introduction: on mail, what goes to the contact in their conversation in this turn
-        // goes with the new owner in copy.
+        // goes with the new owner in copy, named by ILK: the node finds their address
+        // (docs/ich-and-identifiers-v1.md §7.2). Only an owner with a declared mail is copied, so
+        // no introduction is refused for one without.
         let on_mail = contact_conversation
             .as_ref()
             .filter(|conversation| conversation.channel.as_deref() == Some("email"));
         let introduce = match (on_mail, member.emails.first()) {
-            (Some(conversation), Some(address)) => {
-                access.copies.add(&conversation.thread_id, address);
+            (Some(conversation), Some(_)) => {
+                access.copies.add(&conversation.thread_id, &member.ilk);
                 if in_its_conversation && access.origin.answered().is_some() {
                     format!(
                         "Your answer to {} in this conversation introduces them: say that {label} \
@@ -3392,7 +3320,7 @@ impl AgentTool for CasePassTool {
             }
             _ => format!(
                 "Introduce them now, in your answer or with case_tell: tell {} that {label} \
-                 handles it and will write to them. {label} has their channel.",
+                 handles it and will write to them. {label} can write to them by name.",
                 contact.label
             ),
         };
@@ -3632,7 +3560,8 @@ mod tests {
         let write = CaseWriteTool::card().model_definition().description;
         for said in [
             "on mail, its first line is `Subject: …`",
-            "An address nobody registered goes only if it is written in the message you answer",
+            "a name finds the case's people, else people registered with one",
+            "An unregistered address goes only if written in the message you answer",
             "Without it, a case about `what` opens in this conversation, for its person",
             "To write again to someone the case has, open or closed, use case_tell",
         ] {
@@ -3966,7 +3895,8 @@ mod tests {
         assert_eq!(answer.get("opened"), None, "{answer}");
         assert_eq!(
             sy_timer.requests(MSG_CONVERSATION_OPEN)[1].payload,
-            json!({"address": "ventas@papelera.example"})
+            json!({"address": "ventas@papelera.example", "register": true}),
+            "written in the message answered: the mailbox may register it"
         );
         assert!(sent.try_recv().is_ok(), "the second went");
         let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
@@ -3976,14 +3906,21 @@ mod tests {
         assert_eq!(case.people[2].label, "ventas");
         assert_eq!(store.open_count().unwrap(), 1, "no second case");
 
-        // An address nobody registered and nobody wrote goes nowhere.
+        // An address nobody registered and nobody wrote goes nowhere: the software says it is not
+        // written in the message answered, and the mailbox's node refuses to register it.
         let answer = call(
             &write,
             json!({"to": "compras@papelera.example", "text": "x", "case": id.as_str()}),
         )
         .await;
         assert_eq!(answer["error_code"], json!(NOT_REGISTERED), "{answer}");
-        assert_eq!(sy_timer.requests(MSG_CONVERSATION_OPEN).len(), 2);
+        assert_eq!(
+            sy_timer.requests(MSG_CONVERSATION_OPEN)[2].payload,
+            json!({"address": "compras@papelera.example", "register": false})
+        );
+        assert!(sent.try_recv().is_err(), "nothing went");
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.people.len(), 3, "nobody joined the case");
     }
 
     /// §3.2: with no mailbox of the ED's, a name nobody has, the ED's own address, a mailbox that
@@ -4002,12 +3939,22 @@ mod tests {
         for (identity, open, unreachable, to, code, retryable) in [
             (no_mailbox, None, false, "Ana López", NO_MAILBOX, false),
             (directory(), None, false, "Mariana", NO_SUCH_PERSON, false),
+            // The ED's own address, and one nobody registered that the turn's message does not
+            // write: the mailbox's node refuses each (docs/ich-and-identifiers-v1.md §7.1).
             (
                 directory(),
-                None,
+                refusal("own_address"),
                 false,
                 "laura@acme.example",
                 NO_SUCH_PERSON,
+                false,
+            ),
+            (
+                directory(),
+                refusal("not_registered"),
+                false,
+                "otra@papelera.example",
+                NOT_REGISTERED,
                 false,
             ),
             (
@@ -4108,7 +4055,7 @@ mod tests {
         // Ana's answer, in her conversation.
         let (access, mut sent) = tools_of(&sy_timer, Some(ED), origin_in(new_conversation(ANA)));
         let tell = CaseTellTool { access };
-        for whom in ["Pedro", "pedro@client.example", "Pedro Ruiz"] {
+        for whom in ["Pedro", "pedro ruiz", "Pedro Ruiz"] {
             let answer = call(
                 &tell,
                 json!({"case": id.as_str(), "whom": whom, "text": "Ana entrega el 15."}),
@@ -4134,6 +4081,8 @@ mod tests {
             ("Ana", THIS_CONVERSATION),
             ("Mariana", NOT_IN_CASE),
             ("mariana@papelera.example", NOT_IN_CASE),
+            // An address is looked up nowhere, its holder's in the case or not.
+            ("pedro@client.example", NOT_IN_CASE),
         ] {
             let answer = call(
                 &tell,
@@ -4167,7 +4116,7 @@ mod tests {
         // One with no conversation in the case.
         let answer = call(
             &tell,
-            json!({"case": id.as_str(), "whom": "pgomez@papelera.example", "text": "x"}),
+            json!({"case": id.as_str(), "whom": "Pedro Gómez", "text": "x"}),
         )
         .await;
         assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
@@ -4702,14 +4651,11 @@ mod tests {
         let case = store.case(&id, CASE_LOG_SHOWN).unwrap().unwrap();
         assert_eq!(context["between_eds"]["kind"], "pass");
         assert_eq!(context["between_eds"]["pass"]["contact"]["ilk"], PEDRO);
-        // Named by name and ICH, never by ILK (FINDINGS A-497).
+        // Named by name, with the medium they talked by and no address
+        // (docs/ich-and-identifiers-v1.md §7.2).
         assert_eq!(
-            context["between_eds"]["pass"]["contact"]["name"],
-            "Pedro Ruiz"
-        );
-        assert_eq!(
-            context["between_eds"]["pass"]["contact"]["ich"],
-            "email://pedro@client.example"
+            context["between_eds"]["pass"]["contact"],
+            json!({"ilk": PEDRO, "name": "Pedro Ruiz", "channel": "email"})
         );
         // Not forwarded, the message answered is the history's last turn.
         assert_eq!(
@@ -4730,9 +4676,10 @@ mod tests {
             case.passed_to.as_ref().map(|to| to.ilk.as_str()),
             Some(LAURA)
         );
+        // The new owner goes in copy by ILK: the IO node finds her address.
         assert_eq!(
             access.copies.of_thread(&conversation().thread_id),
-            vec!["laura@ed.example".to_string()]
+            vec![LAURA.to_string()]
         );
         assert_eq!(store.fuse_count(&case.root).unwrap(), 1);
 
@@ -4925,8 +4872,10 @@ mod tests {
         assert_eq!(text.matches("Va el remito firmado.").count(), 1, "{text}");
         let context = message.meta.context.clone().expect("its context");
         let pass = &context["between_eds"]["pass"];
-        assert_eq!(pass["contact"]["name"], "Ana López");
-        assert_eq!(pass["contact"]["ich"], "email://ana@papelera.example");
+        assert_eq!(
+            pass["contact"],
+            json!({"ilk": ANA, "name": "Ana López", "channel": "email"})
+        );
         assert_eq!(
             pass["history"],
             json!([{"from": "Ana López", "text": "¿Recibieron el remito?",
@@ -5011,109 +4960,72 @@ mod tests {
             .any(|entry| entry.conversation.thread_id == "thread:sha256:nueva"));
         assert_eq!(
             access.copies.of_thread("thread:sha256:nueva"),
-            vec!["laura@ed.example".to_string()]
+            vec![LAURA.to_string()]
         );
         assert!(access.copies.of_thread("thread:sha256:vieja").is_empty());
     }
 
-    /// FINDINGS A-497: a person is named by identity's name and their ICH, `<channel>://<address>`:
-    /// the address their message came from when it is theirs, else identity's order; of any channel
-    /// when they have none on the conversation's; by ILK only when identity holds nothing of
-    /// theirs. A case finds them by that address, written with its channel or without.
+    /// A person is named by name alone (docs/ich-and-identifiers-v1.md §6.3): identity's, else the
+    /// one their medium showed; by ILK only when there is neither. No identifier of theirs is read,
+    /// so an address identity holds makes no name and finds nobody of a case (§3.4).
     #[test]
-    fn a_person_is_named_by_ich_never_by_ilk() {
+    fn a_person_is_named_by_name_alone() {
         const TOMAS: &str = "ilk:7a1f0c3e-9999-4c2b-9d3e-0123456789ab";
-        // Pedro's second address, written after his first; and Tomás, with no name and a WhatsApp
-        // number alone.
         const VENTAS: &str = "ilk:7a1f0c3e-aaaa-4c2b-9d3e-0123456789ab";
         let mut all = directory();
         all.ilks.push(person(TOMAS, None, false));
         all.ilks.push(person(VENTAS, None, false));
-        for (ilk, id_type, identifier) in [
-            (PEDRO, "email", "p.ruiz@client.example"),
-            (TOMAS, "whatsapp", "+5491155550101"),
-            (VENTAS, "email", "Ventas@papelera.example"),
-        ] {
-            identify(
-                &mut all,
-                ilk,
-                id_type,
-                identifier,
-                TENANT,
-                IDENTIFIER_SOURCE_IO,
-            );
-        }
-        let ich = |channel: Option<&str>, ilk: &str, used: Option<&str>| {
-            person_ich(&all, ED, channel, ilk, used)
-        };
-        assert_eq!(
-            ich(Some("email"), PEDRO, None).as_deref(),
-            Some("email://pedro@client.example")
+        identify(
+            &mut all,
+            VENTAS,
+            "email",
+            "Ventas@papelera.example",
+            TENANT,
+            IDENTIFIER_SOURCE_IO,
         );
-        assert_eq!(
-            ich(Some("email"), PEDRO, Some(" P.Ruiz@client.example ")).as_deref(),
-            Some("email://p.ruiz@client.example"),
-            "the address his message came from"
-        );
-        assert_eq!(
-            ich(Some("email"), PEDRO, Some("ana@papelera.example")).as_deref(),
-            Some("email://pedro@client.example"),
-            "someone else's address is not his"
-        );
-        assert_eq!(
-            ich(Some("email"), TOMAS, None).as_deref(),
-            Some("whatsapp://+5491155550101")
-        );
-        assert_eq!(
-            ich(None, TOMAS, None).as_deref(),
-            Some("whatsapp://+5491155550101")
-        );
-        assert_eq!(ich(None, "ilk:nobody", None), None);
-        // A case names a person by name alone (docs/ich-and-identifiers-v1.md §6.3): identity's,
-        // else the one their medium showed, else the part of their address before its `@`; never
-        // the address, and the ILK only when no name can be made.
-        let label =
-            |ilk: &str, shown: Option<&str>| person_label(&all, ED, Some("email"), ilk, shown);
+        let label = |ilk: &str, shown: Option<&str>| person_label(&all, ilk, shown);
         assert_eq!(label(PEDRO, Some("P. Ruiz")), "Pedro Ruiz");
         assert_eq!(label(VENTAS, Some(" Ventas Papelera ")), "Ventas Papelera");
-        assert_eq!(label(VENTAS, None), "Ventas");
+        assert_eq!(
+            label(VENTAS, None),
+            VENTAS,
+            "identity's address makes no name"
+        );
         assert_eq!(label(TOMAS, Some("Tomás")), "Tomás");
-        assert_eq!(label(TOMAS, None), TOMAS, "a phone makes no name");
+        assert_eq!(label(TOMAS, Some("  ")), TOMAS);
         assert_eq!(label("ilk:nobody", None), "ilk:nobody");
 
         let people = [
             CasePerson {
                 ilk: ANA.to_string(),
                 role: CaseRole::For,
-                label: "Ana López (email://ana@papelera.example)".to_string(),
+                label: "Ana López".to_string(),
             },
             CasePerson {
                 ilk: TOMAS.to_string(),
                 role: CaseRole::Asked,
-                label: "whatsapp://+5491155550101".to_string(),
+                label: "Tomás".to_string(),
             },
         ];
-        // An address names whoever identity holds it for, never a label's.
         let found = |whom: &str| {
-            named_people(&people, whom, &IlkAliases::default(), |address| {
-                all.who_writes("email", address, TENANT)
-                    .map(|holder| holder.ilk_id.clone())
-            })
-            .iter()
-            .map(|person| person.ilk.clone())
-            .collect::<Vec<_>>()
+            named_people(&people, whom, &IlkAliases::default())
+                .iter()
+                .map(|person| person.ilk.clone())
+                .collect::<Vec<_>>()
         };
-        for whom in [
-            "ana@papelera.example",
-            "EMAIL://Ana@Papelera.example",
-            "<ana@papelera.example>",
-            "Ana",
-        ] {
+        for whom in ["Ana", "ana lop", "ANA LÓPEZ", ANA] {
             assert_eq!(found(whom), [ANA], "{whom}");
         }
-        assert_eq!(found("whatsapp://+5491155550101"), [TOMAS]);
-        assert!(found("email").is_empty());
-        assert!(found("ana@otra.example").is_empty());
+        assert_eq!(found("tomas"), [TOMAS]);
+        // An address is looked up nowhere: it names nobody of the case.
+        for whom in [
+            "ana@papelera.example",
+            "email://ana@papelera.example",
+            "<ana@papelera.example>",
+            "email",
+        ] {
+            assert!(found(whom).is_empty(), "{whom}");
+        }
     }
 
     #[tokio::test]
