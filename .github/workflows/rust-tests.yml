@@ -1,7 +1,8 @@
 name: rust-tests
 
 # cargo fmt --check, cargo clippy (warnings denied) and cargo test for both Rust workspaces (the
-# root one and nodes/io) on each push or pull request that touches Rust code, the baked system
+# root one, with its platform services, and nodes/io) on each push or pull request that touches
+# Rust code, the baked system
 # policy, the contract fixtures shared with the Go tests, or ai.generic's tool catalog (its test
 # `the_tool_catalog_matches_the_cards` is the catalog's parity check with the tools' cards). The
 # root workspace's run then makes SY.identity's database test against the runner's own Postgres.
@@ -14,6 +15,7 @@ on:
       - "src/**"
       - "crates/**"
       - "nodes/**"
+      - "platform/**"
       - "policy/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -28,6 +30,7 @@ on:
       - "src/**"
       - "crates/**"
       - "nodes/**"
+      - "platform/**"
       - "policy/**"
       - "Cargo.toml"
       - "Cargo.lock"
