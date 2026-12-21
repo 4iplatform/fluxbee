@@ -14371,11 +14371,21 @@ router reviews.
 - **Brought back:** stop (forced, 73 s) and start on the same server, 16:44:31Z to 16:45:53Z; the agent 38 s later. The filesystem mounted with no error, no unit failed, the four hives read `failed=0` on 0.1.223, the door answers in under 1 s (`get_legal_entity`, `list_tenants`, `register_human` of a person who exists), and the standing ED answered a mail in 18.8 s. Lost: what the motherbee would have written between 14:43Z and 16:45Z (no request of Cloud's completed in that time).
 - **2026-12-20, Cloud's VM 301 (then on fb-pve0011):** the same line in that server's log at 00:51:53Z, the machine without disk until it was stopped and started 20 h later (B-28's entry).
 - **Why it is worse than B-25 said:** B-25 names the one NAS as a single point of failure when it is down. Here it answers again in a moment, the other machines go on, and one is left hung until someone stops it.
+- **What the two servers' logs hold of the NAS (read 2026-12-21, 2026-12-16 to 21, 102,513 lines):** three moments, and nothing else. The times are UTC; the hosts' clock is UTC-5.
+  - 2026-12-17 10:56:10Z, fb-pve0011: `nfs: server 192.168.8.251 not responding, still trying`, twice. The server was restarted 4 h 22 min later for its upgrade (`umount.nfs4: /mnt/pve/fluxbee-blob: device is busy` at 15:15Z), so what hung then is not known.
+  - 2026-12-20 00:51:53Z, fb-pve0011: the same line three times. VM 301.
+  - 2026-12-21 14:45:16Z, fb-pve0012: once. VM 100.
+  - **No `nfs: server … OK` line follows any of them, ever.** The kernel writes that line when a late request is answered; here the requests were never answered, while the same mount went on serving the other machines. The line comes after the client's third wait of 60 s (the defaults of an NFSv4 mount), so each request was sent about three minutes before: 14:42Z on 2026-12-21, where the motherbee's journal ends (14:41:56Z).
+  - **One machine alone, minute by minute (2026-12-21, kB/s written, 14:41Z to 14:46Z):** VM 100: 16.3, 12.0, 6.3, 0.3, 0.1, 0.0; VMs 101, 102, 103, 104, 300 and 301 with no dip at all; the server's iowait 0.0 % throughout.
+  - **No network card of either server lost its link** in the six days (the only `NIC Link is Up` lines are the boots and `nic1` when `vmbr1` was made).
+  - The storage has no mount options set (`options` empty: NFSv4 by the `umount.nfs4` line, its version and timeouts the kernel's defaults; the exact ones are in `/proc/mounts` on a server, which the API does not show).
+  - **Read from it:** the NAS, or something between it and the servers, drops single requests for good a few times a week; it is no outage of the NAS and no fault of a server's card. What would say more is the NAS's own log at those three times, and the switch's.
+- **The operator, 2026-12-21, on way 1 below:** *"pero esto fue decidido para hacer al revés porque convenía"*: the machines' disks are on the NAS by decision. Way 1 is not recommended any more; it stays listed as what it would cost.
 - **Ways, the operator's to pick:**
   1. PROD's machines keep their disks on the server's own disk (`local-lvm`, 0.78 TiB free on each server), the NAS for backups: no NFS under a running machine. Cost: a machine moves between servers with its disk, slower, and a snapshot there is LVM-thin's.
   2. A watch outside the machines: one that reads each VM's disk counters at the hypervisor every minute and says when a running machine completes nothing for some minutes. It does not prevent the hang; it turns two hours into minutes.
   3. The NFS mount's options on both servers (today the defaults), read against what the NAS takes. Not verified that any option avoids this.
-- **My recommendation:** 1 for the hive's four machines and the mail server, and 2 whatever is chosen.
+- **My recommendation (after the operator's word):** look at the NAS's log at the three times first; then 3, tried on one server; and 2 whatever is chosen.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
