@@ -72,8 +72,9 @@ no change required
 
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
-- A-516 🔵 Every ED is born with a system mailbox at `@ed.fluxbee.ai` (decided 2026-12-19); how the
-  mailbox is made is to design (the operator's idea: in `cd_deploy`, with the package). NOT BUILT:
+- A-516 🔵 Every ED is born with a system mailbox at `@ed.fluxbee.ai` (decided 2026-12-19); DESIGNED
+  2026-12-21: docs/ed-system-mailbox-v1.md (a service of ours on the one mail server, SY.admin makes the
+  mailbox at the birth), waits for the operator's OK on the record to build. NOT BUILT:
   seen 2026-12-21 on the ED "Pepita" (ed43wbbwzu, born by Cloud in pruebas with plain-ed 6): one node,
   no channel, no mailbox at ed.fluxbee.ai. The revamp is done, so its design talk can start (medium).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
@@ -1458,6 +1459,7 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **OPEN:** how SY.admin talks to the server (another IO node, or a command straight to the server, which does not exist: to talk, the next point); 6 (the ED's removal) not answered yet; 7 not understood, to explain again; 8 the operator's doubt (a customer's mail added later as an IO; easier if Cloud manages it; two steps in Fluxbee if needed).
   - **2026-12-21, next answers** (the operator: *"correcto, si esta caido el servicio de email, ed no se crea. y si es b, un servicio que maneje sy.admin... tema seguridad ,ese servicio no puede estar abierto afuera.. o solo habla con sy.admin unicamente"*). **CLOSED:** (7) the mail service down at a birth: the ED is not made. The way SY.admin talks to the server: (b) a small service of ours (Rust) on the mail server, three operations (make, delete, list a mailbox), called straight by SY.admin as it calls the ACME CA (src/bin/sy_admin/acme.rs); not an IO node per installation (it would only forward), not SSH (a shell on a server every installation shares). **Required:** the service is never open outside; it talks with SY.admin alone. How, next point.
   - **2026-12-21, the service's guard CLOSED** (the operator: *"coincido.. avanza como propones"*): three layers. (1) It listens on the internal network alone; the ingress never forwards its port (only 25, the mail's). (2) Each installation's SY.admin has a key of its own for it, in the vault like its ACME accounts (a namespace the admin API never writes); without it the service answers nothing, and with it the service knows which installation asks. (3) Each mailbox belongs to the installation that made it: an installation lists and deletes its own alone. Later: mutual TLS (as the router's :9000) when installations reach it from outside the internal network, and who gives an installation its key (in the lab, me by hand).
+  - **2026-12-21, the last points CLOSED** (the operator: *"todo OK, solo comento el 4. para mi el paquete de reacion de ED tiene que ser mas complejo o que cloud ejecute el paso del emial en segundo tiempo, esas son las dos opciones, en todo caso, ese trabajo es de cloud. solo documentar"*): the address's name chosen in Cloud (suggested from the ED's name), the service decides it is free, a name taken stops the birth before anything is made; the password made by SY.admin, given once to the service, put in the vault; at `cd_remove` the mailbox is deleted with its mail and the address stays held by its installation; Cloud's email blank and its proof by code go; the customer's mailbox is Cloud's work, by a second-step connection or a more complex ED package (documented). **The talk is DONE; the design record:** [ed-system-mailbox-v1](../../docs/ed-system-mailbox-v1.md), with its build (the service, then one release).
 
 ### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] the revamp before io.slack's stage 2 — An ICH is a channel; somewhere it came to stand for a person
 

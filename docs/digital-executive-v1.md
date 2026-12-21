@@ -5,6 +5,7 @@
 > email that Fluxbee Cloud proves). An ED's identifiers and its ICHs are apart, the lookup is one rule of
 > three steps, and every ED is born with a system mailbox. See [the ICH and a person's
 > identifiers](ich-and-identifiers-v1.md) §3.2, §5 and §10.
+> How that mailbox is made (decided 2026-12-21, not built yet): [every ED's own mailbox](ed-system-mailbox-v1.md).
 
 **The design:** [digital-executive-v1-design](digital-executive-v1-design.md) puts these notes
 together (2026-11-25, for the panel review). These notes stay as the record of each decision.

@@ -68,6 +68,9 @@ public blobs' curator). Archi's handbook, shipped with the package:
 
 Decisions as they were taken, with the operator's reasons. Dated; not rewritten afterwards.
 
+- [ed-system-mailbox-v1](ed-system-mailbox-v1.md) *(decided 2026-12-21, not built yet)*: every ED is born
+  with its own mailbox at `@ed.fluxbee.ai`, made at its birth by SY.admin through a service of ours on the one
+  mail server every installation shares; the customer's own mailbox is one more connection (A-516).
 - [ich-and-identifiers-v1](ich-and-identifiers-v1.md) *(decided 2026-12-19, not built yet)*: an ICH is
   only a channel that a node connects; what a person writes from is the person's identifier, kept in
   SY.identity; a message names the connection's ICH and the writer's ILK, with no address; the way back
