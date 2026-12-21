@@ -1296,7 +1296,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** a reset of an installation with one legal entity ends saying it had a problem when it had none.
 - **The fix:** `user_ilks` leaves out `ilk_type == "legal_entity"` (it goes with its tenant), and the reset's check at the end still proves none is left.
 
-### A-525 🔵 [SY.admin, SY.edge] low — Publishing the door under another ICH leaves the old door's URL open
+### A-525 ✅ CLOSED WITHOUT A CHANGE (2026-12-20, on the operator's word to close it) [SY.admin, SY.edge] — Publishing the door under another ICH leaves the old door's URL open
+
+**Why no code (read 2026-12-20):** the door's ICH is a constant since stage 1, `stable_ich_id("cloud", "door")` (`resolve_cloud_door_ich`, src/bin/sy_admin.rs): the same in every installation, whatever identity holds. It changed once, when stage 1 changed how it is made, and cannot change again; the one door it left open, on 8.x, was closed by hand that day (below). A publish that closed SY.cloud's other doors on its edge (`EDGE_LIST_URLS`, then `EDGE_CLOSE_URL` and the old vault key) would be about 150 lines with their tests for a case nothing reaches. If the door's type or name ever changes, this entry is the step: unexternalize the old ICH on the edge.
 
 **Found 2026-12-20,** publishing Cloud's door again after 0.1.220's install on 8.x; read in the code. `handle_publish_cloud_endpoint` (src/bin/sy_admin.rs) closes an old door only when the record named another edge (`close_moved_cloud_door`). After identity's recreation SY.cloud's channel has another ICH (the stage 1 way of making it), on the same edge: the publish opened `/e/<new ich>` and the old `/e/<old ich>` stayed open on the edge with its secret in the vault (`edge_channel_secret:<old ich>`).
 
@@ -14321,6 +14323,8 @@ router reviews.
   directly; then the same test answers 127.0.0.2.
 
 ### B-28 🟡 OPEN (found 2026-12-20; Cloud's machine restarted on the other server the same day) — The new server logs memory errors on one module, the NAS stopped answering once, and Cloud's machine has not written to its disk since
+
+**The operator, 2026-12-20 (night):** the module cannot be changed for some months (*"no tengo cómo"*). So fb-pve0011 keeps it: it runs only the build box (VM 110) and the template; the hive and Cloud run on fb-pve0012. To watch: a build that fails with no cause in the code, or the build box stalling, is this before anything else; the build box moves to fb-pve0012 in minutes if it comes to that (its disk is on the NAS).
 
 **Found 2026-12-20,** answering the operator's question (Cloud's site `cloud.fluxbee.ai` stopped working: was it the removal of the tenants on 8.x?). Everything below was read, nothing changed; VM 300 and VM 301 are the Cloud developer's and were not entered.
 
