@@ -1,6 +1,7 @@
 //! `fb-ed-mailbox`: the EDs' mailboxes on Fluxbee's mail server (docs/ed-system-mailbox-v1.md).
 //!
 //! ```text
+//! fb-ed-mailbox init LISTEN DOMAIN [--config PATH]
 //! fb-ed-mailbox serve [--config PATH]
 //! fb-ed-mailbox installation list [--config PATH]
 //! fb-ed-mailbox installation add NAME KEY_SHA256 [--config PATH]
@@ -41,6 +42,18 @@ fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let config_path = take_config_flag(&mut args)?;
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["init", listen, domain] => {
+            if config_path.exists() {
+                bail!("{} exists: init writes a configuration once", config_path.display());
+            }
+            let config = Config::for_mail_server(listen, domain);
+            config.save(&config_path)?;
+            println!(
+                "written: {} (no installation yet: fb-ed-mailbox installation add NAME KEY_SHA256; then systemctl enable --now fb-ed-mailbox)",
+                config_path.display()
+            );
+            Ok(())
+        }
         ["serve"] => serve(config_path),
         ["installation", "list"] => {
             let config = Config::load(&config_path)?;
@@ -80,7 +93,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "usage: fb-ed-mailbox serve | installation list | installation add NAME KEY_SHA256 | installation remove NAME [--config PATH]"
+            "usage: fb-ed-mailbox init LISTEN DOMAIN | serve | installation list | installation add NAME KEY_SHA256 | installation remove NAME [--config PATH]"
         ),
     }
 }

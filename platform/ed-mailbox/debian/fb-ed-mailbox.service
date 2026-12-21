@@ -1,0 +1,19 @@
+[Unit]
+Description=Fluxbee: the EDs' mailboxes (make, delete, list), for each installation's SY.admin
+After=network-online.target dovecot.service postfix.service
+Wants=network-online.target
+ConditionPathExists=/etc/fb-ed-mailbox/config.json
+
+[Service]
+ExecStart=/usr/sbin/fb-ed-mailbox serve
+Restart=on-failure
+RestartSec=5
+# It writes Dovecot's users file and Postfix's map, and makes or removes a mailbox's directory.
+ProtectSystem=strict
+ReadWritePaths=/etc/dovecot /etc/postfix /var/mail/vhosts /var/lib/fb-ed-mailbox
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

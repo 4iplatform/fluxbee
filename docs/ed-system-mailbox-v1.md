@@ -125,10 +125,15 @@ so CI builds and tests it, and out of every installation's package.
   installation, active or held). It refuses to start on an unspecified address (`0.0.0.0`, `::`).
 - **An installation is added** with `fb-ed-mailbox installation add NAME KEY_SHA256`, then a restart. The key is
   made where it is used and never reaches the mail server: only its SHA-256 does.
-- **Installed** by [install.sh](../platform/ed-mailbox/install.sh) (`BINARY LISTEN DOMAIN`), which writes the
-  configuration once, keeps it on a later run, and installs a hardened systemd unit.
+- **Installed as a package of its own,** `fluxbee-ed-mailbox` (the operator, 2026-12-21: a .deb of its own,
+  so it stays in order): [build-deb.sh](../platform/ed-mailbox/build-deb.sh) builds it on the build box with
+  its own version, and `scripts/apt-repo-publish.sh --deb` publishes it in the same apt repo as Fluxbee's; the
+  mail server installs and upgrades it with `apt`. The package carries the binary and a hardened systemd unit;
+  the configuration is written once by hand (`fb-ed-mailbox init LISTEN DOMAIN`) and the package never touches
+  it; an upgrade restarts the service.
 - **On the lab's server** (VM 104): it listens on `10.10.10.70:8790`; the server's firewall lets only the
-  motherbee (`10.10.10.10`) reach that port, and VM 102 forwards only port 25. A changed users file is taken
+  motherbee (`10.10.10.10`) reach that port, and VM 102 forwards only port 25. The server reaches no private
+  network but the apt repo (`192.168.8.241:8900`), for this package. A changed users file is taken
   by `fb-mailbox rebuild`, which writes Postfix's map. It serves no installation yet: 8.x's key comes with
   stage 2, from its SY.admin.
 - **Checked from the motherbee** with two throwaway installations (removed after, with their records): no key

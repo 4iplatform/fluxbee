@@ -126,6 +126,28 @@ impl Config {
         Ok(())
     }
 
+    /// The configuration of Fluxbee's mail server as the lab's setup makes it: Dovecot's users file
+    /// `/etc/dovecot/users`, the mail in `/var/mail/vhosts` owned by uid and gid 5000, passwords hashed by
+    /// `doveadm`, and `fb-mailbox rebuild` to write Postfix's map after a change. No installation yet.
+    pub fn for_mail_server(listen: &str, domain: &str) -> Self {
+        Config {
+            listen: listen.to_string(),
+            domain: domain.to_ascii_lowercase(),
+            users_file: PathBuf::from("/etc/dovecot/users"),
+            mail_root: PathBuf::from("/var/mail/vhosts"),
+            mail_uid: 5000,
+            mail_gid: 5000,
+            hash_command: ["/usr/bin/doveadm", "pw", "-s", "SHA512-CRYPT"]
+                .map(str::to_string)
+                .to_vec(),
+            after_change: ["/usr/local/sbin/fb-mailbox", "rebuild"]
+                .map(str::to_string)
+                .to_vec(),
+            state_file: PathBuf::from("/var/lib/fb-ed-mailbox/state.json"),
+            installations: Vec::new(),
+        }
+    }
+
     /// Writes the file again with its installations, readable by its owner alone.
     pub fn save(&self, path: &Path) -> Result<()> {
         self.check()?;
@@ -823,6 +845,17 @@ mod tests {
             before,
             "the password echoed back is never written"
         );
+    }
+
+    #[test]
+    fn the_mail_servers_configuration_is_one_that_starts() {
+        let config = Config::for_mail_server("10.10.10.70:8790", "ED.Fluxbee.ai");
+        assert!(config.check().is_ok());
+        assert_eq!(config.domain, "ed.fluxbee.ai");
+        assert!(config.installations.is_empty());
+        assert!(Config::for_mail_server("0.0.0.0:8790", "ed.fluxbee.ai")
+            .check()
+            .is_err());
     }
 
     #[test]

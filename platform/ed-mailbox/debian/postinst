@@ -1,0 +1,15 @@
+#!/bin/sh
+# fluxbee-ed-mailbox: its directories, and the service restarted on an upgrade. Its configuration is
+# written once, by hand (`fb-ed-mailbox init LISTEN DOMAIN`), and never touched by the package.
+set -e
+if [ "$1" = "configure" ]; then
+  install -d -m 0700 /etc/fb-ed-mailbox /var/lib/fb-ed-mailbox
+  systemctl daemon-reload || true
+  if [ -f /etc/fb-ed-mailbox/config.json ]; then
+    systemctl enable fb-ed-mailbox.service >/dev/null 2>&1 || true
+    systemctl restart fb-ed-mailbox.service || true
+  else
+    echo "fluxbee-ed-mailbox: no configuration yet: fb-ed-mailbox init LISTEN DOMAIN, then systemctl enable --now fb-ed-mailbox"
+  fi
+fi
+exit 0
