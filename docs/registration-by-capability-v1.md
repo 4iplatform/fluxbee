@@ -292,8 +292,15 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    and sends nothing to the frontdesk; the ED's answer of that turn goes out as always. A task's fire
    carries the conversation the task was made in, with its person, so it goes the common way; a task
    with no conversation asks nothing today (`no_conversation`).
-5. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
-   told at its end.
+5. **A person already `registering` asked for again. Decided 2026-12-22:** the door does the same for
+   `temporary` and for `registering` (`REGISTRATION_REQUIRED`, the ED's answer held, a
+   `registration_request`). The frontdesk keeps its one case of the person, asks the person nothing more,
+   and adds who asked, the ED and its conversation; the same ED in the same conversation changes
+   nothing. At the end every ED of the case is told: on `registered` each runs a turn in its own
+   conversation and asks its action again; on `not_registered` the ED of the registration's conversation
+   as decided, and each other one runs a turn in its own conversation, where the person's message is
+   still unanswered. A known edge, left: a person who ends the registration by writing in a second
+   asker's conversation gives that ED the word and the message sent again, two turns in a row.
 6. **The person checked is who writes in the conversation,** not a third person the order may be for.
 7. **A conversation that takes no answer.**
 8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
