@@ -100,7 +100,12 @@ no change required
 - A-530 🟡 A passed case's new owner writes to its contact twice: the pass by the internal path and the
   copy of the introduction reach her seconds apart and run as two turns at once, and the copy's turn (a
   notice, whose answer is never sent) writes by `case_write`. Found in 0.1.223's gate; of 0.1.213's
-  build, not of stage 4. Pending: the operator picks the way (one talk).
+  build, not of stage 4. DECIDED 2026-12-22, in its talk: a copy of a mail written by another ED of the
+  same legal entity runs no turn and stays in its conversation's history. Not coded. Its way 3 is still
+  to talk.
+- A-543 🔵 After a pass on mail the contact holds two threads: their own, with the introduction, and the
+  new owner's first mail. Decided 2026-12-22: it stays (the new owner writes first in a mail of its own,
+  as on a channel of messages). Noted for the demo: one thread would take three changes (low).
 - A-531 🟢 Identity cuts a node's name to 128 bytes without a word when it writes an ILK's
   `handler_node` in its shared memory (`copy_bytes_with_len`, sy_identity.rs), while the router takes
   names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
@@ -1300,6 +1305,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-543 🔵 [the ED's cases, io.email] noted, not for now — After a pass on mail the contact holds two threads: their own with the introduction, and the new owner's first mail
+
+**Noted 2026-12-22 in A-530's talk. The operator: *"si, dejamos el mail propio como hoy, deja anotado el caso"*.**
+
+- **The case:** a contact writes to an ED, which passes the case. The contact then holds two threads: their own, where the passing ED introduced the new owner with it in copy, and the new owner's first mail, a new conversation with its own subject (`case_write`, by the ILK the case holds; the pass's block says it: *"When they should hear from you first, write to them (case_write, naming your case)"*). An answer in either reaches the new owner: in the first by step 3's decided (1), proven in 0.1.213's gate; in the second as any answer to a mail the ED wrote first.
+- **Decided: it stays.** It is what the operator decided for a channel of messages (layer 3 §6: *"que el responsable se contacte directo con el cliente explicando el caso"*).
+- **What one thread would take, read in the code:** the introduction's conversation joining the passed case when its copy comes; the mail node addressing that first mail to the contact (today the answer to a copy goes `To` its writer, here the ED that passed the case, with the contact in `Cc`; that ED, in `To` of an answer to its own mail, would take it as a mail to it and answer, by io-email's `copy_place`); and a race that stays (written before the copy reaches the new owner's mailbox, it is a new thread all the same).
+- **To look at again** if the demo shows that the two threads bother.
+
 ### A-542 🟢 [SY.deploy, the order to try again] pending, low (live as built in 0.1.225) — Each try again is a version of the same content, and two in a row leave the going back nothing
 
 **Found 2026-12-22 coding A-538; read in the code, not seen live.**
@@ -1490,6 +1504,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - Way 2 would take back A-484's leave (0.1.202: on a notice `case_tell` writes to the conversation's person, the card's *"except on a notice"*), which a bounce's turn uses to tell whoever asked.
   - The same exposure is on the other side: the new owner's answers to the contact reach the ED that passed the case in copy, and each runs a turn there.
   - **DECIDED by the operator (2026-12-22):** way 1 in its wide form: a copy of a mail written by another ED of the same legal entity runs no turn, and stays in its conversation's history, as a `loop_bound` notice does. Their words: *"si, coincido, al menos en los casos que tenemos en vista ahora"*. Told with it: it also covers the other side (the new owner's answers in copy at the ED that passed the case) and saves those model calls; its cost is that the ED no longer notes such a mail as it comes, and reads it when someone writes in that conversation. Not coded. Still to talk, one at a time: way 3, in which thread a new owner writes first, and A-529.
+  - **DECIDED by the operator (2026-12-22), the thread:** a new owner that writes first does it in a mail of its own, as today. Their words: *"si, dejamos el mail propio como hoy, deja anotado el caso"*. The case is noted as A-543.
 
 ### A-529 🔵 [io.email, the ED's cases] for stage 4 of the ICH revamp, with the copies — The mail's text carries its From/To/Cc lines, so the model writes addresses
 
