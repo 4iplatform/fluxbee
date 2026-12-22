@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.225** (2026-12-22). Read from the code,
+> Contract as of **fluxbee 0.1.227** (2026-12-22). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -531,7 +531,9 @@ Executive's email; ASCII case-insensitive, surrounding spaces ignored). No tenan
 | `email` | the Digital Executive or the Fluxbee Cloud account that email names, whatever tenant it is charged to: `{"exists":true,"ilk":{…}}`; nobody: `{"exists":false,"ilk":null}` |
 
 The summary is `{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup,
-virtual}`; `tenant_id` is what the person is charged to, and `pending_signup` is `true` for a signup
+virtual}`; `registration_status` is `temporary`, `partial`, `complete` or, from 0.1.227, `registering`
+(a temporary person the frontdesk is registering: not registered yet, §9); `tenant_id` is what the
+person is charged to, and `pending_signup` is `true` for a signup
 nobody finished: a temporary person holding an account's email. The next `register_human` of that
 email takes it over. `virtual` (from 0.1.172, always present) is `true` for a Digital Executive
 (§5.9), a `human` whose mailbox its AI conscious reads, and `false` for anyone else: before
@@ -2576,6 +2578,24 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.227
+
+One more value a person's `registration_status` can read, `registering`. No order of yours changes, and
+nobody reads it yet.
+
+- **`registration_status` can be `registering`** (`get_ilk`, `list_ilks`): a temporary person a
+  capability's action asked to be registered, while the hive's frontdesk registers them. It ends as
+  `complete`, or goes back to `temporary` if the person does not register. Treat it as `temporary`: the
+  person is not registered yet, and a `register_human` of their email takes them over as it does a
+  temporary one.
+- **Nobody shows it yet.** The hive holds the status and its rule; what starts a registration (a
+  capability's action that asks for a registered person) comes in a later release, and this section
+  will say so.
+
+### 0.1.226
+
+Nothing: the release changed no operation and no answer of this contract.
+
 ### 0.1.225
 
 An ED's removal frees its name, `connected` means the mailbox works, and "try again" is an order.
@@ -3450,6 +3470,10 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.227:** on PROD, 2026-12-22 from 18:25Z (`lab/DEPLOYMENTS.md`, 0.1.227). The door's answers as before
+in the smoke and the standing EDs' runs (their nodes' statuses, their records). `registering` was shown by
+nobody: nothing starts a registration yet, so it is not checked live.
 
 **0.1.225:** on PROD, 2026-12-22 from 07:03Z (`lab/DEPLOYMENTS.md`, 0.1.225). An ED removed and ordered again
 with its name, with no purge: its `cd_remove` accepted in 0.76 s and removed 2.6 s after, its person holding no

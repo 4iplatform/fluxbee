@@ -116,10 +116,16 @@ no change required
   THE TALK IS CLOSED (2026-12-22); its record is docs/registration-by-capability-v1.md, with the
   build in two stages and their sizes. STAGE 1 HAS THE OPERATOR'S GO (2026-12-22) and its four
   details are decided (two messages of identity's, the rule asked once by the router that takes the
-  message, a notice delivered to the ED, the IO waiting up to 10 s for its copy). STAGE 1 IS WRITTEN
-  WHOLE AND GREEN (2026-12-22; CI and the build box): SY.identity, the policy, the router and the IO
-  skeleton (the frontdesk known by its fixed name, only to let out what it asks the IO to send). NOT
-  INSTALLED: its install on 8.x is to be asked. Stage 2 not started.
+  message, a notice delivered to the ED, the IO waiting up to 10 s for its copy). STAGE 1 LIVE IN
+  0.1.227 (2026-12-22): SY.identity, the policy, the router and the IO skeleton (the frontdesk known
+  by its fixed name, only to let out what it asks the IO to send). Nothing of it shows yet: nobody is
+  `registering` before stage 2, so its gate read that nothing broke and the router's reads' time (21
+  in ten minutes, mean 188 µs). STAGE 2 NOT STARTED: its nine details are talked first, one at a time.
+- A-547 🟢 In a core update a hive's orchestrator restarts itself while it still relaunches its nodes
+  onto the new runtime: the relaunch in hand is killed with it, and that node stays down until the
+  new process's reconcile reaches it. Seen in 0.1.227's deploy on worker1 (25 node units): Laura Sur's
+  conscious, about 10 s; one WARN and one ERROR of the stop. Pending, low: to hold the self-restart
+  until the reconcile ends, or to stop relaunching once it is scheduled.
 - A-546 🟢 Identity's shared memory has no index of its ILKs by id: a read of one ILK walks the live
   entries. The router's new read (A-517 stage 1) does it for each message an IO node sends with a
   person's ILK; trivial at 8.x's 54 ILKs, not at very many. Pending, low: an index when the volume asks.
@@ -127,10 +133,6 @@ no change required
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
   and logs the WARN (one model call and one mail a day, on test data). Pending, low: to talk.
-- A-544 🟢 The runtime's line at a notice's dispatch says "it runs the model … nothing it answers is
-  sent" before its node's screen decides: untrue for a copy the node keeps (0.1.226) and for one it
-  takes as its writer's message (0.1.213). Found in 0.1.226's gate, whose tool read it as a turn.
-  FIXED on the working branch (`903b8941`, CI green): the line claims no outcome. With the next release.
 - A-543 🔵 After a pass on mail the contact holds two threads: their own, with the introduction, and the
   new owner's first mail. Decided 2026-12-22: it stays (the new owner writes first in a mail of its own,
   as on a channel of messages). Noted for the demo: one thread would take three changes (low).
@@ -1330,6 +1332,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-547 🟢 [sy-orchestrator, a core update] pending, low — A hive's orchestrator restarts itself while it relaunches its nodes: the one in hand stays down until the new process reaches it
+
+**Found 2026-12-22 in 0.1.227's deploy, in worker1's timeline; the two code paths read.**
+
+- **Seen:** worker1's orchestrator (0.1.226's process) was relaunching its nodes onto the new runtime (`running node follows 'current' and the pointer moved; relaunching it on the new version`, one node after another, about 0.2 s each). For `AI.ed363xzufv@worker1` (Laura Sur's conscious) it freed the unit's name and, 35 ms later, logged WARN `failed to relaunch persisted custom node during reconcile … error=reconcile_persisted_custom_nodes failed (exit=signal): no stdout/stderr`; 2 ms after that, `Stopping sy-orchestrator.service`. The new process's reconcile started the node at 18:27:44Z; its siblings had started from 18:27:33Z. The same stop wrote one ERROR: `a read ended without an answer worker="system" error=task … was cancelled`.
+- **In the code (`src/bin/sy_orchestrator.rs`):** a core update that swapped the orchestrator's own binary schedules its restart about 2 s later by a detached `systemd-run` timer (`scheduled orchestrator self-restart`), and `reconcile_persisted_custom_nodes` relaunches each node that follows `current` once the pointer moved. Nothing holds the first until the second ends, so the stop lands in the middle of a relaunch: the `systemd-run` child dies with the unit, the node's old unit already freed. A read in flight at the stop is logged as an ERROR by its `spawn_blocking` join.
+- **What it costs:** one node about 10 s more down in a deploy, on a hive with many nodes (worker1 runs 25 units; the releases before, fewer, showed no such line). The deploy reads it as a slower hive (worker1 on target at +31.6 s, 22.2 s in 0.1.226). Nothing is lost: the new process relaunches it.
+- **Fix, to decide:** hold the self-restart until the reconcile in hand ends, or relaunch no node once the self-restart is scheduled (the new process does them all). The ERROR of a read cancelled by the node's own stop is a line to lower with it.
+
 ### A-546 🟢 [SY.identity's shared memory, router] pending, low — The ILK table has no index by id: a read of one ILK walks the live entries
 
 **Found 2026-12-22 writing A-517's stage 1; read in the code.**
@@ -1338,6 +1349,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Who pays:** the router, once for each message an IO node sends with a person's ILK and a named destination (A-517's rule; no other message). Before stage 1 the router read identity only for a message with no destination, and copied the whole region for it.
 - **How much:** nothing to see at 8.x's 54 ILKs. The region holds 1,000,000 by default and more strangers than registered people are expected (the operator, 2026-12-22), so the walk grows with them. The router says its reads' count, mean and longest time in one line every ten minutes (`router read the registration status of who writes by a channel`): that line is the measure.
 - **The fix when the volume asks:** a table by id in the region (a layout change: `IDENTITY_VERSION`, the region made again). Not for now.
+- **Measured live, 0.1.227 (2026-12-22, worker1's router, 54 ILKs):** the first read after the router's start 222 µs; then 21 reads in ten minutes, mean 188 µs, longest 462 µs. Each read opens the region again (`open_read_only_auto`) before it walks: at this size the open is most of the time, and a reader kept open is the first thing to try when the line grows.
 
 ### A-545 🟢 [the AI runtime, the ED's tasks] pending, low — A task whose conversation takes no answer ends with "a promise not kept", whatever its turn did by its tools
 
@@ -1348,7 +1360,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** a WARN a day that names a lost promise where none is lost, so a real one would not stand out; and, on 8.x, one model call and one mail to the director's test mailbox each day at 13:00Z for as long as nobody answers that case. Test data: nothing was changed or deleted.
 - **Ways, to talk:** a task set in a conversation that takes no answer is told so when it is set (`task_add`), or its turn's answer is dropped with the INFO a task of the ED's own gets when the turn acted by a tool. And the test case: answered as the director, or closed, at the next gate that touches Laura Gate.
 
-### A-544 🟢 [the AI runtime, its log] fixed on the working branch, with the next release — The line at a notice's dispatch says the notice runs the model and that nothing it answers is sent, before its node decides
+### A-544 ✅ LIVE 0.1.227 (2026-12-22) [the AI runtime, its log] — The line at a notice's dispatch says the notice runs the model and that nothing it answers is sent, before its node decides
 
 **Found 2026-12-22 in 0.1.226's gate, whose tool read that line as proof of a turn; read in the code.**
 
@@ -1357,6 +1369,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** whoever reads a journal takes a copy that ran nothing for a model call. Nothing else.
 - **Fix:** the dispatch's line says what it does and claims no outcome (the notice goes to a worker; its node says whether it runs). Its doc comment with it (the docs do not quote the line). Small: on the working branch, with the next release.
 - **Fixed 2026-12-22 (`903b8941`, branch `coa/a544-notice-dispatch-line`; CI green: rust-tests 5.6 min and the two guards):** the line now reads *"a notice to a confirmed ED's conscious goes to a worker: its node says whether it runs a turn whose answer is never sent, is kept, or is taken as its writer's message"*; `kept_notice`'s comment and the dispatch's say the same. No test read the words. On 8.x the old words stay until the next install.
+- **LIVE 0.1.227 (2026-12-22):** the installed `ai_node_runner` holds the new line (its binary's text counted on the motherbee and worker1, none on 0.1.226; not run).
 
 ### A-543 🔵 [the ED's cases, io.email] noted, not for now — After a pass on mail the contact holds two threads: their own with the introduction, and the new owner's first mail
 
@@ -1899,6 +1912,7 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 - **DECIDED by the operator (2026-12-22), the IO's check.** Their words: *"si, vamos así, el nombre fijo solo para dejar salir"*. The fixed name `SY.frontdesk.gov@motherbee`, compared with the router-stamped sender, only to let out what that node asks the IO to send; the person is the one the message names (`meta.dst_ilk`), read `registering` in the IO's copy with D4's wait.
 - **The IO skeleton's part, built (2026-12-22, commit `e7ecccb7`).** `who_asks` names who asks the IO to send a message for its channel: its `io.dst_node` (the rule of before, which stays the only one of a `CONVERSATION_OPEN`) or the frontdesk, the constant `SY.frontdesk.gov@motherbee` compared with the router-stamped sender (a frontdesk of another hive is refused as any node). `frontdesk_leave` lets a frontdesk's message out only when the person it names (`meta.dst_ilk`) reads `registering` in the hive's copy of identity; `temporary` or a person the copy does not hold waits (`hold_for_the_copy`: a task of its own, the copy read every 250 ms up to 10 s, then `not_allowed`); any other status, no person named, a copy asked (`io.cc`) or a forward carried (`io.forward`): `not_allowed`, not retryable. **Two things added while writing it, told to the operator:** at most 64 of the frontdesk's messages wait at once (one more, or one waiting when the node stops, is `node_busy`, retryable), and the status is read once more, with no wait, when the message's turn to be sent comes. An IO with no `io.dst_node` sends for the frontdesk under the same bound. The SDK gained the two status names the skeleton compares (`REGISTRATION_STATUS_TEMPORARY`, `REGISTRATION_STATUS_REGISTERING`).
 - **Checked (2026-12-22, commit `e7ecccb7`):** GitHub CI green (rust-tests 4.7 min, posture-guards 0.7 min, router-dispatcher-guards 0.5 min; the policy's guard did not run, the commit touching none of its paths); on the build box, in 1,197 s, 0 errors, 0 warnings, 0 failed tests: clippy with warnings denied in both workspaces, the IO workspace's tests, identity's (242 passed, 1 ignored), the root workspace's. The skeleton's guard and the docs' links pass. **Not checked live:** nothing of stage 1 is installed, and before stage 2 nobody is `registering`, so on 8.x the IO's leave can be read only as "nothing broke". The branch joined `daily_onworking_coa` by fast-forward (`004c7352`) and was deleted.
+- **STAGE 1 LIVE 0.1.227 (2026-12-22), validated on 8.x as far as it shows** (the operator: *"Si, instálalo completo"*; the ledger's entry). The installed binaries hold the new texts on the four hives (none on 0.1.226); a throwaway node that is not the frontdesk asks identity both messages for a person that does not exist and gets each one's own answer, `UNAUTHORIZED_REGISTRAR` (on 0.1.226, `SYSTEM_ERROR`); the six IOs of pruebas' EDs `connected` on the new skeleton; the smoke's 24 and the standing EDs' 9 with their files; worker1's router: 21 reads in ten minutes, mean 188 µs, longest 462 µs. **Not seen live, by what stage 1 is:** the divert, identity's two writes and their sync, the IO's leave and its wait: nobody is `registering` before stage 2.
 - **Noted for stage 2 (the record's §6, detail 9):** the IO hears word of a message it sent only from the node it sent it to (`SentMemory::may_hear`), so the frontdesk's word for a message the router took to it (not run, an error) is not heard: nothing goes again and the writer is told nothing.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).

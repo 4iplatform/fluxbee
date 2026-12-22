@@ -1,8 +1,8 @@
 # Registration asked by a capability (v1)
 
 > **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
-> day and its four details decided (§5.1 to §5.3). Stage 1 is written whole: SY.identity, the policy, the
-> router (§5.1, §5.2) and the IO skeleton (§5.3). None of it is installed, and nothing sends its two
+> day and its four details decided (§5.1 to §5.3). Stage 1 is live since 0.1.227 (2026-12-22): SY.identity, the
+> policy, the router (§5.1, §5.2) and the IO skeleton (§5.3). Nothing of it shows yet: nothing sends its two
 > messages before stage 2, which is not started. The talk, with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
