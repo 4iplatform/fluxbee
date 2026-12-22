@@ -188,6 +188,11 @@ stage 1. A message with no destination is asked as today, whoever sends it.
   message's way back, with no ILK of who wrote. So: (1) where the IO learns the frontdesk's name, and (2)
   how it knows the person a frontdesk's message is for. The leave is for a message in a conversation
   alone: a `CONVERSATION_OPEN` stays the `io.dst_node`'s.
+- **The IO never addresses the frontdesk** (the operator, 2026-12-22: *"el routing lo hace el router"*).
+  It sends every arrival to its `io.dst_node` as today; the router alone takes a `registering` writer's
+  message to the frontdesk (§5.2). The frontdesk's name serves the IO for one thing: to compare it with the
+  router-stamped sender of a message that asks it to send. And the frontdesk is one node, the
+  `SY.frontdesk.gov` of the motherbee (*"tiene un solo destino"*).
 
 ### 5.4 The capability's door (the WF engine)
 
