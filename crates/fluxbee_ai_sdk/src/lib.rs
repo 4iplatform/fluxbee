@@ -35,10 +35,10 @@ pub mod write_first;
 
 pub use agent::Agent;
 pub use between_eds::{
-    between_eds_of, between_eds_prompt_block, case_thread, conscious_of, ed_of_conscious,
-    internal_conversation, is_internal, pass_history, says_between_eds, BetweenEds, BetweenEdsKind,
-    BetweenEdsTurn, Pass, PassContact, PassTurn, TurnCopies, BETWEEN_EDS_FUSE, BETWEEN_EDS_KEY,
-    CASE_KEY, INTERNAL_CHANNEL,
+    between_eds_of, between_eds_prompt_block, case_thread, conscious_of, copy_by_a_fellow_ed,
+    ed_of_conscious, internal_conversation, is_copy_notice, is_internal, pass_history,
+    says_between_eds, BetweenEds, BetweenEdsKind, BetweenEdsTurn, Pass, PassContact, PassTurn,
+    TurnCopies, BETWEEN_EDS_FUSE, BETWEEN_EDS_KEY, CASE_KEY, INTERNAL_CHANNEL,
 };
 pub use capabilities::{
     capabilities_of, capabilities_prompt_block, capability_result_of,

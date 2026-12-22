@@ -2333,6 +2333,8 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `several_people`: Several people have the name in `to`: the message names up to 5, each with their place in the legal entity when they hold one. Write `to` with the whole name of the one you mean, or with their address as you read it in a message, or ask which one.
   - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
+  - `in_conversation`: The case named already has a conversation by mail with `to`: nothing was sent. case_tell writes to them there.
+  - `this_conversation`: `to` is this conversation's person, by mail, in the case named: nothing was sent. Your answer goes to them: write it there.
   - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
   - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.

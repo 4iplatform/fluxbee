@@ -116,7 +116,10 @@ const FRONTDESK_HANDOFF: &str = "frontdesk_handoff";
 /// (docs/digital-executive-v1-memory.md §7): a mail the ED was only copied on, a machine's mail and
 /// a bounce, so the ED notes what matters. Any other kind, `loop_bound` among them, is kept and
 /// never run (`kept_notice`).
-const NOTICES_THAT_RUN: [&str; 3] = ["copy", "machine", "bounce"];
+const NOTICES_THAT_RUN: [&str; 3] = [COPY_NOTICE, "machine", "bounce"];
+
+/// The kind of the notice of a mail the ED was only copied on.
+pub(crate) const COPY_NOTICE: &str = "copy";
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {

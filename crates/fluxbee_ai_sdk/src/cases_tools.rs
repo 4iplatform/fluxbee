@@ -64,8 +64,8 @@ use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
     mailbox_of, name_matches, open_conversation, resolve_to, words_of, Mailbox, Recipient,
-    ToRefused, NOT_OPENED, NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON, SEVERAL_PEOPLE,
-    TO_PEOPLE_NAMED,
+    ToRefused, MAIL_CHANNEL, NOT_OPENED, NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON,
+    SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
 };
 use crate::{AiSdkError, Result};
 
@@ -139,6 +139,7 @@ const CASES_UNAVAILABLE: &str = "cases_unavailable";
 const WHAT_MISSING: &str = "what_missing";
 const NOT_IN_CASE: &str = "not_in_case";
 const THIS_CONVERSATION: &str = "this_conversation";
+const IN_CONVERSATION: &str = "in_conversation";
 const NOT_SENT: &str = "not_sent";
 const NOT_RECORDED: &str = "not_recorded";
 const NOT_FORWARDABLE: &str = "not_forwardable";
@@ -323,6 +324,12 @@ const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write
 
 const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person, whom your answer \
     goes to: write it there.";
+
+const IN_CONVERSATION_MEANING: &str = "The case named already has a conversation by mail with \
+    `to`: nothing was sent. case_tell writes to them there.";
+
+const WRITE_THIS_CONVERSATION_MEANING: &str = "`to` is this conversation's person, by mail, in \
+    the case named: nothing was sent. Your answer goes to them: write it there.";
 
 const NOT_SENT_MEANING: &str = "It did not go, and nothing was recorded. `retryable` says whether \
     trying again may help.";
@@ -598,6 +605,46 @@ pub(crate) fn reopened_sentence(id: &CaseId) -> String {
 }
 
 /// A conversation's channel, as a case's lines name it.
+/// Where a case already talks by mail with someone `case_write` is asked to write to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Talking {
+    /// In a conversation that takes an answer, where `case_tell` writes.
+    InTheCase,
+    /// In the conversation the turn's answer goes to.
+    Here,
+}
+
+/// Whether `case` already talks by mail with the person `same` tells, and where: in a conversation
+/// that takes an answer, which `case_tell` writes in, else in the one the turn's answer goes to
+/// (`answered`, its thread). `case_write` then opens no other (decided 2026-12-22, FINDINGS A-530):
+/// one more would part one matter with one person in two threads, as a passed case's new owner
+/// did. None when the case has no such conversation: one that takes no answer (a machine's mail)
+/// leaves `case_write` the only way, as `case_tell`'s `not_in_case` says, and one on another
+/// channel does not count, since a mail there is asked for apart.
+fn talking_by_mail(
+    case: &Case,
+    answered: Option<&str>,
+    same: impl Fn(&str) -> bool,
+) -> Option<Talking> {
+    let mut here = false;
+    for entry in &case.conversations {
+        let theirs = &entry.conversation;
+        let by_mail = theirs
+            .channel
+            .as_deref()
+            .is_some_and(|channel| channel.trim().eq_ignore_ascii_case(MAIL_CHANNEL));
+        if !by_mail || !theirs.person_ilk.as_deref().is_some_and(&same) {
+            continue;
+        }
+        if Some(theirs.thread_id.as_str()) == answered {
+            here = true;
+        } else if theirs.takes_answer {
+            return Some(Talking::InTheCase);
+        }
+    }
+    here.then_some(Talking::Here)
+}
+
 fn channel_of(conversation: &CapabilityConversation) -> &str {
     conversation
         .channel
@@ -1916,6 +1963,8 @@ impl AgentTool for CaseWriteTool {
                 ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
                 ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
                 ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
+                ToolErrorCode::new(IN_CONVERSATION, IN_CONVERSATION_MEANING),
+                ToolErrorCode::new(THIS_CONVERSATION, WRITE_THIS_CONVERSATION_MEANING),
                 not_forwardable_error(),
             ]
             .into_iter()
@@ -2107,9 +2156,48 @@ impl AgentTool for CaseWriteTool {
                 },
             )
         };
+        // Someone the case named already talks with by mail is written to there, never in one more
+        // conversation (`talking_by_mail`). An ED of the legal entity has one thread per case.
+        let answered = access
+            .origin
+            .answered()
+            .map(|conversation| conversation.thread_id.as_str());
+        let talking = |person: Option<&str>, label: &str| {
+            let (case, person) = (case.as_ref()?, person?);
+            if !matches!(target, WriteTarget::Mail { .. }) {
+                return None;
+            }
+            let same = |ilk: &str| directory.same_person(ilk, person);
+            Some(match talking_by_mail(case, answered, same)? {
+                Talking::InTheCase => tool_error(
+                    tool,
+                    IN_CONVERSATION,
+                    &format!(
+                        "case {} already has a conversation with {label}, by mail: case_tell \
+                         writes to them there. Nothing was sent.",
+                        case.id
+                    ),
+                    false,
+                ),
+                Talking::Here => tool_error(
+                    tool,
+                    THIS_CONVERSATION,
+                    &format!(
+                        "{label} is this conversation's person: your answer goes to them. Write \
+                         it there; nothing was sent."
+                    ),
+                    false,
+                ),
+            })
+        };
         // Who holds an address is its mailbox's to say: asked once its conversation is open.
         if !by_address && no_room(person.as_deref()) {
             return Ok(refused(case_full()));
+        }
+        if !by_address {
+            if let Some(error) = talking(person.as_deref(), &label) {
+                return Ok(refused(error));
+            }
         }
         // The case's reference, the named case's or the one it opens with, for a message between
         // EDs; its root is the parent's when the turn brought one.
@@ -2162,7 +2250,11 @@ impl AgentTool for CaseWriteTool {
                 if no_room(Some(holder)) {
                     return Ok(refused(case_full()));
                 }
-                person_label(&directory, holder, Some(&label))
+                let label = person_label(&directory, holder, Some(&label));
+                if let Some(error) = talking(Some(holder), &label) {
+                    return Ok(refused(error));
+                }
+                label
             }
             None => label,
         };
@@ -3610,6 +3702,8 @@ mod tests {
                 SEVERAL_PEOPLE,
                 NO_SUCH_PERSON,
                 NOT_OPENED,
+                IN_CONVERSATION,
+                THIS_CONVERSATION,
                 NOT_FORWARDABLE,
                 "no_such_file",
                 "two_files_named",
@@ -4060,6 +4154,114 @@ mod tests {
         assert_eq!(store.open_count().unwrap(), 0, "nothing opened");
     }
 
+    /// FINDINGS A-530 (decided 2026-12-22): `case_write` opens no second conversation by mail with
+    /// someone the case named already talks with. It says where to write, `case_tell` or the
+    /// turn's answer, and nothing goes. A passed case's contact, whom the case has no conversation
+    /// with yet, is written to once; a conversation that takes no answer, or on another channel,
+    /// does not count.
+    #[tokio::test]
+    async fn case_write_opens_no_second_conversation_with_someone_of_the_case() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let held = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let write = CaseWriteTool { access };
+        let to = |to: &str, case: &CaseId| json!({"to": to, "text": "Subject: Otra\n\nHola", "case": case.as_str()});
+        // Ana, by name: the case wrote to her in a conversation of its own. Asked before it opens.
+        let answer = call(&write, to("Ana", &id)).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert_eq!(answer["retryable"], json!(false), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(
+            said.contains("case_tell") && said.contains("Ana López") && said.contains(id.as_str()),
+            "{said}"
+        );
+        assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
+        // By her address: her mailbox says who holds it, and nothing goes.
+        let answer = call(&write, to("ana@papelera.example", &id)).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert_eq!(sy_timer.requests(MSG_CONVERSATION_OPEN).len(), 1);
+        // Pedro, whose conversation the turn answers.
+        let answer = call(&write, to("Pedro", &id)).await;
+        assert_eq!(answer["error_code"], json!(THIS_CONVERSATION), "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("your answer goes to them"),
+            "{answer}"
+        );
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert_eq!(
+            store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case"),
+            held,
+            "the case is as it was"
+        );
+        // On a notice, whose answer reaches no one, Pedro's conversation is `case_tell`'s.
+        let notice = TurnOrigin {
+            notice: true,
+            ..mail_origin()
+        };
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), notice);
+        let answer = call(&CaseWriteTool { access }, to("Pedro", &id)).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert!(sent.try_recv().is_err(), "nothing went");
+
+        // A passed case's contact: its new owner writes first, once.
+        let case_for_ana = |conversations: Vec<CaseConversation>| {
+            store
+                .open_case(
+                    &NewCase {
+                        what: "Ana's order, passed to this ED".to_string(),
+                        people: vec![CasePerson {
+                            ilk: ANA.to_string(),
+                            role: CaseRole::For,
+                            label: "Ana López".to_string(),
+                        }],
+                        conversations,
+                        ..NewCase::default()
+                    },
+                    Utc::now().timestamp_millis(),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let passed = case_for_ana(Vec::new());
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), TurnOrigin::default());
+        let write = CaseWriteTool { access };
+        let answer = call(&write, to("Ana", &passed)).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            sent.try_recv()
+                .expect("the message")
+                .meta
+                .dst_ilk
+                .as_deref(),
+            Some(ANA)
+        );
+        let answer = call(&write, to("Ana", &passed)).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert!(sent.try_recv().is_err(), "the second did not go");
+
+        // A machine's mail takes no answer, and a chat is another channel: neither is a
+        // conversation `case_write` would part in two.
+        let mut machine = new_conversation(ANA);
+        machine.takes_answer = false;
+        let mut chat = new_conversation(ANA);
+        chat.thread_id = "thread:slack:ana".to_string();
+        chat.channel = Some("slack".to_string());
+        for conversation in [machine, chat] {
+            let case = case_for_ana(vec![CaseConversation {
+                conversation,
+                joined: CaseJoin::AskedIn,
+            }]);
+            let answer = call(&write, to("Ana", &case)).await;
+            assert_eq!(answer["status"], json!("ok"), "{answer}");
+            assert!(sent.try_recv().is_ok(), "it went");
+        }
+    }
+
     /// §1.1, §3.2: `case_tell` writes now in the conversation the case has with `whom`, named by
     /// name, address or label, and logs it; never into this conversation, nor to someone the case
     /// does not hold or names twice.
@@ -4485,7 +4687,9 @@ mod tests {
                 .map(|line| line.text.clone())
                 .collect::<Vec<_>>()
         };
-        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let mut asked = mail_origin();
+        asked.written = Some("Copy ventas@papelera.example on it, please.".to_string());
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
         let tell = CaseTellTool {
             access: access.clone(),
         };
@@ -4527,9 +4731,19 @@ mod tests {
         assert!(sent.try_recv().is_ok(), "the second went");
 
         close();
+        // Ana has her conversation in the case, closed or not: `case_write` leaves it closed.
         let answer = call(
             &write,
             json!({"to": "Ana", "text": "Subject: Copia\n\nHola", "case": id.as_str()}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert!(held().closed.is_some(), "a refusal leaves it closed");
+        assert!(sent.try_recv().is_err(), "nothing went");
+        let answer = call(
+            &write,
+            json!({"to": "ventas@papelera.example", "text": "Subject: Copia\n\nHola",
+                   "case": id.as_str()}),
         )
         .await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");

@@ -394,6 +394,13 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 - **`case_write {to, text, case?, what?}`:** with no case it opens one about `what` (§9.1), refused
   `what_missing` without either. It is refused `case_full` past a case's people or conversations,
   `no_mailbox` with no mailbox that writes first, and `not_sent` when the IO did not take the message.
+- **`case_write` to someone the case named already talks with by mail** (decided 2026-12-22, FINDINGS
+  A-530) sends nothing: `in_conversation` when the case has a conversation with them that takes an
+  answer, which `case_tell` writes in; `this_conversation` when theirs is the one the turn's answer
+  goes to. One more conversation would part one matter with one person in two threads. It is asked
+  before the conversation opens for a name, and once the mailbox says who holds an address. A
+  conversation that takes no answer, or one on another channel, does not count, and a passed case's
+  contact, whom its new owner has no conversation with yet, is written to once.
 - **`case_tell`:** refused `this_conversation` for the one the turn's answer goes to, and
   `several_people` when `whom` names more than one of the case's people. A notice's answer reaches no
   one, so in its turn `case_tell` writes to that person too (A-484). Refused `not_in_case` when none of

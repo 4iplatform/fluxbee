@@ -14,26 +14,27 @@ use fluxbee_ai_sdk::{
     build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
     build_text_response, busy_reply, cancel_alarms, capability_result_of,
     capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
-    create_function_calling_model, ed_of_conscious, extract_text, installation_file_path,
-    is_infrastructure_message, is_vault_secret_changed, note_infrastructure_message,
-    resolve_message_contract, resolve_model_input_from_payload_with_options, says_between_eds,
-    set_reply_evaluation, task_due_prompt_block, task_fire_of, AgentTool, AiAccount,
-    AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource,
-    AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
-    CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
-    CaseNoteTool, CaseOpenTool, CasePassTool, CasePeople, CaseReadTool, CaseTellTool,
-    CaseToolsProvider, CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline,
-    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
-    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
-    HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
-    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead,
-    OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal,
-    OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad,
-    RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool,
-    TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource, ThreadStateDeleteTool,
-    ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore, ThreadStateToolsProvider, ToolCard,
-    ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer, TurnCopies, TurnFiles, TurnOrigin,
-    UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    copy_by_a_fellow_ed, create_function_calling_model, ed_of_conscious, extract_text,
+    installation_file_path, is_copy_notice, is_infrastructure_message, is_vault_secret_changed,
+    note_infrastructure_message, resolve_message_contract,
+    resolve_model_input_from_payload_with_options, says_between_eds, set_reply_evaluation,
+    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
+    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AlarmKept,
+    AskCapabilityTool, BetweenEdsTurn, CapabilityConversation, CapabilityDirectory, CaseCloseTool,
+    CaseConversation, CaseId, CaseJoin, CaseJoining, CaseNoteTool, CaseOpenTool, CasePassTool,
+    CasePeople, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases,
+    ControlRequest, ExpiredCase, FilesDeadline, FunctionCallingConfig, FunctionCallingModel,
+    FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput,
+    FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore,
+    MenuContract, Message, MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool,
+    NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool,
+    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
+    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
+    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
+    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
+    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
+    TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX,
+    MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -1272,11 +1273,15 @@ impl AiNode for GenericAiNode {
     }
 
     /// A message between EDs is taken only from the conscious of another ED of this ED's legal
-    /// entity, sent as that ED, within the fuse of its matter; a copy from the contact of a case
-    /// passed to this ED is its message (docs/digital-executive-v1-layer-3.md, step 3's build).
+    /// entity, sent as that ED, within the fuse of its matter; the copy of a mail another ED of the
+    /// legal entity wrote runs no turn; a copy from the contact of a case passed to this ED is its
+    /// message (docs/digital-executive-v1-layer-3.md, step 3's build).
     async fn screen(&self, msg: Message) -> Option<Message> {
         if says_between_eds(&msg) {
             return self.screen_between_eds(msg);
+        }
+        if self.is_copy_by_a_fellow_ed(&msg) {
+            return None;
         }
         Some(self.copy_of_a_passed_case(msg))
     }
@@ -1347,8 +1352,7 @@ impl GenericAiNode {
             }
         };
         let Some(name) = chart
-            .member(&turn.from_ed)
-            .filter(|member| member.is_ed && !member.ilk.eq_ignore_ascii_case(&ed))
+            .fellow_ed(&ed, &turn.from_ed)
             .map(|member| member.label())
         else {
             return dropped("its ED holds no position in this ED's legal entity");
@@ -1404,6 +1408,49 @@ impl GenericAiNode {
                 true
             }
         }
+    }
+
+    /// Whether `msg` is the copy of a mail another ED of this ED's legal entity wrote
+    /// (`copy_by_a_fellow_ed`): `AiNode::screen` drops it, so it runs no turn, and an INFO line
+    /// names its thread and its writer. It is in its conversation's history, where this ED reads
+    /// it when someone writes there. A node that speaks as no ED, or reads no structure now, runs
+    /// its copies as before.
+    fn is_copy_by_a_fellow_ed(&self, msg: &Message) -> bool {
+        if !is_copy_notice(msg) {
+            return false;
+        }
+        let (Some(ed), Some(source)) = (
+            self.runtime_load.speaks_as_person(),
+            self.org_chart.as_ref(),
+        ) else {
+            return false;
+        };
+        let chart = match source.read() {
+            Ok(OrgChartRead::Read(chart)) => chart,
+            Ok(_) => return false,
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    error = %err,
+                    "the legal entity's structure was not read: a copy runs as any other"
+                );
+                return false;
+            }
+        };
+        let Some(writer) = copy_by_a_fellow_ed(msg, &chart, &ed) else {
+            return false;
+        };
+        tracing::info!(
+            node_name = %self.node_name,
+            trace_id = %msg.routing.trace_id,
+            thread_id = ?msg.meta.thread_id,
+            src_ilk = ?msg.meta.src_ilk,
+            writer = %writer,
+            "a copy of a mail another ED of the legal entity wrote: kept in its thread's \
+             history, it runs no turn"
+        );
+        true
     }
 
     /// `AiNode::screen` of any other message: a copy (Cc) from the contact of an open case passed

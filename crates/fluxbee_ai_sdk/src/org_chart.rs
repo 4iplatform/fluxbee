@@ -367,6 +367,13 @@ impl OrgChart {
             .filter(|person| !self.held_by(&person.ilk).is_empty())
     }
 
+    /// The member `ilk` when it is a Digital Executive other than `ed`: another ED of the legal
+    /// entity.
+    pub fn fellow_ed(&self, ed: &str, ilk: &str) -> Option<&Person> {
+        self.member(ilk)
+            .filter(|member| member.is_ed && !member.ilk.eq_ignore_ascii_case(ed.trim()))
+    }
+
     /// The members `whom` names: by their ILK, by an email of theirs, or by name, each of whose
     /// words starts a word of their name; in the structure's order, each once.
     pub fn members_named(&self, whom: &str) -> Vec<&Person> {
@@ -1093,7 +1100,7 @@ pub(crate) mod tests {
     pub(crate) const TEMPORAL: &str = "ilk:00000000-0000-4000-8000-000000000005";
     /// Laura Sur's conscious, as identity's SHM has its agent ILK.
     pub(crate) const LAURA_NODE: &str = "AI.laurasur@worker1";
-    const PEDRO: &str = "ilk:00000000-0000-4000-8000-000000000006";
+    pub(crate) const PEDRO: &str = "ilk:00000000-0000-4000-8000-000000000006";
     const GONE: &str = "ilk:00000000-0000-4000-8000-000000000007";
     const CLIENT: &str = "ilk:00000000-0000-4000-8000-000000000008";
 

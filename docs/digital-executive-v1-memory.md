@@ -363,6 +363,9 @@ waits until it is seen in use (notes §53).
 | `loop_bound`: past 5 answers in 10 minutes | kept, not run | kept, not run |
 
 - **The loop bound never runs it:** the bound is there to stop a loop.
+- **Nor does a copy of a mail another ED of the ED's legal entity wrote** (decided 2026-12-22, FINDINGS
+  A-530; [layer 3](digital-executive-v1-layer-3.md), step 3's build): the conscious's screen drops
+  it before its turn, with an INFO line, and it stays in its conversation's history.
 - **A kind the runtime does not know** is kept, not run, as today.
 - **Any other node keeps today's rule** (stage 4 §4): a notice is kept by cognition, neither run nor
   answered. So does a conscious whose ED is not yet confirmed.

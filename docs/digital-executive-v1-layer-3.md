@@ -748,6 +748,19 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
   goes.
 - **The answer to a copy** (io.email): to the writer, with the mail's `To` and `Cc` in `Cc`, never the ED. So the ED
   that passed the case gets it in copy, and stays silent.
+- **A copy of a mail another ED of the legal entity wrote** runs no turn (decided 2026-12-22, FINDINGS A-530; live in
+  0.1.226): the screen drops a notice `copy`, wherever the ED is in the mail, whose writer is an ED that holds a
+  position in this ED's legal entity, with an INFO line that names its thread and its writer. The router copied it to
+  cognition as it delivered it, so it is in its conversation's history when someone writes there. Two EDs of one legal
+  entity tell each other what they have to by the internal path: the introduction's copy at the new owner said what
+  the pass had said, and its turn wrote to the contact a second time, 3.3 s after the pass's turn did. The same holds
+  at the ED that passed the case, for each answer of the new owner it gets in copy. A copy a person wrote, or an ED
+  with no position, runs a notice's turn as before (the memory's §7); so does every copy on a node that reads no
+  structure now.
+- **The new owner writes first in a mail of its own** (the operator, 2026-12-22: it stays): `case_write` to the
+  contact opens a conversation, apart from the introduction's thread, as on a channel of messages. Once the case has
+  a conversation with the contact by mail, `case_write` to them is refused and `case_tell` writes there (the cases'
+  §3.2).
 - **The fuse:** past 20 internal messages of a root, a send is refused (*"escalate to your boss"*), a message that
   comes is dropped, and a turn's answer is not sent; each a WARN that names the root.
 - **The history** travels when the turn has it: a pass made in the contact's conversation carries its last turns; one

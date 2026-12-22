@@ -16,6 +16,8 @@ use serde_json::Value;
 use crate::capabilities::CapabilityConversation;
 use crate::cases::{CaseId, CaseRef, CaseReference};
 use crate::message::Message;
+use crate::org_chart::OrgChart;
+use crate::runtime::{notice_kind, COPY_NOTICE};
 use crate::speaks_as::SPEAKS_AS_WORK_ROLE;
 
 /// What a message between EDs is, in `meta.context`.
@@ -209,6 +211,32 @@ pub fn between_eds_of(msg: &Message) -> Option<BetweenEdsTurn> {
         case,
         from_ed,
     })
+}
+
+/// Whether `msg` is the notice of a mail its ED was only copied on (`copy`), wherever it is in it.
+pub fn is_copy_notice(msg: &Message) -> bool {
+    matches!(notice_kind(msg), Ok(Some(COPY_NOTICE)))
+}
+
+/// The name of the ED that wrote the mail `msg` is a copy of, when it is another ED of the legal
+/// entity `chart` than `ed`, whose conscious this is. Such a copy runs no turn (decided 2026-12-22,
+/// FINDINGS A-530): what two EDs of one legal entity have to tell each other goes by the path
+/// between them, so a turn of the copy acts a second time on what its ED already knows, as a new
+/// owner that wrote twice to a passed case's contact did. The router copied it to cognition as it
+/// delivered it, so it is in its conversation's history when someone writes there. None for any
+/// other message: a copy written by a person or by an ED with no position, the ED's own, another
+/// notice.
+pub fn copy_by_a_fellow_ed(msg: &Message, chart: &OrgChart, ed: &str) -> Option<String> {
+    if !is_copy_notice(msg) {
+        return None;
+    }
+    let writer = msg
+        .meta
+        .src_ilk
+        .as_deref()
+        .map(str::trim)
+        .filter(|ilk| !ilk.is_empty())?;
+    chart.fellow_ed(ed, writer).map(|member| member.label())
 }
 
 /// The thread of the conversation between EDs about the case `reference`.
@@ -514,6 +542,55 @@ mod tests {
         );
         assert_eq!(between_eds_of(&odd), None);
         assert!(!says_between_eds(&message(json!({"io": {}}))));
+    }
+
+    /// The copy of a mail another ED of the legal entity wrote is told by its writer, wherever this
+    /// ED is in it: not the ED's own, a person's, or an ED's with no position, and no other notice.
+    #[test]
+    fn a_copy_another_ed_of_the_legal_entity_wrote_is_told_by_its_writer() {
+        use crate::org_chart::tests::{papeles_source, CARLOS, LAURA, PEDRO, TEMPORAL};
+        use crate::org_chart::OrgChartRead;
+
+        let OrgChartRead::Read(chart) = papeles_source().read().expect("the structure") else {
+            panic!("the structure is read");
+        };
+        let from = |context: Value, writer: Option<&str>| {
+            let mut msg = message(context);
+            msg.meta.src_ilk = writer.map(str::to_string);
+            msg
+        };
+        let copy = |place: &str, writer: Option<&str>| {
+            from(
+                json!({"io": {"notice": {"kind": "copy", "detail": {"place": place}}}}),
+                writer,
+            )
+        };
+        for place in ["ed_answer", "cc", "bcc_or_list"] {
+            let msg = copy(place, Some(TEMPORAL));
+            assert!(is_copy_notice(&msg));
+            assert_eq!(
+                copy_by_a_fellow_ed(&msg, &chart, LAURA).as_deref(),
+                Some("Temporal"),
+                "{place}"
+            );
+        }
+        for writer in [Some(LAURA), Some(CARLOS), Some(PEDRO), Some("  "), None] {
+            assert_eq!(
+                copy_by_a_fellow_ed(&copy("cc", writer), &chart, LAURA),
+                None,
+                "{writer:?}"
+            );
+        }
+        for context in [
+            json!({"io": {"notice": {"kind": "bounce"}}}),
+            json!({"io": {"notice": {"kind": "loop_bound"}}}),
+            json!({"io": {"notice": null}}),
+            json!({"io": {}}),
+        ] {
+            let msg = from(context, Some(TEMPORAL));
+            assert!(!is_copy_notice(&msg));
+            assert_eq!(copy_by_a_fellow_ed(&msg, &chart, LAURA), None);
+        }
     }
 
     /// A pass's block names the problem, the contact and the conversation, and the case kept for it.

@@ -2328,6 +2328,14 @@
           "meaning": "Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help."
         },
         {
+          "code": "in_conversation",
+          "meaning": "The case named already has a conversation by mail with `to`: nothing was sent. case_tell writes to them there."
+        },
+        {
+          "code": "this_conversation",
+          "meaning": "`to` is this conversation's person, by mail, in the case named: nothing was sent. Your answer goes to them: write it there."
+        },
+        {
           "code": "not_forwardable",
           "meaning": "Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need."
         },
