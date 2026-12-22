@@ -106,8 +106,23 @@ no change required
   names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
   by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
 - A-532 🟡 Archi cannot read `ed_mailbox_status`: the action is Archi's by the mesh and has no path, and
-  Archi's tools reach SY.admin by path alone (`unsupported SCMD path`); every other read of Archi's has
-  its route. Found in 0.1.224's gate. Pending, a small fix: its route and Archi's translation.
+  Archi's tools reach SY.admin by path alone (`unsupported SCMD path`). Found in 0.1.224's gate. FIX
+  CODED 2026-12-22 (`GET /ed-mailbox/status`, the catalog, Archi's row, the docs; commit f0ab6c15 in
+  `daily_onworking_coa`, CI green); NOT LIVE: it rides the next release. The same gap in three more reads:
+  A-534.
+- A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
+  and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
+  code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
+- A-535 🟡 An ED made again with the mailbox name a removed ED had fails at its person (`ILK_DELETED`),
+  after its mailbox was made again: the removed ED's marked person keeps the address until the operator
+  purges it, and the design said the same ED made again takes its address back. Seen on 8.x 2026-12-22.
+  To talk, one point: left as built, the address freed at the removal, the person taken back, or refused
+  before the mailbox is made (which reopens a decision: SY.deploy reads no address in identity).
+- A-534 🟡 Archi's path translation is kept by hand, apart from SY.admin's catalog, with no guard between
+  them: three more reads that are Archi's have a route and no translation (`list_streams`,
+  `list_tenant_nodes`, `list_exposures`). Found 2026-12-22 fixing A-532, read in the code. The three
+  rows CODED (commit 5d8bd4b3 in `daily_onworking_coa`, CI green); NOT LIVE: they ride the next release.
+  Open, a point to talk: one list for both, or a guard.
 - A-533 🟢 `email-imap` 2's `address` blank says the address is "the ED's email", which since A-515 and
   A-516 it is not (the ED's email is its system mailbox). Found in 0.1.224's gate. Pending, low: the
   text of the package's next version.
@@ -1286,6 +1301,42 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-536 🟢 [SY.admin, the EDs' mail server] pending — Two first calls at once can each mint SY.admin's key to the mail service
+
+**Found 2026-12-22 reading stage 2's code again after 0.1.224's gate; read in the code, not seen.**
+
+- **In the code:** `service_key` (src/bin/sy_admin/ed_mailbox.rs) reads `ed_mailbox_service` from the vault and, on `KEY_NOT_FOUND`, mints a key and puts it, with nothing held between the read and the put. SY.vault takes a put of another value on a key that is there as its next version (`handle_put`, src/bin/sy_vault.rs). Two calls that both find no key (a status and a make, the first time in an installation's life) each mint one; the later put stays, and the earlier call goes on with a key the vault no longer holds: its log line (*"SY.admin's key to the EDs' mail server minted: register its SHA-256"*) and, for a make, its refusal's detail name a SHA-256 that registers nothing useful.
+- **What it would do:** an operator who registers that SHA-256 sees `service.authorized: false` at the next status, whose `key_sha256` and detail name the key that stays. Registered again, it works. On 8.x the first calls came one after the other (an order's status, then its make, 01:20:10Z and 01:20:11Z).
+- **Ways:** a lock around the first mint in SY.admin, or a put that refuses a key that is there (a vault option) and a read again.
+- **Severity:** 🟢. A window of milliseconds, once per installation, and the status says the truth.
+
+### A-535 🟡 [SY.deploy, identity, the mail service] to talk, one point — An ED made again with the name a removed ED had fails at its person, after its mailbox was made again
+
+**Found 2026-12-22 reading stage 2's code again after 0.1.224's gate; seen live on 8.x (`r224_gate.py again`, `again_remove`).**
+
+- **Seen live:** Gate Buzon (`ed7uxgusng`, gate224@ed.fluxbee.ai) had been removed by the gate: its person marked, its mailbox deleted, its address held on the mail service. A new ED was ordered with `mailbox_name: gate224`. The order was accepted in 0.92 s (`dp7grh22yy`, a new short id `ed6cwbpqtf`, a new person). 1.9 s later it had failed at its second step: `create_virtual_person`, `ILK_DELETED`, *"a marked ILK keeps the identifier reserved until it is purged"*. By then its first step had made the mailbox again: the service held gate224@ed.fluxbee.ai `active`, and the key `ed_mailbox:ed6cwbpqtf` held a value. No person was made. `cd_remove` of that birth (1.7 s) deleted the mailbox again: `held`.
+- **Why, in the code:** the mail service gives a held address again to the installation that held it (platform/ed-mailbox/src/lib.rs, `Held && record.installation == installation`), as the design's point 7 says (*"only that installation can give it again"*). SY.deploy's order check counts only deployments that hold their names (`record.holds()`), so a removed one does not refuse the address. Identity refuses the address while a marked ILK keeps it (`ILK_DELETED`), and an ED's removal marks its person, never purges it. A birth is always a new person (`mint_ids`): nothing makes *"the same ED again"*, which point 7 says *"takes back its retired ILK, and its address with it"*.
+- **What it costs:** a customer who removes an ED and makes it again with its name (Cloud makes the name from the ED's) gets a failed birth, and the name is free only after the operator purges the removed ED's person (Archi with CONFIRM, or HTTP); Cloud cannot purge. Nothing leaks: the failed birth's removal deletes the mailbox it made. The Cloud contract already said a removed ED's email answers `ILK_DELETED` until purged; it now says so where Cloud picks the name (docs/io-cloud-api.md, commit f53d77b2), and the design's open list names the point (docs/ed-system-mailbox-v1.md §6).
+- **It was so before A-516 too** (an ED born again with a removed ED's email met `ILK_DELETED` at its first step). What A-516 adds: the name is the ED's own by default, the mailbox is made before the person fails, and the design's sentence.
+- **Pepita is not touched by it:** her person holds an address of another domain, so `pepita@ed.fluxbee.ai` is free for the ED made again.
+- **Ways, the operator's to pick:**
+  - (0) Left as built, and the design's sentence corrected: a removed ED's mailbox name stays its marked person's until the purge. Cloud reads `ILK_DELETED`, removes the failed birth and takes another name. No work; every ED made again with its name costs the operator a purge, a developer's too (the second time Pepita is made again, her name is the removed Pepita's).
+  - (1) Refused before the mailbox is made. Not at the order as SY.deploy stands: its order check reads its own records and no address in identity (docs/ich-and-identifiers-v1.md §5 point 6, the operator's call of 2026-12-03, written in `check_address`), and the mailbox is the birth's first step because the address is written in the person once it is proven. So this way reopens one of those two, and the name stays taken all the same: it only makes the refusal cheaper.
+  - (2) The removed ED's person taken back by the new birth (the design's sentence). A new mechanism: SY.deploy has no way back from a removal (`cd_remove` has no undo; `restore_ilk` is the operator's, in identity alone), and the ED's parts would be made again on the old ILK and short id.
+  - (3) An ED's removal takes its system address off its marked person, since the mailbox and its mail are gone: the mark stays reversible, without that email. The next birth with the name gets a new person and a new, empty mailbox. To decide with it: the mail service knows installations, not tenants, so another tenant's ED could take the name; SY.deploy's own records (a removed deployment keeps its tenant and its email until `cd_forget`) can keep it for its tenant.
+- **Corrected 2026-12-22, before this section was committed:** it first said way (1) was cheap because SY.deploy read identity at the order, and that it could ship alone. It does not read it, by decision; read again in `check_address`. My note for the talk: (3) is the one that makes *"remove it and make it again"* work, which is what a developer and a demo do.
+- **Severity:** 🟡. A likely stumble for Cloud's developer and for a customer; a clear answer, nothing lost.
+
+### A-534 🟡 [Archi, SY.admin's catalog] pending: three rows, and one point to talk — Archi's path translation is kept by hand, with no guard against SY.admin's catalog
+
+**Found 2026-12-22 while fixing A-532, read in the code; not seen live.**
+
+- **In the code:** Archi's read tool, `fluxbee_system_get`, turns a path into an action in `translate_scmd` (src/bin/sy_architect.rs), a `match` written by hand. SY.admin's routes, the catalog's patterns (`admin_action_path_patterns`) and its examples (`admin_action_example_scmd`) are in src/bin/sy_admin.rs. Nothing compares the two: the catalog-parity guard checks SY.admin's HTTP routes against its own registry, and Archi's tests check the rows one by one. The same gap was met before, for the identity lifecycle (0.1.152).
+- **What is missing today:** of the catalog's GET examples, four have no row in `translate_scmd`. One is right so (`vault_get`, which answers a secret). Three are reads whose mesh access is Archi's (`mesh_access`): `list_streams` (`GET /hives/{hive}/streams`), `list_tenant_nodes` (`GET /hives/{hive}/identity/tenants/{tenant_id}/nodes`) and `list_exposures` (`GET /web/exposures`, which docs/nodes/sy-admin.md calls *"Archi's"*). Archi reads the catalog (`GET /admin/actions`), finds their paths there, and would get `unsupported SCMD path` asking for them. Archi's handbook names none of the three. A change with a route and no row is not a gap: a change goes through a plan, whose steps name actions.
+- **Ways:** (1) the three rows, each with its test, as A-532's; (2) so that it does not come back, either a test in Archi that walks the catalog's GET examples and expects each to translate to its action (a short list of the ones left out, with why), or one list of routes both binaries read. The second is a design: to talk.
+- **The three rows coded 2026-12-22** (commit 5d8bd4b3, in `daily_onworking_coa` with A-532's): each translates to its action with the params SY.admin's own route sends (`the_streams_a_tenants_nodes_and_the_exposures_are_reads_archi_runs`, seen `ok` in GitHub CI's job log; every check green). Not released, not seen live: the next release's gate asks Archi for each. Way (2) stays open.
+- **Severity:** 🟡. Three reads the operator cannot ask Archi for; each has its HTTP route.
+
 ### A-533 🟢 [the package email-imap] pending — The `address` blank still calls a connection's address "the ED's email"
 
 **Found 2026-12-22 in 0.1.224's gate, read in the package.**
@@ -1303,6 +1354,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **In the code:** `ed_mailbox_status` is an internal action with `MeshAccess::Archi` (src/bin/sy_admin.rs), so SY.admin would take it from Archi. But Archi's read tool, `fluxbee_system_get`, turns a path into an action in `translate_scmd` (src/bin/sy_architect.rs), and no path names this one; the catalog gives it no path pattern and no example either. Every other read that is Archi's (`get_legal_entity`, `list_exposures`, a deployment's reads) has an HTTP route, its pattern in the catalog and its row in `translate_scmd`. This one is the outlier: stage 2 (mine) gave it mesh access and no route.
 - **What it costs:** the operator cannot ask Archi whether the mail server is configured, reachable and authorized, nor for the key's SHA-256 to register. On 8.x the SHA-256 came from the failed birth's detail (`MAILBOX_KEY_NOT_REGISTERED` names it and the command) and from SY.admin's journal. Births, removals and SY.deploy's own read are not touched.
 - **Way, as its peers:** a read route `GET /ed-mailbox/status` in SY.admin (the operator's API and Archi's), its pattern and example in the catalog, its row in `translate_scmd`, a line in Archi's handbook; the two writes stay SY.deploy's alone, with no route.
+- **Fix coded 2026-12-22** (commit f0ab6c15, in `daily_onworking_coa`): that way, with a test on each side (`the_ed_mailbox_status_is_a_read_with_its_route` in SY.admin, `the_eds_mail_servers_status_is_a_read_archi_runs` in Archi, both seen `ok` in GitHub CI's job log; every check green); the catalog-parity guard counts 138 HTTP actions (137). Not released: it rides the next release, whose gate asks Archi for the status. Its peers were not all as I had read them: three other reads of Archi's have a route and no translation either (A-534).
 - **Severity:** 🟡. The feature works; the operator's read of it does not reach Archi, which is the operator's interface.
 
 ### A-531 🟢 [SY.identity, its shared memory] pending — A node's name past 128 bytes is cut without a word in an ILK's entry
