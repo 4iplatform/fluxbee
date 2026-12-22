@@ -1637,15 +1637,18 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
 state that is not `connecting`, within 90 s, and records it as the deployment's `connection_check`
 `{state, detail?, fingerprint?, subject?, issuer?, at_ms}` (`cd_get`). The deployment goes
 `active` whatever the state, and no state retires the IO: each heals by itself or by an order.
+It is read once: an IO whose channel the identity registry refuses says `connected` for a moment
+before, between its login and the registry's answer, and the check may have recorded that (as
+built, FINDINGS A-537). The node's own status (`health_state`, `last_error`) says what it is now.
 
 | `connection_check.state` | what | how it heals |
 |---|---|---|
 | `connected` | IMAP and SMTP both took the login | |
 | `waiting_credential` | the credential's key holds no value yet | `put_token` on that key: the IO logs in |
-| `auth_failed` | IMAP or SMTP refused the login | ask the user for the password again and `put_token` it on the same key: the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout |
+| `auth_failed` | IMAP or SMTP refused the login | ask the user for the password again and `put_token` it on the same key: the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout. The same password put again changes nothing and tells the IO nothing (as built, FINDINGS A-538): when it was the right one, `cd_remove` the connection and order it again |
 | `untrusted_certificate` | the certificate is not trusted; `detail` says why | the pin or the host, by `cd_upgrade` (above) |
 | `unreachable` | the server's name does not resolve, or it refuses, does not answer or answers something the IO cannot use | itself: the IO tries again, from 5 s to a minute apart; a wrong host, port or security, by `cd_upgrade` |
-| `address_refused` | the identity registry refused the IO's channel: another identity or another node holds it; `detail` names the registry's code. The IO takes and sends nothing | once the other holder is gone, a `put_token` on its key (the same value too) or a `cd_upgrade` makes the IO try again |
+| `address_refused` | the identity registry refused the IO's channel: another identity or another node holds it; `detail` names the registry's code. The IO takes and sends nothing | once the other holder is gone, `cd_remove` the connection and order it again: its IO comes back and connects (seen on 0.1.224: removed in 3 s, connected 7 s after its order). A new value of its key or a `cd_upgrade` that changes a blank makes the IO try again too; the same value put again does not (as built, FINDINGS A-538) |
 | `connecting` | the IO was still connecting when the 90 s ended | read its live state (below) |
 | `unknown` | the IO's status said nothing of its connection within the 90 s (the hive's word: no IO says it) | read its live state (below) |
 
