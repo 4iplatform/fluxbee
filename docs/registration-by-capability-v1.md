@@ -306,7 +306,12 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    and never by the model. A third person an order is for is the order's datum, in the capability's own
    `input`. The limit: a registered person can have an order made out to someone nobody registered; a
    capability that needs that person identified is asked in that person's own conversation.
-7. **A conversation that takes no answer.**
+7. **A conversation that takes no answer. Decided 2026-12-22:** a request can come from a notice's turn (a
+   mail the ED was only copied on, a machine's mail, a bounce), whose conversation takes no answer, so
+   the frontdesk could not ask its person there. For an action with `requires_registration` and a
+   person not registered the door refuses with `PERSON_REQUIRED`, the code of detail 4, its text
+   saying which case it is, and sends nothing to the frontdesk. A registered person passes: nobody has
+   to be asked.
 8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
 9. **Word that comes back to the IO for a message the router took to the frontdesk.** The IO keeps what it
    sent to hear of it from the node it sent it to (`SentMemory::may_hear`): the frontdesk's word that it
