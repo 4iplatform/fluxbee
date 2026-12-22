@@ -110,6 +110,9 @@ no change required
   CODED 2026-12-22 (`GET /ed-mailbox/status`, the catalog, Archi's row, the docs; commit f0ab6c15 in
   `daily_onworking_coa`, CI green); NOT LIVE: it rides the next release. The same gap in three more reads:
   A-534.
+- A-541 🟢 SY.vault's start makes every IO that waits for a fix try its login again: the skeleton takes the
+  boot's re-announcement of its key as "saved", against A-441's rule that nothing tries a refused login by
+  itself. Read in the code 2026-12-22, not seen live. Pending, with A-538's decision.
 - A-540 🟢 A removed ED's mailbox key stays in its tenant's vault with its value, for good: the removal
   deletes the mailbox and not its key, Cloud may not delete a hive's key, and no step of the operator's is
   named. Seen on 8.x 2026-12-22: three keys of removed EDs in pruebas. DECIDED 2026-12-22 (the operator): the
@@ -1329,6 +1332,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-541 🟢 [the IO skeleton, SY.vault] pending, with A-538 — SY.vault's start makes every IO that waits for a fix try its login again
+
+**Found 2026-12-22 reading the code for A-538's talk; not seen live.**
+
+- **In the code:** at its start SY.vault sends one `VAULT_SECRET_CHANGED` for each secret it holds, marked as the boot's re-announcement (`emit_bootstrap_secret_broadcasts`, src/bin/sy_vault.rs). The skeleton takes every notice of a key its config names as "saved" (`is_vault_secret_changed` and `concerns`, nodes/io/skeleton/src/runtime.rs; `credentials_loop`: `saved = notified`), with the boot's mark not read, and `refresh_credentials(saved)` starts a new instance when the running one waits for a fix (`waits_for_a_fix`: a refused login, a refused address).
+- **What it is:** A-441's decision (2026-12-05) is that a refused login is never tried again by itself, so that no server's lockout is fed: *"the 15-minute check and a router reconnect start none"*. SY.vault's start is a third thing that happens by itself, at every release, at a motherbee's reboot, and at each start of a SY.vault that fails and is started again: each makes every waiting IO of the installation log in once more.
+- **Way:** it follows A-538's decision. If "try again" becomes an order, the skeleton's `saved` path is deleted and a notice only brings a new value. If saving again stays the way, the skeleton reads the boot's mark (`is_vault_bootstrap`, as SY.identity does) and takes that notice as not saved.
+- **Severity:** 🟢. One login per start of SY.vault; a lockout needs a SY.vault that restarts in a loop.
+
 ### A-540 🟢 [SY.deploy, SY.vault] pending, with A-535 — A removed ED's mailbox key stays in its tenant's vault with its value
 
 **Found 2026-12-22 after A-535's probe, listing what it left; read in the code and seen on 8.x.**
@@ -1363,6 +1375,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** the heal that the skeleton's own message (*"until a new credential, the same one saved again, or a new config"*), nodes/io/README.md and the Cloud contract's rows for `auth_failed` and `address_refused` name does nothing. A customer whose password was right all along (a server that locked the account, an address another identity held) has no "try again": only a new password, or the connection removed and ordered again.
 - **What works today, seen:** the connection removed and ordered again through Cloud's door (removed in 2.9 s, active 7.2 s after its order, the same node name, its IO's retired ILK taken back, connected); a new value. The node restarted is the operator's.
 - **Ways:** (1) SY.vault tells a key's nodes of a put that changed nothing, with a notice that says "saved, not changed", so that the nodes that act on a change do nothing and the skeleton tries again; (2) the door's `put_token` asks for the try itself when SY.vault answers `changed: false`. (1) keeps one path; it changes SY.vault's contract with every node, so it is talked first.
+- **Read in the code for the talk (2026-12-22):**
+  - Way (1) is not SY.vault's alone. SY.identity and SY.storage exit for a restart on any notice of their postgres secret that is not SY.vault's boot one, with no value compared (`handle_vault_secret_changed`, src/bin/sy_identity.rs: *"exiting for systemd-managed restart to reconnect the postgres pool"*; only the boot's re-announcement asks first, A-420). A notice for a put that changed nothing would restart both, unless the notice says so and both read it: SY.vault, the SDK's payload, SY.identity and SY.storage, in the mechanism A-437 already holds open.
+  - Way (1) gives the ED's own mailbox nothing: its key (`ed_mailbox:<short id>`) is the hive's, and Cloud's `put_token` refuses it. An ED's system mailbox that waits for a fix has no "saved again" at all.
+  - An order is the other path. Cloud may not start or stop a deployment's node (`NODE_NOT_FOUND`: an ED's nodes are SY.deploy's), so whatever is done to a connection is a `cd_*` order. `cd_upgrade` of an active deployment to the version it runs with the blanks it has is refused (`start_in_place`, src/bin/sy_deploy/service.rs: *"the order changes nothing"*), and is taken when its last run failed. Taken, its run would only read the IO's status again: a run in place gives a node its config when it differs alone (`push_config`, src/bin/sy_deploy/steps.rs), so the run needs a step that starts the IO's channel again (`restart_node` is one SY.deploy already uses).
+  - Way (2) is dropped: the door does not know a key's nodes, and SY.vault's notice is the only word a node hears of its key.
+- **The two ways put to the operator:** (a) saving it again tries again, as decided on 2026-12-05: SY.vault's notice for every put, saying whether it changed, SY.identity and SY.storage reading that; (b) "try again" is an order: `cd_upgrade` of a deployment to what it runs is taken when it holds an IO that reports a connection, the IO starts its channel again, one login, and the check is recorded again; a credential saved with the same value starts nothing, and the skeleton's messages and the docs say so. With (b) the skeleton's `saved` path goes (A-541).
 - **The docs were corrected as built** (docs/io-cloud-api.md §5.9's two rows, nodes/io/README.md is left: it states the design). The fix puts them back.
 - **Severity:** 🟡. A documented heal that does nothing; another way exists and no data is lost.
 
