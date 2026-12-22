@@ -216,6 +216,12 @@ router lets reach the IO can make it send anywhere.
   then the other answers as before (`channel_not_running`, `node_busy`, `no_reply_target`).
 - The IO's own notices to a writer are its own, and this control does not apply to them.
 - `io.dst_node` is a node's full name, `<name>@<hive>`: `CONFIG_SET` refuses one without its hive.
+
+**One more sender since 2026-12-22 (the operator; FINDINGS A-517,
+[registration-by-capability-v1](../registration-by-capability-v1.md) §5.3):** the frontdesk, known by its
+fixed name `SY.frontdesk.gov@motherbee`, makes an IO send an answer in a conversation to a person
+identity reads `registering`, and nothing else. Opening a conversation stays the `io.dst_node`'s. The
+row's full rule is in [io-skeleton-v1](io-skeleton-v1.md), row 8.
   One without would never match the stamped name, and the IO would send for no one without saying
   so. SY.deploy already writes it in full (`AI.ed4qm7k2xa@worker1`).
 

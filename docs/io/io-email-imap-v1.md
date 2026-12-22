@@ -29,8 +29,9 @@ said again here.
   and Google with an app password. Google opens IMAP and SMTP to no account's own password since
   early 2025; an app password still works, with 2-Step Verification on. Google by OAuth is
   `io.email.gmail`'s, and Microsoft 365 is `io.email.outlook`'s (R8).
-- **Its ED:** the IO works for one ED (`io.person_ilk`, row 10), and it sends only for the ED's
-  conscious (`io.dst_node`). Its mailbox is the ED's system mailbox, born with it
+- **Its ED:** the IO works for one ED (`io.person_ilk`, row 10), and it sends for the ED's
+  conscious (`io.dst_node`); the skeleton lets the frontdesk answer through it, only a person being
+  registered ([io-skeleton-v1](io-skeleton-v1.md), row 8). Its mailbox is the ED's system mailbox, born with it
   ([ed-system-mailbox-v1](../ed-system-mailbox-v1.md)), or a customer's own, one IO per mailbox, as
   many as the ED holds (FINDINGS A-516).
 - **Its names (R8):** the runtime `io.email.imap`; the contract's channel `email`; a node named by

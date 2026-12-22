@@ -1,9 +1,9 @@
 # Registration asked by a capability (v1)
 
 > **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
-> day and its four details decided (§5.1 to §5.3). Of stage 1, SY.identity, the policy and the router are
-> written (§5.1, §5.2; not installed); the IO skeleton's part (§5.3) waits for two points put to the
-> operator. Stage 2 is not started. The talk, with the operator's
+> day and its four details decided (§5.1 to §5.3). Stage 1 is written whole: SY.identity, the policy, the
+> router (§5.1, §5.2) and the IO skeleton (§5.3). None of it is installed, and nothing sends its two
+> messages before stage 2, which is not started. The talk, with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
@@ -182,12 +182,34 @@ stage 1. A message with no destination is asked as today, whoever sends it.
   writes the status on the motherbee and the IO reads its own hive's shared memory, so the frontdesk's
   first message can arrive before the status does. The IO holds it and reads again, up to 10 s (the
   skeleton's wait for identity), then sends it; past that, it refuses it.
-- **Not written yet: two points are put to the operator first** (an IO's rule is never settled alone).
-  Read in the skeleton (0.1.226): it knows no frontdesk (`may_make_it_send` compares the sender with
-  `io.dst_node` and nothing else), and its index of conversations keeps thread ids, message ids and each
-  message's way back, with no ILK of who wrote. So: (1) where the IO learns the frontdesk's name, and (2)
-  how it knows the person a frontdesk's message is for. The leave is for a message in a conversation
-  alone: a `CONVERSATION_OPEN` stays the `io.dst_node`'s.
+- **Two points were put to the operator before any code** (an IO's rule is never settled alone). Read in
+  the skeleton (0.1.226): it knew no frontdesk (`may_make_it_send` compares the sender with `io.dst_node`
+  and nothing else), and its index of conversations keeps thread ids, message ids and each message's way
+  back, with no ILK of who wrote. So: (1) how the IO knows the frontdesk, and (2) how it knows the person
+  a frontdesk's message is for.
+- **Who asks it to send: the frontdesk by its fixed name** (the operator, 2026-12-22: *"si, vamos así, el
+  nombre fijo solo para dejar salir"*). The skeleton holds `SY.frontdesk.gov@motherbee` as a constant, as
+  it holds identity's name, and reads it in no file and no config. It compares it with the name the router
+  stamps on a message that asks the IO to send (`routing.src_l2_name`), which no node writes. A frontdesk
+  of another hive, or any other node, is refused as before.
+- **The person is the one the message names** (the operator: *"si, vamos con a)"*): `meta.dst_ilk`, which
+  the frontdesk's runtime copies from the message it answers. The IO reads that person's status in its
+  hive's copy of identity:
+  - `registering`: the message goes, as any message for the channel;
+  - `temporary`, or a person the copy does not hold: the copy may be behind, so the IO waits (next point);
+  - any other status, or a message that names no person: `NOT_TAKEN` `not_allowed`, not retryable.
+- **Accepted with it:** the IO does not check that the named person is that conversation's, since its
+  index keeps no writer. That the conversation is the node's own is checked as for any message.
+- **Only an answer in a conversation.** A frontdesk's message that asks for a copy (`io.cc`) or carries a
+  forward (`io.forward`) would write to somebody else: `not_allowed`. A `CONVERSATION_OPEN` stays the
+  `io.dst_node`'s alone.
+- **The wait, as built.** The message waits on a task of its own, so it holds none of the IO's other
+  sends; the copy is read every 250 ms for up to 10 s. At most 64 messages wait at once: one more is
+  answered `node_busy`, retryable, as is one that waits when the node stops. When the message's turn to be
+  sent comes, the status is read once more, with no wait (a registration can end while it is queued).
+- **In the IO's log:** INFO when a message starts to wait and when it goes on (with the milliseconds it
+  waited), WARN when one is refused, with the trace and never the text.
+- **An IO without `io.dst_node`** sends for the frontdesk under the same bound, and for no other node.
 - **The IO never addresses the frontdesk** (the operator, 2026-12-22: *"el routing lo hace el router"*).
   It sends every arrival to its `io.dst_node` as today; the router alone takes a `registering` writer's
   message to the frontdesk (§5.2). The frontdesk's name serves the IO for one thing: to compare it with the

@@ -308,7 +308,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
   | Key | What it is |
   | --- | --- |
-  | `io.dst_node` | where arrivals go, and the only node this IO sends for ([stage 2](io-skeleton-v1-stage-2.md) §5): a node's full name, `<name>@<hive>`. Without it the router resolves arrivals, and the IO sends for no node |
+  | `io.dst_node` | where arrivals go, and the node this IO sends for ([stage 2](io-skeleton-v1-stage-2.md) §5): a node's full name, `<name>@<hive>`. Without it the router resolves arrivals, and the IO sends for no node but the frontdesk (row 8) |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
   | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default); only for a channel whose messages arrive in pieces, unknown for one whose messages arrive whole |
   | `identity.timeout_ms` | how long to wait for identity |
@@ -551,8 +551,20 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     sender and the trace, never the text. The answer never names the `dst_node`.
   - It is checked before the send queue, so a refused message never takes a place in it, and again
     when the message is sent, since the config may change while it waits.
-  - An IO without `io.dst_node` sends for no node. With no config in force, the answer stays
-    `not_configured`.
+  - An IO without `io.dst_node` sends for no node but the frontdesk (next point). With no config in
+    force, the answer stays `not_configured`.
+- **One more sender, bounded: the frontdesk**
+  ([registration-by-capability-v1](../registration-by-capability-v1.md) §5.3, FINDINGS A-517).
+  - The skeleton knows it by its fixed name, `SY.frontdesk.gov@motherbee`, compared with the
+    router-stamped sender. It is never a destination: an IO sends every arrival to its `io.dst_node`,
+    and the router alone takes a `registering` writer's message to the frontdesk (R7).
+  - Its message goes only when the person it names (`meta.dst_ilk`) reads `registering` in this hive's
+    copy of identity. A person the copy reads `temporary`, or does not hold, makes the message wait up
+    to 10 s for the copy, on a task of its own; then, or for any other status, `not_allowed`.
+  - Only an answer in a conversation: one that asks for a copy or carries a forward is `not_allowed`,
+    and a `CONVERSATION_OPEN` stays the `io.dst_node`'s.
+  - At most 64 of its messages wait at once; one more, or one that waits when the node stops, is
+    `node_busy`, retryable.
 - **While the channel does not run** (FINDINGS A-454): `NOT_TAKEN` `channel_not_running`, retryable,
   when the node has its config: its channel is starting, waits for its credential or is tried again.
   An answer that comes right after the IO's own restart is one. With no config, `not_configured`, not
@@ -851,7 +863,8 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   refusals are lasting; a writer's provision and the node's channel, for a person and for none, in
   the shape identity reads; the channel's own data; the person confirmed, and its name. The rule
   that finds a writer is the SDK's, tested there.
-- **Sending:** what is for the channel and what is a notice; only its `io.dst_node` makes it send;
+- **Sending:** what is for the channel and what is a notice; its `io.dst_node` makes it send, and the
+  frontdesk only for a person it is registering;
   `Retry`, `Later` and `Failed`.
 - **What did not reach its node:** a whole message given back to its channel; one sent again, with its
   waits, and its writer told once; an error told once.
