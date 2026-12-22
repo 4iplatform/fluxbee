@@ -234,7 +234,17 @@ so CI builds and tests it, and out of every installation's package.
   birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. What the
   marked person keeps is the address it was born with alone: an address a connection's IO wrote goes with its
   node ([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §11.2.1; seen on 8.x 2026-12-22), so a customer's
-  mailbox is free once its ED is removed, but for an ED of `plain-ed` 6, born with it as its email. To talk:
+  mailbox is free once its ED is removed, but for an ED of `plain-ed` 6, born with it as its email.
+  **Decided 2026-12-22 by the operator, not built (to ride 0.1.225):** (1) *"sacar un ED libera su nombre"*: an
+  ED's removal frees its mailbox name; its person stays marked, with its history and no address, and a new ED
+  with the name is born as any other, with a new and empty mailbox. §1's point 7 changes with it: nothing takes
+  back a retired ILK. (2) *"queda libre para cualquier tenant, la regla es de Cloud"*: a freed name is any
+  order's of the installation, as the mail service gives it; no hold by tenant, which grants no permission
+  ([ilk-tenant-model-v1](ilk-tenant-model-v1.md)); whom a name is given to is Fluxbee Cloud's rule, and mail
+  sent to a freed name reaches the ED that takes it. (3) *"el borrado libera toda dirección con la que
+  nació"*: what the birth wrote, the removal takes back, the email of an ED of `plain-ed` 6 too; it is the
+  removal's step, not any mark's. (4) The removal deletes the mailbox's key from the vault, its last step
+  (FINDINGS A-540; §3 says today that the key stays). What was talked before them:
   left so with §1's point 7 corrected, the address freed at the removal, or the removed ED's person
   taken back. A refusal at the order is not at hand: SY.deploy reads no address in identity
   (docs/ich-and-identifiers-v1.md §5, point 6).
