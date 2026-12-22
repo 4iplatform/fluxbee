@@ -335,6 +335,13 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     is stopped, `state` is `address_refused` and `detail` carries identity's code (row 10). While it
     is `waiting_credential`, `auth_failed` or `address_refused`, `setup` carries what the channel
     asks of a person for it to connect (`Channel::setup`, row 5), when it asks something.
+    - **`connected` is "logged in, and its channel written"** (the operator, 2026-12-22, FINDINGS
+      A-537). Between its server's yes and identity's, `state` is `connecting`, with the `detail`
+      "its server took the login; identity has not taken the node's channel yet", and the node
+      reads `DEGRADED` with `connecting`. So the first state past `connecting` is either
+      `connected`, with the channel in identity, or `address_refused`: never `connected` for a
+      channel identity then refuses. Until 0.1.224 the node said `connected` from its login on,
+      and SY.deploy's check recorded it before identity answered.
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
     waits on.
   - `extensions.ich`, for every IO, with a person or none, once identity holds the node's channel:
@@ -384,8 +391,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - **No address yet:** a channel that learns its address once connected reads `DEGRADED` with
     `no_address` until it tells it (row 10).
   - **A channel identity refused** (FINDINGS A-512): `DEGRADED` with `address_refused`, its message
-    carrying identity's code, until a new credential, the same one saved again, or a new config
-    (row 10).
+    carrying identity's code, until a new credential or its config given again (row 10).
+  - **A channel identity does not hold yet:** `DEGRADED` with `connecting`, from its server's yes
+    to identity's (above).
   - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
     `DEGRADED` with its `code` and `detail` in `last_error`, after any of the reasons above. The
     channel goes on: one that cannot go on returns from `listen`.
@@ -415,16 +423,23 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     gone: its channel was cut, until the next notice, a router reconnect or the slow check.
   - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
     `missing_secret`.
-  - The same value changes nothing, except while a login is refused (below). A new value starts a
-    new instance with it; when it does not start, the channel is cut (`channel_start_failed`) and
-    its start tried again.
+  - The same value changes nothing, whoever saved it again and whatever the channel waits for. A
+    new value starts a new instance with it; when it does not start, the channel is cut
+    (`channel_start_failed`) and its start tried again.
 - **A refused login** (the operator, 2026-12-05, FINDINGS A-441): a channel whose login the server
   refuses reports `auth_failed` and returns from `listen`, and the skeleton does not start `listen`
   again until a new instance.
-  - A new instance comes with a new value of the credential, with the same one saved again
-    (SY.vault's notice of its key, which here starts one even with the same value: saving it again
-    is how to say "try again"), or with a new config. The 15-minute check and a router reconnect
-    start none.
+  - A new instance comes with a new value of the credential, or with the node's config given
+    again: a `CONFIG_SET` is always a new instance, with what it held or not. That is how to say
+    "try again": SY.deploy gives a connection's IO its config again when its order is sent again
+    with nothing changed (`cd_upgrade`, docs/nodes/sy-deploy.md). The 15-minute check, a router
+    reconnect and SY.vault's notice of the same value start none.
+  - **The same credential saved again starts nothing** (the operator, 2026-12-22, FINDINGS A-538).
+    The decision of 2026-12-05 was that saving it again says "try again"; it never worked for the
+    same value, since SY.vault tells nobody of a put that changes nothing, and it would have left
+    out the ED's own mailbox, whose key is the hive's. Until 0.1.224 the skeleton did start an
+    instance on any notice of its key while it waited, so every start of SY.vault, which announces
+    each secret again, tried every refused login once more (FINDINGS A-541). That is gone.
   - Why: a server locks out an account, or the address it is called from, after repeated refused
     logins (cPanel's cPHulk does), and a lock on the hive's address takes down every node of that
     server in the hive. A login tried again every minute would bring it.
@@ -591,7 +606,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     that is down for minutes, or slows its clients down, loses no answer. Until 0.1.194 it was lost after
     some 50 s.
   - **So is one the channel says waits for a fix** (`Later`, since 0.1.196, FINDINGS A-459): a login
-    its server refused, which waits for a credential saved again, or a server it does not trust. An
+    its server refused, which waits for a new instance (row 5), or a server it does not trust. An
     answer written while a password is changed goes once the new one is saved, within the hour. Until
     0.1.195 it was lost at once, and so was a reminder that came due meanwhile.
   - **The other two are not:** the channel refused it for good, or it may have gone, and a second try
@@ -667,14 +682,27 @@ With `io.person_ilk` (the operator, 2026-12-01):
   person is confirmed, for a channel that shows a name with each message, as a mail's `From`
   (FINDINGS A-444). A channel never keeps it in its config, a second place for the ED's data. Not
   confirmed, or with no name: none.
-- **Once confirmed,** and once the channel has its address, the node's channel is written on the
-  person, once: `ILK_ADD_CHANNEL {ilk_id, ich_id, channel_type, identifier}` to SY.identity, in
-  that one message: a channel has no switch, and exists while its node connects it
-  ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §5).
+- **Once confirmed,** once the channel has its address, and once its server took its login, the
+  node's channel is written on the person, once: `ILK_ADD_CHANNEL {ilk_id, ich_id, channel_type,
+  identifier}` to SY.identity, in that one message: a channel has no switch, and exists while its
+  node connects it ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §5).
+  - **One order for every channel that logs in** (the operator, 2026-12-22, FINDINGS A-539):
+    1. `connecting` until its server takes the login. Nothing of the node is written in identity:
+       a login its server refuses is `auth_failed`, and the ED holds nothing of it.
+    2. Logged in, the skeleton writes the channel and its address on the ED.
+    3. `connected` once identity took it; `address_refused` when it refuses (row 4).
+    - Why: an address is proven by its node's login. Until 0.1.224 an address from the config was
+      written as soon as the person was confirmed, with no login: an order with any password held
+      a customer's address in the whole installation, and whoever wrote from it read as that ED.
+    - A node that proved its address keeps it: a login that fails later in the instance, or in a
+      later instance, takes nothing back. The channel ends when its node is retired.
+    - A channel called in logs in nowhere: its channel is written once it has its address.
+    - The login proves a mailbox on the server the order names, not that the address is the
+      customer's own: a whole proof would be a code the system sends to it. Not built.
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
-    once connected, as a Slack app's bot does, when it tells it (`Listen::address`): the channel is
-    written at once then. Until then nothing is taken (`no_address`) and nothing is sent; the status
-    reads `DEGRADED` with `no_address` (since the Slack IO's stage 1).
+    once connected, as a Slack app's bot does, when it tells it (`Listen::address`). Until it has
+    one nothing is taken (`no_address`) and nothing is sent; the status reads `DEGRADED` with
+    `no_address` (since the Slack IO's stage 1).
   - **The channel's id** (`ich_id`, `ich:<uuid>`) comes from the channel's type and the node's
     address (the SDK's `stable_ich_id`), so the same mailbox or app keeps its ICH when its node is
     made again. Identity's record of the channel is its id, its type, the node that operates it
@@ -693,8 +721,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
     that holds the channel), nothing is taken (`address_refused`) and nothing is sent. The node
     reads `DEGRADED` with `address_refused`, its message carrying identity's code, and
     `extensions.connection` says `address_refused` with the channel's `setup`. `listen` is not
-    started again until a new instance: a new credential, the same one saved again (SY.vault's
-    notice), or a new config. The 15-minute check and a router reconnect start none.
+    started again until a new instance: a new credential, or its config given again (row 5). The
+    15-minute check, a router reconnect and SY.vault's notice of the same value start none.
   - A channel the ED already holds under this node's name stays as it is. A node holds one
     channel on its ED: when it connects another (the app was made again outside, so its ICH id
     is another), the one it held ends, with the ED's own identifier the node wrote for it, and
@@ -705,8 +733,9 @@ With `io.person_ilk` (the operator, 2026-12-01):
 
 With no `io.person_ilk`, the IO works for nobody and its channel is written on its own ILK, which
 speaks through it: the same `ILK_ADD_CHANNEL`, with no `identifier`, once the channel has its
-address. It is tried again every 10 s while identity does not answer, and a refusal stops the
-channel the same way. Its status carries `extensions.ich` and no `person_ilk`.
+address and its server took its login. It is tried again every 10 s while identity does not answer,
+and a refusal stops the channel the same way. Its status carries `extensions.ich` and no
+`person_ilk`.
 
 The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious reads in
 `meta.context.io.notice`, are the channel's own data ([stage 2](io-skeleton-v1-stage-2.md) §3), not the
@@ -776,7 +805,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 - **An arrival refused for good never reaches its destination.** The channel leaves it where a
   person can see it; the log names each one, and the status counts them and names the last.
 - **A refused login waits for a person:** a server-side fix with the same credential (its password
-  set back) needs that credential saved again, which starts a new instance.
+  set back) needs the node's config given again, which starts a new instance: for a connection,
+  its order sent again with nothing changed (`cd_upgrade`). Saving the same credential again does
+  nothing (row 5).
 
 ## 6. Every leg
 

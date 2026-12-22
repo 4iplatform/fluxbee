@@ -561,7 +561,8 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
     into the ED's grouping. An ED runs one deployment of each package at a time, so one Slack.
   - The order may go before its credential: SY.vault reserves the key, the node waits (`waiting_credential`), and it
     connects once Cloud's `put_token` gives the key its value. The vault takes the type `slack` as it is.
-  - A refused credential is `auth_failed`: the node waits until the key is saved again or a new value comes.
+  - A refused credential is `auth_failed`: the node waits until a new value comes, or its order is sent again with nothing
+    changed (`cd_upgrade`, which gives the node its config again). The same value saved again does nothing.
   - `cd_remove` retires the node. The key stays, for Cloud to delete, and what is on the other side (the mailbox) is not
     touched.
   - Decided on 2026-11-28 ([the ED's notes](../digital-executive-v1.md) §47 to §51): Cloud builds each kind of

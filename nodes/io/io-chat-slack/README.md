@@ -33,7 +33,7 @@ the node learns it once connected.
 4. When Slack warns it will close a connection (`disconnect`), it opens the next one; when the old one
    closes, the next takes over (a renewal).
 5. An uninstall (`app_uninstalled`, or `tokens_revoked` naming its bot user) ends `listen` as a
-   refused login: the skeleton waits for a new credential, or the same one saved again. An app
+   refused login: the skeleton waits for a new credential, or the node's config given again. An app
    deleted says nothing, so `auth.test` runs again every 15 minutes: `account_inactive` ends it the
    same way.
 6. It pings every 30 s; a connection silent for 120 s is taken as lost, and `listen` starts again.

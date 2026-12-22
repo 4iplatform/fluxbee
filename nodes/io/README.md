@@ -114,8 +114,12 @@ fn main() { io_skeleton::run::<Chat>() }
   the one before: look at what it told before waiting again (FINDINGS A-462).
 - A channel that dials out logs in inside `listen`. When the server refuses its login it reports
   `Connection::AuthFailed` and returns: the skeleton starts `listen` again only with a new instance
-  (a new credential, the same one saved again, or a new config), so the server never locks the
-  account out for logins tried again and again. Its status says so.
+  (a new credential, or the node's config given again), so the server never locks the account out
+  for logins tried again and again. Its status says so. The same credential saved again starts
+  nothing.
+- The node's channel and its address are written in identity once the server took the login, never
+  before: a channel has nothing to do for it but report `Connection::Connected`. The status says
+  `connected` once identity holds the channel.
 - `send` is called once at a time and answers `Done`, `Retry`, `Later` or `Failed`. A notice
   (`out.notice`) is the skeleton's text for the writer, shown as the channel allows.
   - `out.person_name` is the name of the person the IO works for, as identity has it, for a

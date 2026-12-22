@@ -221,7 +221,8 @@ impl Inner {
 
     async fn send(self: &Arc<Self>, out: Outbound) -> Sent {
         let until = Instant::now() + SEND_TIME;
-        // Until a credential is saved again: the agent keeps the answer and sends it then (A-459).
+        // Until a new instance logs in (a new credential, or the node's config given again): the
+        // agent keeps the answer and sends it then (A-459).
         if let Some(reason) = lock(&self.refused).clone() {
             return Sent::Later(format!("{reason}; the IO waits for a new credential"));
         }
@@ -822,7 +823,7 @@ mod tests {
     }
 
     /// After a refused login an answer is given back to go later, not lost: its agent sends it again
-    /// once a credential is saved (A-459).
+    /// once a new instance logs in (A-459).
     #[tokio::test]
     async fn a_send_after_a_refused_login_may_go_later() {
         let mailbox = mailbox("refused").await;

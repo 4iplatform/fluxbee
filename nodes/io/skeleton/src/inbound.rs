@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
 use crate::conversations::{now_ms, Conversations};
+use crate::listen::Login;
 use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
 use crate::open::{refused, OpenRefused, NOT_REGISTERED};
 use crate::outbound::AnsweredError;
@@ -138,15 +139,17 @@ pub(crate) trait ArrivalSink: Send + Sync {
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
 
     /// Starts an instance's task in identity (row 10): the node's channel is written there once the
-    /// channel told the node's address (`address`), on the ILK that speaks through it
-    /// (docs/ich-and-identifiers-v1.md §5). With a person named by the instance's config, the
-    /// person is checked and, once identity confirms it, the channel is written on it; with none,
-    /// on the node's own ILK. The task runs until the instance is replaced, or ends when identity
-    /// refuses the channel (`address_refused`), which cuts the instance.
+    /// channel told the node's address (`address`) and its server took its login (`login`), which
+    /// proves that address, on the ILK that speaks through it (docs/ich-and-identifiers-v1.md §5).
+    /// With a person named by the instance's config, the person is checked and, once identity
+    /// confirms it, the channel is written on it; with none, on the node's own ILK. The task runs
+    /// until the instance is replaced, or ends when identity refuses the channel
+    /// (`address_refused`), which cuts the instance.
     fn start_channel(
         &self,
         origin: &Origin,
         address: watch::Receiver<Option<String>>,
+        login: Login,
     ) -> Option<JoinHandle<()>>;
 
     /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason}`, for an IO with a person.
@@ -761,15 +764,18 @@ impl Inbound {
     }
 
     /// Checks the person against identity's shared memory, every second until it is confirmed and
-    /// every 10 s from then on, and once it is confirmed and the channel told the node's address,
-    /// writes the node's channel on the person, once: at once when the address comes. A memory that
-    /// was not read, as while SY.identity writes it, says nothing: a confirmed person stays, and is
-    /// checked again in a second (FINDINGS A-467). A refusal ends it (FINDINGS A-512): the skeleton
-    /// then cuts the instance, and the refusal stays until a new one.
+    /// every 10 s from then on, and once it is confirmed, the channel told the node's address and
+    /// its server took its login (FINDINGS A-539: a login proves the address, and nothing is
+    /// written before), writes the node's channel on the person, once: at once when the last of
+    /// the three comes. A memory that was not read, as while SY.identity writes it, says nothing: a
+    /// confirmed person stays, and is checked again in a second (FINDINGS A-467). A refusal ends it
+    /// (FINDINGS A-512): the skeleton then cuts the instance, and the refusal stays until a new
+    /// one.
     async fn watch_person(
         self: Arc<Self>,
         person: String,
         mut address: watch::Receiver<Option<String>>,
+        mut login: Login,
     ) {
         let mut registered = false;
         // Until the instance's `Listen` is gone, which ends this task too.
@@ -779,6 +785,7 @@ impl Inbound {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 changed = address.changed(), if address_open => address_open = changed.is_ok(),
+                () = login.changed() => {}
             }
             let own = find_ilk_by_id_from_hive_id(&self.hive, &self.own_ilk);
             let held = find_ilk_by_id_from_hive_id(&self.hive, &person);
@@ -820,6 +827,10 @@ impl Inbound {
             if !confirmed || registered {
                 continue;
             }
+            // Its login proves its address: until its server took it, nothing is written.
+            if !login.taken() {
+                continue;
+            }
             // The channel tells it once connected; until then there is nothing to register.
             let Some(told_address) = address.borrow_and_update().clone() else {
                 continue;
@@ -846,14 +857,21 @@ impl Inbound {
     }
 
     /// For an IO that works for nobody: writes its channel on its own ILK, which speaks through it
-    /// (docs/ich-and-identifiers-v1.md §5), once the channel told the node's address. Tried again
-    /// every 10 s while identity does not answer. A refusal ends it, as a person's does (another
-    /// ILK holds that channel, FINDINGS A-512): the skeleton then cuts the instance, and the
-    /// refusal stays until a new one. Written, the task waits for the instance to be replaced.
-    async fn watch_own_channel(self: Arc<Self>, mut address: watch::Receiver<Option<String>>) {
+    /// (docs/ich-and-identifiers-v1.md §5), once the channel told the node's address and its server
+    /// took its login (FINDINGS A-539). Tried again every 10 s while identity does not answer. A
+    /// refusal ends it, as a person's does (another ILK holds that channel, FINDINGS A-512): the
+    /// skeleton then cuts the instance, and the refusal stays until a new one. Written, the task
+    /// waits for the instance to be replaced.
+    async fn watch_own_channel(
+        self: Arc<Self>,
+        mut address: watch::Receiver<Option<String>>,
+        mut login: Login,
+    ) {
+        // Until the instance's `Listen` is gone, which ends this task too.
+        let mut address_open = true;
         loop {
             let told_address = address.borrow_and_update().clone();
-            if let Some(told_address) = told_address {
+            if let Some(told_address) = told_address.filter(|_| login.taken()) {
                 match self
                     .register_channel(&self.own_ilk, &told_address, false)
                     .await
@@ -879,10 +897,11 @@ impl Inbound {
                     }
                 }
             }
-            // Until the channel tells its address. An instance whose `Listen` is gone is being
-            // replaced, and this task ends with it.
-            if address.changed().await.is_err() {
-                std::future::pending::<()>().await;
+            // Until the channel tells its address and its server took its login. An instance
+            // whose `Listen` is gone is being replaced, and this task ends with it.
+            tokio::select! {
+                changed = address.changed(), if address_open => address_open = changed.is_ok(),
+                () = login.changed() => {}
             }
         }
     }
@@ -1036,12 +1055,13 @@ impl ArrivalSink for InboundHandle {
         &self,
         origin: &Origin,
         address: watch::Receiver<Option<String>>,
+        login: Login,
     ) -> Option<JoinHandle<()>> {
         let inbound = Arc::clone(&self.0);
         *lock(&inbound.in_identity) = ChannelView::default();
         let Some(person) = origin.person.clone() else {
             *lock(&inbound.person) = None;
-            return Some(tokio::spawn(inbound.watch_own_channel(address)));
+            return Some(tokio::spawn(inbound.watch_own_channel(address, login)));
         };
         *lock(&inbound.person) = Some(PersonView {
             ilk: person.clone(),
@@ -1049,7 +1069,7 @@ impl ArrivalSink for InboundHandle {
             reason: Some("not checked against identity yet".to_string()),
             name: None,
         });
-        Some(tokio::spawn(inbound.watch_person(person, address)))
+        Some(tokio::spawn(inbound.watch_person(person, address, login)))
     }
 
     fn person_status(&self) -> Option<Value> {

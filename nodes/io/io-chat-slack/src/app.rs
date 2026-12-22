@@ -367,7 +367,7 @@ async fn finish<T>(pending: &mut Pending<T>) -> T {
 }
 
 /// Slack refused the app's tokens: the status says why, and the skeleton waits for a new credential
-/// (or the same saved again) before it starts `listen` again.
+/// (or the node's config given again) before it starts `listen` again.
 fn refuse(io: &Listen, why: String) -> Error {
     io.connection(Connection::AuthFailed(why.clone()));
     anyhow!(why)

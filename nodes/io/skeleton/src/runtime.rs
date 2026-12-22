@@ -475,26 +475,23 @@ const LINK_LOOK: Duration = Duration::from_secs(2);
 struct ReadAgain {
     at: Instant,
     wait: Duration,
-    /// SY.vault's notice asked for it.
-    saved: bool,
 }
 
 impl ReadAgain {
     /// After `last`, which failed too, if any: from 5 to 60 s.
-    fn after(last: Option<Self>, saved: bool) -> Self {
+    fn after(last: Option<Self>) -> Self {
         let wait = last.map_or(BACKOFF_MIN, |last| (last.wait * 2).min(BACKOFF_MAX));
         Self {
             at: Instant::now() + wait,
             wait,
-            saved,
         }
     }
 }
 
 /// The credentials' refresh: on SY.vault's notice for a credential of the node, after a router
 /// reconnect (a notice may have been missed), every 15 minutes, and soon after a read SY.vault could
-/// not answer (A-465). Only the notice says the credential was saved, which tries a refused login
-/// again (A-441).
+/// not answer (A-465). A notice brings a new value, and nothing else: a value saved again as it
+/// was, or SY.vault's own start, tries no refused login again (A-441, A-538, A-541).
 async fn credentials_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -507,9 +504,9 @@ async fn credentials_loop<C: Channel>(
     let mut was_connected = dispatcher.sender_snapshot().is_connected();
     let mut again: Option<ReadAgain> = None;
     loop {
-        let notified = tokio::select! {
-            _ = refresh.notified() => true,
-            _ = check.tick() => false,
+        tokio::select! {
+            _ = refresh.notified() => {}
+            _ = check.tick() => {}
             _ = look.tick() => {
                 let connected = dispatcher.sender_snapshot().is_connected();
                 let reconnected = connected && !was_connected;
@@ -520,13 +517,11 @@ async fn credentials_loop<C: Channel>(
                 } else if !due {
                     continue;
                 }
-                false
             }
         };
-        let saved = notified || again.as_ref().is_some_and(|again| again.saved);
-        again = match control.refresh_credentials(saved).await {
+        again = match control.refresh_credentials().await {
             true => None,
-            false => Some(ReadAgain::after(again, saved)),
+            false => Some(ReadAgain::after(again)),
         };
     }
 }

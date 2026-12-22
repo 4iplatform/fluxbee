@@ -25,7 +25,7 @@ use crate::channel::Channel;
 use crate::config::{Config, Secret};
 use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
-use crate::listen::{listen_pair, Connection, Handoff, Request};
+use crate::listen::{listen_pair, Connection, Handoff, Login, Request};
 use crate::message::NotTaken;
 use crate::outbound::{may_make_it_send, Refusal};
 use crate::settings::Settings;
@@ -149,9 +149,16 @@ pub(crate) struct ListenHealth {
     pub address_refused: Option<String>,
 }
 
-/// The status's word for a refused login, after the channel's detail: what tries it again.
+/// The status's word for a refused login, after the channel's detail: what tries it again. A new
+/// instance does, and one comes with a new credential or with the node's config given again; the
+/// same credential saved again starts none (the operator, 2026-12-22, FINDINGS A-538).
 pub(crate) const REFUSED_LOGIN_WAITS: &str =
-    "not tried again until its credential is saved again or a new one comes";
+    "not tried again until a new credential comes or its config is given again";
+
+/// The status's word while the channel's server took the login and identity does not hold the
+/// node's channel yet (row 10, FINDINGS A-537).
+pub(crate) const LOGGED_IN_NOT_WRITTEN: &str =
+    "its server took the login; identity has not taken the node's channel yet";
 
 /// The state of a channel whose address identity refused (FINDINGS A-512).
 pub(crate) const ADDRESS_REFUSED: &str = "address_refused";
@@ -164,6 +171,10 @@ pub(crate) struct Running<C> {
     /// The node's own address in its channel, once the channel knows it.
     pub address: tokio::sync::watch::Receiver<Option<String>>,
     pub health: Arc<Mutex<ListenHealth>>,
+    /// Whether the instance writes the node's channel in identity (its task there was started):
+    /// its connection then reads `connected` once identity holds that channel (row 10, FINDINGS
+    /// A-537).
+    pub registers: bool,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
@@ -482,9 +493,9 @@ impl<C: Channel> Control<C> {
                     }
                     if refused_login {
                         // A server locks out a login tried again and again (A-441): a new instance
-                        // (a new credential, the same one saved again, a new config) tries it.
+                        // (a new credential, or the node's config given again) tries it.
                         tracing::warn!(node_name = %node, error = %error,
-                            "the server refused the channel's login: listen is not started again until its credential is saved again or a new one comes");
+                            "the server refused the channel's login: listen is not started again until a new credential comes or its config is given again");
                         return;
                     }
                     if started.elapsed() > BACKOFF_MAX {
@@ -496,7 +507,17 @@ impl<C: Channel> Control<C> {
                 }
             })
         };
-        let in_identity = self.sink.start_channel(&origin, ends.address.clone());
+        // Its address is written in identity once its channel's server took its login, which
+        // proves it (row 10, FINDINGS A-539). A channel that reports no connection logs in nowhere.
+        let login = if self.contract.reports_connection() {
+            Login::of(ends.connection.clone())
+        } else {
+            Login::none()
+        };
+        let in_identity = self
+            .sink
+            .start_channel(&origin, ends.address.clone(), login);
+        let registers = in_identity.is_some();
         let in_identity_task = in_identity.as_ref().map(JoinHandle::abort_handle);
         let refusal = in_identity.map(|task| self.stop_when_refused(task, &supervisor, &health));
         let sink = Arc::clone(&self.sink);
@@ -519,6 +540,7 @@ impl<C: Channel> Control<C> {
             connection: ends.connection,
             address: ends.address,
             health,
+            registers,
             tasks: [
                 Some(supervisor.abort_handle()),
                 Some(arrivals.abort_handle()),
@@ -534,8 +556,8 @@ impl<C: Channel> Control<C> {
     /// Stops `listen` once the instance's task in identity (`in_identity`) ends, which it does
     /// only when identity refuses the node's channel (FINDINGS A-512): a channel given by mistake
     /// to two EDs (one Slack app's keys), or to two IOs, is left to the ILK that holds it. As a
-    /// refused login (A-441), it is not started again until a new instance: a new credential, the
-    /// same one saved again, or a new config.
+    /// refused login (A-441), it is not started again until a new instance: a new credential, or
+    /// the node's config given again.
     fn stop_when_refused(
         &self,
         in_identity: JoinHandle<()>,
@@ -555,7 +577,7 @@ impl<C: Channel> Control<C> {
                 .address_refused()
                 .unwrap_or_else(|| "no code".to_string());
             tracing::warn!(node_name = %node, code = %code,
-                "identity refused the node's channel: listen stops until a new credential, the same one saved again, or a new config");
+                "identity refused the node's channel: listen stops until a new credential comes or its config is given again");
             let mut health = lock(&health);
             health.running = false;
             health.address_refused = Some(code);
@@ -639,17 +661,19 @@ impl<C: Channel> Control<C> {
         })
     }
 
-    /// Reads the credentials again (on SY.vault's notice, `saved`; after a router reconnect, and
-    /// every 15 minutes). Answers whether SY.vault said what they are:
+    /// Reads the credentials again (on SY.vault's notice, after a router reconnect, and every 15
+    /// minutes). Answers whether SY.vault said what they are:
     /// - it did not (`vault_unavailable`): the running instance keeps what it has, and the caller
     ///   reads them again soon;
     /// - a credential is gone (or not of its type): the channel is cut, `missing_secret`;
-    /// - the same values: nothing, unless the channel does not run, which then starts, or its login
-    ///   was refused and the credential was saved again (`saved`), which starts a new instance:
-    ///   saving it again is how to say "try again" (the operator, 2026-12-05, FINDINGS A-441);
+    /// - the same values: nothing, unless the channel does not run, which then starts. A login or
+    ///   an address that was refused is not tried again with them, whoever saved them again: "try
+    ///   again" is the node's config given again, which is a new instance (the operator,
+    ///   2026-12-22, FINDINGS A-538; before, a notice of the same value tried it, and so did every
+    ///   start of SY.vault, A-541);
     /// - new values: a new instance with them, in place of the running one. When it does not start,
     ///   the channel is cut and its start tried again (the operator, 2026-12-01).
-    pub async fn refresh_credentials(self: &Arc<Self>, saved: bool) -> bool {
+    pub async fn refresh_credentials(self: &Arc<Self>) -> bool {
         let _one_at_a_time = self.apply.lock().await;
         let state = self.state();
         if state.current_state != ManagedNodeLifecycleState::Configured {
@@ -675,11 +699,7 @@ impl<C: Channel> Control<C> {
         };
         let running = lock(&self.slot).running.is_some();
         if running && *lock(&self.secrets) == secrets {
-            if !(saved && self.waits_for_a_fix()) {
-                return true;
-            }
-            tracing::info!(node_name = %node,
-                "its credential was saved again while its login or its address was refused: a new instance tries it");
+            return true;
         }
         match self.start_with(&config, secrets.clone()).await {
             Ok(instance) => {
@@ -725,13 +745,21 @@ impl<C: Channel> Control<C> {
             .is_some_and(|running| lock(&running.health).refused_login)
     }
 
-    /// Whether the running instance waits for a fix: its login or its address was refused (A-441,
-    /// A-512). Its credential saved again starts a new one.
-    fn waits_for_a_fix(&self) -> bool {
-        lock(&self.slot).running.as_ref().is_some_and(|running| {
-            let health = lock(&running.health);
-            health.refused_login || health.address_refused.is_some()
-        })
+    /// Whether the running instance's `listen` was stopped for identity's refusal of its channel
+    /// (`stop_when_refused`): a moment after the node says `address_refused`.
+    #[cfg(test)]
+    fn listen_stopped_for_the_refusal(&self) -> bool {
+        lock(&self.slot)
+            .running
+            .as_ref()
+            .is_some_and(|running| lock(&running.health).address_refused.is_some())
+    }
+
+    /// Whether `running`'s server took its login and identity does not hold the node's channel yet
+    /// (row 10, FINDINGS A-537). The node says `connecting` until it does: nothing is taken or sent
+    /// before, and identity may still refuse the channel.
+    fn awaits_identity(&self, running: &Running<C>) -> bool {
+        running.registers && running.connection.borrow().is_connected() && self.sink.ich().is_none()
     }
 
     /// Stops the channel: its `listen` and its tries.
@@ -756,8 +784,15 @@ impl<C: Channel> Control<C> {
             return Some(slot.stopped.clone());
         };
         let health = lock(&running.health);
-        if let Some(code) = health.address_refused.as_deref() {
-            return Some(address_refused(code));
+        // Identity refused the node's channel: another ILK holds it, as another ED with the same
+        // keys (FINDINGS A-512). Said from the moment identity answered, which is a moment before
+        // its `listen` is stopped for it.
+        let refused = health
+            .address_refused
+            .clone()
+            .or_else(|| self.sink.address_refused());
+        if let Some(code) = refused {
+            return Some(address_refused(&code));
         }
         if health.refused_login {
             // It stays so while `listen` waits, never covered by `listen_failed` (A-441).
@@ -798,10 +833,8 @@ impl<C: Channel> Control<C> {
                 "the channel has not told its address yet: nothing is taken from it and nothing is sent",
             ));
         }
-        if let Some(code) = self.sink.address_refused() {
-            // Another ILK holds it, as another ED with the same keys (FINDINGS A-512); its
-            // `listen` is being stopped.
-            return Some(address_refused(&code));
+        if self.awaits_identity(running) {
+            return Some(problem("connecting", LOGGED_IN_NOT_WRITTEN));
         }
         None
     }
@@ -861,12 +894,21 @@ impl<C: Channel> Control<C> {
             let connection = {
                 let slot = lock(&self.slot);
                 if let Some(running) = slot.running.as_ref() {
-                    let refused = lock(&running.health).address_refused.clone();
+                    let refused = lock(&running.health)
+                        .address_refused
+                        .clone()
+                        .or_else(|| self.sink.address_refused());
                     Some(match refused {
-                        // Its `listen` was stopped: the last state it said is gone with it.
+                        // Its `listen` is stopped, or about to be: the last state it said goes
+                        // with it.
                         Some(code) => json!({
                             "state": ADDRESS_REFUSED,
                             "detail": address_refused(&code).message,
+                        }),
+                        // `connected` is said once identity holds the node's channel (A-537).
+                        None if self.awaits_identity(running) => json!({
+                            "state": "connecting",
+                            "detail": LOGGED_IN_NOT_WRITTEN,
                         }),
                         None => running.connection.borrow().to_status(),
                     })
@@ -1091,7 +1133,7 @@ fn address_refused(code: &str) -> ControlPlaneErrorInfo {
         ADDRESS_REFUSED,
         format!(
             "identity refused the node's channel ({code}){held}. The channel takes and sends \
-             nothing until a new credential, the same one saved again, or a new config"
+             nothing until a new credential comes or its config is given again"
         ),
     )
 }
@@ -1133,6 +1175,7 @@ mod tests {
             &self,
             _origin: &Origin,
             _address: tokio::sync::watch::Receiver<Option<String>>,
+            _login: Login,
         ) -> Option<tokio::task::JoinHandle<()>> {
             None
         }
@@ -1171,6 +1214,7 @@ mod tests {
             &self,
             _origin: &Origin,
             _address: tokio::sync::watch::Receiver<Option<String>>,
+            _login: Login,
         ) -> Option<tokio::task::JoinHandle<()>> {
             let first = self
                 .starts
@@ -1202,6 +1246,42 @@ mod tests {
         }
     }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
+
+    /// A sink whose identity holds the node's channel only once the test says so: its task in
+    /// identity runs, and there is no ICH until then.
+    #[derive(Default)]
+    struct Written(Mutex<Option<String>>);
+
+    #[async_trait]
+    impl ArrivalSink for Written {
+        async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
+            Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+        fn start_channel(
+            &self,
+            _origin: &Origin,
+            _address: tokio::sync::watch::Receiver<Option<String>>,
+            _login: Login,
+        ) -> Option<tokio::task::JoinHandle<()>> {
+            *lock(&self.0) = None;
+            Some(tokio::spawn(std::future::pending::<()>()))
+        }
+        fn person_status(&self) -> Option<Value> {
+            None
+        }
+        fn ich(&self) -> Option<String> {
+            lock(&self.0).clone()
+        }
+        fn person_name(&self) -> Option<String> {
+            None
+        }
+        fn address_refused(&self) -> Option<String> {
+            None
+        }
+        fn person_name_of(&self, _person: &str) -> Option<String> {
+            None
+        }
+    }
 
     /// A channel whose `start` fails for a room named "broken" or a token "bad", whose server
     /// refuses the login for a token "refused", and whose notebook cannot be written in a room
@@ -1424,7 +1504,7 @@ mod tests {
         // SY.vault's notice of the key starts it.
         vault.set("later-token", Some(json!({"token": "t-2"})));
         assert!(control.concerns(&json!({"key": "later-token"})));
-        control.refresh_credentials(true).await;
+        control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
         let state = control.status_payload()["extensions"]["connection"]["state"].clone();
         assert!(state == "connecting" || state == "connected", "{state}");
@@ -1477,23 +1557,23 @@ mod tests {
         assert_eq!(token_running(&control).as_deref(), Some("t-1"));
 
         // The same value: nothing moves.
-        control.refresh_credentials(false).await;
+        control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-1"));
 
         // A new value: a new instance with it.
         vault.set("fake-token", Some(json!({"token": "t-2"})));
-        control.refresh_credentials(true).await;
+        control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
 
         // SY.vault cannot say, as just after a restart of the motherbee: nothing moves, and it is to
         // be asked again (A-465).
         vault.set("fake-token", Some(json!("IDENTITY_UNAVAILABLE")));
-        assert!(!control.refresh_credentials(true).await);
+        assert!(!control.refresh_credentials().await);
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
 
         // Deleted: the channel is cut, missing_secret, and waits for it.
         vault.set("fake-token", None);
-        assert!(control.refresh_credentials(true).await);
+        assert!(control.refresh_credentials().await);
         assert!(token_running(&control).is_none());
         assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
         let why = not_running(&control).expect("it does not run");
@@ -1507,12 +1587,12 @@ mod tests {
 
         // Back: the channel starts again.
         vault.set("fake-token", Some(json!({"token": "t-3"})));
-        control.refresh_credentials(true).await;
+        control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-3"));
 
         // A new value the channel does not start with: cut, and tried again (B).
         vault.set("fake-token", Some(json!({"token": "bad"})));
-        control.refresh_credentials(true).await;
+        control.refresh_credentials().await;
         assert!(token_running(&control).is_none());
         assert_eq!(
             control.channel_problem().unwrap().code,
@@ -1600,8 +1680,48 @@ mod tests {
         control.stop();
     }
 
+    /// `connected` is "logged in, and its channel written" (FINDINGS A-537): between its server's
+    /// yes and identity's, the node says `connecting`, as SY.deploy's check reads it.
     #[tokio::test]
-    async fn an_address_identity_refuses_stops_listen_until_its_credential_is_saved_again() {
+    async fn connected_is_said_once_identity_holds_the_nodes_channel() {
+        let sink = Arc::new(Written::default());
+        let (control, _vault) = control_with_sink(
+            "not-written",
+            Fake::contract(),
+            Arc::clone(&sink) as Arc<dyn ArrivalSink>,
+        );
+        let control = Arc::new(control);
+        let applied = control
+            .config_set(&config_set(2, "written-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("its server took the login", || {
+            control
+                .channel_problem()
+                .is_some_and(|problem| problem.message == LOGGED_IN_NOT_WRITTEN)
+        })
+        .await;
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(status["last_error"]["code"], "connecting", "{status}");
+        assert_eq!(
+            status["extensions"]["connection"],
+            json!({"state": "connecting", "detail": LOGGED_IN_NOT_WRITTEN})
+        );
+
+        *lock(&sink.0) = Some("ich:written-room".to_string());
+        assert!(control.channel_problem().is_none());
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "HEALTHY", "{status}");
+        assert_eq!(
+            status["extensions"]["connection"],
+            json!({"state": "connected"})
+        );
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn an_address_identity_refuses_stops_listen_until_its_config_is_given_again() {
         let (control, _vault) = control_with_sink(
             "address-taken",
             Fake::contract(),
@@ -1612,8 +1732,13 @@ mod tests {
             .config_set(&config_set(2, "taken-room", "fake-token"))
             .await;
         assert_eq!(applied["ok"], true, "{applied}");
-        until("listen stopped for the refused address", || {
+        // The node says so from identity's answer, a moment before its `listen` is stopped.
+        until("the node says its address is refused", || {
             control.status_payload()["extensions"]["connection"]["state"] == "address_refused"
+        })
+        .await;
+        until("listen stopped for the refused address", || {
+            control.listen_stopped_for_the_refusal()
         })
         .await;
         let problem = control.channel_problem().expect("it does not run");
@@ -1639,14 +1764,19 @@ mod tests {
         );
         let listened = listens("taken-room");
 
-        // The 15-minute check, a reconnect: the same credential starts nothing.
-        assert!(control.refresh_credentials(false).await);
+        // The 15-minute check, a reconnect, SY.vault's notice of the same credential saved again:
+        // the same value starts nothing (FINDINGS A-538).
+        assert!(control.refresh_credentials().await);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(listens("taken-room"), listened);
         assert_eq!(control.channel_problem().unwrap().code, "address_refused");
 
-        // Saved again: a new instance tries it, and this time its address is not refused.
-        assert!(control.refresh_credentials(true).await);
+        // Its config given again, nothing in it changed: a new instance tries it, and this time
+        // its address is not refused.
+        let applied = control
+            .config_set(&config_set(3, "taken-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
         until("a new instance listens, with its address", || {
             listens("taken-room") > listened && control.current_instance().is_some()
         })
@@ -2011,7 +2141,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_login_waits_for_its_credential_saved_again_or_a_new_one() {
+    async fn a_refused_login_waits_for_a_new_credential_or_its_config_given_again() {
         let (control, vault) = control_and_vault("refused-login");
         let control = Arc::new(control);
         vault.set("fake-token", Some(json!({"token": "refused"})));
@@ -2033,13 +2163,17 @@ mod tests {
         );
         assert_eq!(status["extensions"]["connection"]["state"], "auth_failed");
 
-        // The 15-minute check, or a router reconnect, with the same value: it keeps waiting.
-        control.refresh_credentials(false).await;
+        // The 15-minute check, a router reconnect, or SY.vault's notice of the same value saved
+        // again: it keeps waiting (FINDINGS A-538, A-541).
+        control.refresh_credentials().await;
         assert_eq!(listens("refused-room"), 1);
         assert!(control.login_refused() && supervisor_ended(&control));
 
-        // Saved again (SY.vault's notice), the same value: a new instance tries it once more.
-        control.refresh_credentials(true).await;
+        // Its config given again, nothing in it changed: a new instance tries it once more.
+        let applied = control
+            .config_set(&config_set(3, "refused-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
         until("tried once more, and waiting again", || {
             listens("refused-room") == 2 && control.login_refused() && supervisor_ended(&control)
         })
@@ -2047,7 +2181,7 @@ mod tests {
 
         // A new value: a new instance, which logs in.
         vault.set("fake-token", Some(json!({"token": "t-2"})));
-        control.refresh_credentials(true).await;
+        control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
         until("healthy with the new value", || {
             control.status_payload()["health_state"] == "HEALTHY"

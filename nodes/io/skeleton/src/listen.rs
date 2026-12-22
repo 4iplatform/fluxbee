@@ -165,6 +165,59 @@ pub(crate) fn listen_pair(
     )
 }
 
+/// Whether an instance's channel proved the node's address: its server took its login, at least
+/// once (row 10; docs/ich-and-identifiers-v1.md §5: an address is "proven by its node's login, and
+/// written when it connects"). Until then nothing of the node is written in identity. A channel
+/// that reports no connection logs in nowhere: it has nothing to prove.
+pub(crate) struct Login {
+    connection: Option<watch::Receiver<Connection>>,
+    taken: bool,
+}
+
+impl Login {
+    /// Of a channel that reports its connection.
+    pub fn of(connection: watch::Receiver<Connection>) -> Self {
+        Self {
+            connection: Some(connection),
+            taken: false,
+        }
+    }
+
+    /// Of a channel that reports none.
+    pub fn none() -> Self {
+        Self {
+            connection: None,
+            taken: true,
+        }
+    }
+
+    /// Whether the channel's server took the login, now or earlier in this instance: a login that
+    /// fails later takes nothing back.
+    pub fn taken(&mut self) -> bool {
+        if !self.taken {
+            self.taken = self
+                .connection
+                .as_mut()
+                .is_some_and(|connection| connection.borrow_and_update().is_connected());
+        }
+        self.taken
+    }
+
+    /// Waits until the connection says something new. For ever once the login was taken, and once
+    /// the instance's `Listen` is gone: it is being replaced, and its tasks end with it.
+    pub async fn changed(&mut self) {
+        if !self.taken {
+            if let Some(connection) = self.connection.as_mut() {
+                if connection.changed().await.is_ok() {
+                    self.taken = connection.borrow_and_update().is_connected();
+                    return;
+                }
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
 impl Listen {
     /// Hands an arrival to the skeleton. `Ok` once the skeleton took it: for a channel whose messages
     /// arrive in pieces, once it waits in its window; for one whose messages arrive whole, once its
@@ -412,5 +465,43 @@ mod tests {
             Connection::AuthFailed("bad password".to_string()).to_status(),
             json!({"state": "auth_failed", "detail": "bad password"})
         );
+    }
+
+    /// The address is proven by the login (row 10): not while the channel connects or its server
+    /// refuses it, from the moment its server takes it, and for good, whatever the connection says
+    /// later in the instance.
+    #[tokio::test]
+    async fn a_login_is_taken_once_its_server_takes_it_and_stays_taken() {
+        let (listen, ends) = pair(1);
+        let mut login = Login::of(ends.connection.clone());
+        assert!(!login.taken(), "connecting proves nothing");
+        listen.connection(Connection::AuthFailed("bad password".to_string()));
+        login.changed().await;
+        assert!(!login.taken(), "a refused login proves nothing");
+        listen.connection(Connection::Connected);
+        login.changed().await;
+        assert!(login.taken());
+        listen.connection(Connection::Unreachable("reset".to_string()));
+        assert!(login.taken(), "a later failure takes nothing back");
+        // Taken, it waits for nothing more.
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(20), login.changed());
+        assert!(waited.await.is_err());
+    }
+
+    /// A login its server took before anyone looked is taken, and a channel that reports no
+    /// connection has nothing to prove.
+    #[tokio::test]
+    async fn a_login_taken_earlier_and_a_channel_that_reports_none_are_taken() {
+        let (listen, ends) = pair(1);
+        listen.connection(Connection::Connected);
+        assert!(Login::of(ends.connection.clone()).taken());
+        assert!(Login::none().taken());
+        // Its `Listen` gone, an instance that never logged in waits for ever: its tasks end with it.
+        let (listen, ends) = pair(1);
+        let mut login = Login::of(ends.connection.clone());
+        drop(listen);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(20), login.changed());
+        assert!(waited.await.is_err());
+        assert!(!login.taken());
     }
 }
