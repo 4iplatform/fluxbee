@@ -268,6 +268,14 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    registration's end, when the ED's hive reads `registering` a moment more, and when the frontdesk lost
    its case while identity still says `registering`: there the frontdesk cancels the registration first,
    so nobody stays shut in. For it the IO hears the frontdesk's word too, by its fixed name (detail 9).
+
+   **A `registering` person who writes in another conversation** (another ED's mailbox, or a new mail to
+   the same ED; found beside this detail, decided 2026-12-22). The frontdesk's case is the person's and
+   names the conversation the registration was asked in. A message outside it is "something else" by
+   code, with no model call: the not-registered ending. The frontdesk cancels, gives that message back so
+   it reaches the node it named, and tells the ED that asked `not_registered` with no message of the
+   person: that ED's runtime keeps it in the conversation's history and runs no turn. If the person later
+   answers the old question, the answer reaches the ED, which asks the action again.
 3. **The frontdesk wrote the status and could not send its message** (the IO refused it after its wait, or
    cannot be reached): the person is `registering` with no question asked. The frontdesk cancels and tells
    the ED; the order of the steps to settle.
