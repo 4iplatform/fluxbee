@@ -1478,7 +1478,10 @@ A connection without TLS is never made.
 1. **The mailbox's name, Cloud's:** made as Cloud chooses (`pepita`, `psosa`); the address is that
    name `@ed.fluxbee.ai`. The mail server decides whether it is free: one it holds already fails
    the birth at its first step, `ed_mailbox_make`, with `MAILBOX_TAKEN`, and nothing is made. One
-   another deployment of the installation holds is refused at once (`ADDRESS_TAKEN`).
+   another deployment of the installation holds is refused at once (`ADDRESS_TAKEN`). One a removed
+   ED had stays its marked identity's until the operator purges it: the order is accepted and the
+   birth fails at its second step, `create_virtual_person`, with `ILK_DELETED`; `cd_remove` ends
+   it, and deletes the mailbox that birth made. Take another name (FINDINGS A-535).
 2. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
    *general* credential of your tenant: `put_token` with `resource_type: "anthropic"`, the value
    `{"api_key": "…"}`, and neither `owner_node` nor `nodes`. Without one, `cd_deploy` answers
@@ -1782,7 +1785,7 @@ it (from 0.1.189): read its `connection_check`.
 | `failure.error_code` | step | what happened | what to do |
 |---|---|---|---|
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
-| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | another identity holds the email: a Fluxbee Cloud account, a signup not finished, a person or a contact of any tenant (`ADDRESS_TAKEN`), or a removed ED or person (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
+| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | another identity holds the email: a Fluxbee Cloud account, a signup not finished, a person or a contact of any tenant (`ADDRESS_TAKEN`), or a removed ED or person (`ILK_DELETED`, until the operator purges it). No ED was made; its mailbox was, and `cd_remove` deletes it | `cd_remove` the deployment, and another mailbox name |
 | `SOURCE_NOT_FOUND` | `desired_state` | the hive holds no copy of the package the deployment runs | give the operator the `deployment_id` |
 | `DESIRED_STATE_INVALID` | `desired_state` | the package and the deployment's values make no state to run: a value the package's own checks refuse (from 0.1.216; before, `SOURCE_NOT_FOUND`). The order's checks refuse a bad value first (`BLANK_INVALID`), so a run meets it rarely | give the operator the `deployment_id` |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |

@@ -226,6 +226,13 @@ so CI builds and tests it, and out of every installation's package.
 - Mutual TLS, when the service leaves the internal network.
 - A default mailbox or a choice by capability, when an ED has two: maybe a function of Cloud's.
 - The IO.email.server (§1.2), which keeps the server.
+- **An ED made again with its mailbox name (FINDINGS A-535, seen on 8.x after 0.1.224's gate):** §1's point 7 says
+  the same ED made again takes back its retired ILK, and its address with it. As built, nothing makes the
+  same ED again: a birth is a new person. The removed ED's person, marked, keeps the address in identity
+  until it is purged, so a new ED with that mailbox name fails at `create_virtual_person` with `ILK_DELETED`, after
+  the service made the mailbox again (a held address is its own installation's to give); `cd_remove` of that
+  birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. To talk:
+  refused at the order, the removed ED's person taken back, or the address freed at the removal.
 - **A make cut in the middle:** if SY.admin stops after the service made the mailbox and before the vault
   holds its password, the next try finds the address `TAKEN` and the ED fails; its removal deletes no mailbox
   (its key holds no value), so the mailbox stays on the server, active, until it is deleted there by hand.
