@@ -301,7 +301,11 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    as decided, and each other one runs a turn in its own conversation, where the person's message is
    still unanswered. A known edge, left: a person who ends the registration by writing in a second
    asker's conversation gives that ED the word and the message sent again, two turns in a row.
-6. **The person checked is who writes in the conversation,** not a third person the order may be for.
+6. **The person checked is who writes in the conversation. Decided 2026-12-22:** who is held to the
+   requirement, and whom the frontdesk registers, is the person of the conversation, put by the runtime
+   and never by the model. A third person an order is for is the order's datum, in the capability's own
+   `input`. The limit: a registered person can have an order made out to someone nobody registered; a
+   capability that needs that person identified is asked in that person's own conversation.
 7. **A conversation that takes no answer.**
 8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
 9. **Word that comes back to the IO for a message the router took to the frontdesk.** The IO keeps what it
