@@ -15,9 +15,13 @@
 //! unless the identity SHM holds that document's hash already, so an upgrade or a going back
 //! writes it only when it changed.
 //!
-//! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): the ED's
-//! person carries its email (`create_virtual_person`), and each connection is a later deployment
-//! into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key (its
+//! An ED is born with its system mailbox (docs/ed-system-mailbox-v1.md): its first step makes it
+//! (`ed_mailbox_make`: SY.admin makes its password, asks the mail server's service, and puts the
+//! password in the tenant's vault given to the mailbox's IO), unless its key holds a value already,
+//! so a retry never makes it twice; a refusal or no answer stops the birth there, nothing made. The
+//! ED's person carries the mailbox's address (`create_virtual_person`), its conscious comes next and
+//! then the mailbox's IO, which carries the ED. A customer's mailbox, and every other channel, is a
+//! later deployment into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key (its
 //! credential's, reserved for it when the tenant holds none yet: docs/io/io-email-imap-v1.md §4),
 //! and, when its status reports one, its connection checked (`check_connection`); only then its
 //! relation. Each run checks once: the check stands until its record holds what it read, so a
@@ -64,6 +68,10 @@ pub const WF_WAIT: Duration = Duration::from_secs(90);
 /// SY.admin's own hive, where every identity and vault action goes.
 pub const MOTHERBEE: &str = "motherbee";
 
+/// An `ed_mailbox_make`'s and an `ed_mailbox_delete`'s wait: SY.admin's on the mail server's
+/// service and on SY.vault, each under 30 s.
+pub const MAILBOX_WAIT: Duration = Duration::from_secs(70);
+
 /// A node as SY.admin's `get_node_status` sees it (`runner::node_absent`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum NodePresence {
@@ -98,6 +106,8 @@ pub struct Observed {
     pub assets_present: BTreeSet<String>,
     /// Each key's assigned ILKs.
     pub vault_assigned: BTreeMap<String, Vec<String>>,
+    /// The keys that hold a value: the system mailbox is made once its key holds one.
+    pub vault_valued: BTreeSet<String>,
     /// What each node was last given, by its role, as its record keeps it (D8): an AI's or an IO's
     /// config, a WF's definition. A run in place compares it with what its target gives.
     pub given: BTreeMap<String, Value>,
@@ -105,6 +115,9 @@ pub struct Observed {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepKind {
+    /// The ED's system mailbox made (`ed_mailbox_make`, docs/ed-system-mailbox-v1.md), its
+    /// password in the tenant's vault given to its IO: the birth's first step.
+    MakeMailbox,
     CreatePerson,
     SetDocument,
     /// Writes the node's assets that are not on disk.
@@ -487,6 +500,33 @@ fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observe
     }
 }
 
+/// The ED's system mailbox (docs/ed-system-mailbox-v1.md), the birth's first step, unless its key
+/// holds a value: SY.admin made it then, the password put with it. Never in a run in place: the
+/// mailbox is made once, at the birth.
+fn push_mailbox(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) {
+    let Some(mailbox) = desired.mailbox.as_ref().filter(|_| !desired.in_place) else {
+        return;
+    };
+    if observed.vault_valued.contains(&mailbox.credential_key) {
+        return;
+    }
+    steps.push(step(
+        StepKind::MakeMailbox,
+        "ed_mailbox_make".to_string(),
+        admin(
+            "ed_mailbox_make",
+            MOTHERBEE,
+            json!({
+                "tenant_id": desired.tenant_id,
+                "address": mailbox.address,
+                "credential_key": mailbox.credential_key,
+                "assigned_ilk": mailbox.assigned_ilk,
+            }),
+            MAILBOX_WAIT,
+        ),
+    ));
+}
+
 /// Whether the plan stops at a node: a WF compiled, to be read again, or one whose ILK is not
 /// known yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -733,6 +773,7 @@ pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
         steps.push(record_active());
         return steps;
     }
+    push_mailbox(&mut steps, desired, observed);
     push_person(&mut steps, desired, observed);
     if push_nodes(&mut steps, desired, observed) == Flow::Stop {
         return steps;
@@ -749,8 +790,8 @@ mod tests {
     use super::*;
     use crate::desired::desired_state;
     use crate::desired::tests::{
-        billing_record, founding_record, mailbox_record, AGENT, CONNECTOR, CONSCIOUS, MAILBOX,
-        PERSON,
+        billing_record, founding_record, mailbox_record, AGENT, CONNECTOR, CONSCIOUS, ED_MAILBOX,
+        ED_MAILBOX_KEY, MAILBOX, PERSON,
     };
     use crate::fixtures::{billing, billing_responsible, email_imap, plain_ed};
 
@@ -800,44 +841,84 @@ mod tests {
                 document_hash: Some("0123456789abcdef".to_string()),
                 ..IlkView::default()
             }),
-            nodes: BTreeMap::from([(
-                "conscious".to_string(),
-                NodeObserved {
-                    presence: NodePresence::Present("RUNNING".to_string()),
-                    ilk: Some(node_ilk(&desired.nodes[0], true)),
-                    status_ilk: None,
-                    person_confirmed: false,
-                },
-            )]),
+            nodes: BTreeMap::from([
+                (
+                    "conscious".to_string(),
+                    NodeObserved {
+                        presence: NodePresence::Present("RUNNING".to_string()),
+                        ilk: Some(node_ilk(&desired.nodes[0], true)),
+                        status_ilk: None,
+                        person_confirmed: false,
+                    },
+                ),
+                (
+                    "mailbox".to_string(),
+                    NodeObserved {
+                        presence: NodePresence::Present("RUNNING".to_string()),
+                        ilk: Some(IlkView {
+                            ilk_id: ED_MAILBOX.to_string(),
+                            ilk_type: "agent".to_string(),
+                            works_for: Some(PERSON.to_string()),
+                            work_role: Some("channel".to_string()),
+                            ..IlkView::default()
+                        }),
+                        status_ilk: None,
+                        person_confirmed: true,
+                    },
+                ),
+            ]),
             assets_present: definition
                 .assets()
                 .iter()
                 .map(|asset| asset.hash.clone())
                 .collect(),
-            vault_assigned: BTreeMap::new(),
+            vault_assigned: BTreeMap::from([(
+                ED_MAILBOX_KEY.to_string(),
+                vec![ED_MAILBOX.to_string()],
+            )]),
+            vault_valued: BTreeSet::from([ED_MAILBOX_KEY.to_string()]),
             given: BTreeMap::new(),
         }
     }
 
     #[test]
-    fn from_nothing_the_plain_ed_takes_its_seven_steps_in_order() {
+    fn from_nothing_the_plain_ed_takes_its_steps_in_order() {
         let desired = desired();
         let steps = build_steps(&desired, &Observed::default());
         assert_eq!(
             labels(&steps),
             [
+                "ed_mailbox_make",
                 "create_virtual_person",
                 "set_person_document",
                 "write_assets:conscious",
                 "run_node:conscious",
                 "set_ilk_works_for:conscious",
                 "set_ilk_definition:conscious",
+                "run_node:mailbox",
+                "set_ilk_works_for:mailbox",
+                "vault_assign:mailbox",
+                "check_person:mailbox",
                 "record_active",
             ]
         );
         let call = |n: usize| steps[n].call.clone().expect("an admin call");
-        // The ED is born with its email (docs/digital-executive-v1.md §61).
-        let create = call(0);
+        // Its system mailbox first, its password given to its IO at once
+        // (docs/ed-system-mailbox-v1.md).
+        let make = call(0);
+        assert_eq!(make.target, "motherbee");
+        assert_eq!(make.timeout, MAILBOX_WAIT);
+        assert_eq!(
+            make.params,
+            json!({
+                "tenant_id": desired.tenant_id,
+                "address": "laura@lab.test",
+                "credential_key": ED_MAILBOX_KEY,
+                "assigned_ilk": ED_MAILBOX,
+            })
+        );
+        // The ED is born with its mailbox's address.
+        let create = call(1);
         assert_eq!(create.target, "motherbee");
         assert_eq!(
             create.params,
@@ -849,16 +930,16 @@ mod tests {
                 "email": "laura@lab.test",
             })
         );
-        let document = call(1);
+        let document = call(2);
         assert_eq!(document.params["ilk_id"], json!(PERSON));
         assert_eq!(document.params["document"]["short_id"], json!("ed4qm7k2xa"));
         assert!(document.params["document"].get("channels").is_none());
-        let StepKind::WriteAssets { hashes, .. } = &steps[2].kind else {
+        let StepKind::WriteAssets { hashes, .. } = &steps[3].kind else {
             panic!("assets")
         };
         // Its role, its two handbooks and its personality.
         assert_eq!(hashes.len(), 4);
-        let run = call(3);
+        let run = call(4);
         assert_eq!(run.target, "worker1");
         assert_eq!(run.timeout, ACTION_WAIT);
         assert_eq!(
@@ -870,17 +951,44 @@ mod tests {
                 "runtime_version": "current",
                 "tenant_id": desired.tenant_id,
                 "ilk_id": CONSCIOUS,
-                "config": {"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"}, "speaks_as": PERSON},
+                "config": {
+                    "behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
+                    "speaks_as": PERSON,
+                    "system_mailbox": "IO.imap.ed4qm7k2xa.laura_lab.test@worker1"
+                },
             })
         );
         assert_eq!(
-            call(4).params,
+            call(5).params,
             json!({"ilk_id": CONSCIOUS, "works_for": PERSON, "work_role": "conscious"})
         );
-        assert_eq!(call(5).params["definition"]["skill_hashes"], json!([]));
-        assert!(steps[6].call.is_none());
-        // The conscious carries no person: only a channel IO does.
+        assert_eq!(call(6).params["definition"]["skill_hashes"], json!([]));
+        let io = call(7);
+        assert_eq!(
+            io.params["node_name"],
+            json!("IO.imap.ed4qm7k2xa.laura_lab.test@worker1")
+        );
+        assert_eq!(io.params["runtime"], json!("io.email.imap"));
+        assert_eq!(
+            call(8).params,
+            json!({"ilk_id": ED_MAILBOX, "works_for": PERSON, "work_role": "channel"})
+        );
+        // Given already by the making, assigned again alike: no resource type, nothing reserved.
+        assert_eq!(
+            call(9).params,
+            json!({"key": ED_MAILBOX_KEY, "tenant_id": desired.tenant_id, "assigned_ilks": [ED_MAILBOX]})
+        );
+        assert!(steps[10].call.is_none() && steps[11].call.is_none());
+        // The conscious carries no person: only a channel IO does, its mailbox's.
         assert!(!desired.nodes[0].carries_person());
+        assert!(desired.nodes[1].carries_person());
+        // Its mailbox made, its key holds a value: never made again, even with its IO not there.
+        let mut made = Observed::default();
+        made.vault_valued.insert(ED_MAILBOX_KEY.to_string());
+        assert_eq!(
+            labels(&build_steps(&desired, &made))[0],
+            "create_virtual_person"
+        );
     }
 
     #[test]
@@ -1058,6 +1166,10 @@ mod tests {
                 "run_node:conscious",
                 "set_ilk_works_for:conscious",
                 "set_ilk_definition:conscious",
+                "run_node:mailbox",
+                "set_ilk_works_for:mailbox",
+                "vault_assign:mailbox",
+                "check_person:mailbox",
                 "record_active",
             ]
         );
@@ -1065,6 +1177,8 @@ mod tests {
         let mut done = all_done(&desired);
         done.given
             .insert("conscious".to_string(), conscious.config.clone());
+        done.given
+            .insert("mailbox".to_string(), desired.nodes[1].config.clone());
         assert_eq!(labels(&build_steps(&desired, &done)), ["record_active"]);
 
         // Last given another model: its new config alone, live.

@@ -663,6 +663,11 @@ pub fn vault_key_is_valid(key: &str) -> bool {
 ///   exposure's enablement, which signs its links and sessions (docs/io-web-v2-stage-2-1.md §3.1).
 ///   Only SY.admin writes one: a key Cloud wrote first would hold its name (`KEY_TAKEN`), and
 ///   SY.admin could no longer enable the exposure.
+/// - `ed_mailbox:<ED short id>` ([`ED_MAILBOX_KEY_PREFIX`]) — the password of an ED's system
+///   mailbox (docs/ed-system-mailbox-v1.md §3), which SY.admin mints and writes at the ED's birth,
+///   assigned to the mailbox's IO; and `ed_mailbox_service` ([`ED_MAILBOX_SERVICE_KEY`]), SY.admin's
+///   own key to the mail server's service. A key Cloud wrote first would hold the name, and the ED
+///   could not be born.
 ///
 /// This is NOT a general vault ACL: only the Cloud-relay origin is bound, for writes and deletes
 /// alike (enforced SERVER-SIDE in SY.admin's `enforce_cloud_relay_content`, mirrored in SY.cloud
@@ -675,7 +680,21 @@ pub const CLOUD_RESERVED_VAULT_KEY_PREFIXES: &[&str] = &[
     "edge_fanout_verify:",
     "acme_account",
     WEB_EXPOSURE_KEY_PREFIX,
+    ED_MAILBOX_KEY_PREFIX,
+    ED_MAILBOX_SERVICE_KEY,
 ];
+
+/// The vault namespace of the EDs' system mailboxes' passwords (docs/ed-system-mailbox-v1.md §3):
+/// one key per ED, `ed_mailbox:<the ED's short id>`, in the ED's tenant, resource type `imap`,
+/// assigned to the ED's mailbox IO alone. SY.deploy names it at the order, SY.admin fills it at the
+/// birth's first step; Cloud may never write one ([`CLOUD_RESERVED_VAULT_KEY_PREFIXES`]). It stays
+/// when the ED is removed: only Cloud deletes a tenant's secrets, with the whole tenant.
+pub const ED_MAILBOX_KEY_PREFIX: &str = "ed_mailbox:";
+
+/// SY.admin's own key to the service on the EDs' mail server (docs/ed-system-mailbox-v1.md §2), in
+/// the root tenant: minted by SY.admin once, its SHA-256 registered on the mail server, never read
+/// through the admin API.
+pub const ED_MAILBOX_SERVICE_KEY: &str = "ed_mailbox_service";
 
 /// The vault namespace of SY.web's session keys (docs/io-web-v2-stage-2-1.md §3.1): two keys per
 /// exposure, one per slot, named by [`web_exposure_vault_key`]. At each enable SY.admin puts a new

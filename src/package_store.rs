@@ -1002,7 +1002,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/6.json");
+    const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/7.json");
 
     /// A temporary root, removed at the test's end.
     struct Root(PathBuf);
@@ -1142,7 +1142,7 @@ mod tests {
         assert_eq!(offered, files);
         assert_eq!(
             offered,
-            ["chat-slack/1.json", "email-imap/2.json", "plain-ed/6.json"]
+            ["chat-slack/1.json", "email-imap/2.json", "plain-ed/7.json"]
         );
     }
 

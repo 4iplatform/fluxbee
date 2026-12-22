@@ -180,6 +180,11 @@ pub mod fake {
         pub reserved: BTreeSet<String>,
         /// SY.wf-rules' workflows, by hive and name: their definition.
         pub workflows: BTreeMap<(String, String), Value>,
+        /// The domain of the EDs' system mailboxes SY.admin's configuration names; none, an
+        /// installation with no mail server (`ed_mailbox_status` answers not configured).
+        pub mail_domain: Option<String>,
+        /// The mailboxes the EDs' mail server holds: address -> the tenant whose ED's it is.
+        pub mailboxes: BTreeMap<String, String>,
         /// Every call, in order.
         pub calls: Vec<AdminCall>,
         /// Actions that answer no answer, as many times as named.
@@ -273,7 +278,7 @@ pub mod fake {
         /// The motherbee with one live worker, `worker1`, the tenant `pruebas` with an anthropic
         /// key, a mailbox's password and a CRM's key, and the runtimes current (the billing
         /// capability's connectors, `io.crm` and `io.erp`, a test's own); an io.email.imap that
-        /// connects at once.
+        /// connects at once; the EDs' mail server, `lab.test`'s.
         pub fn installation() -> Fake {
             let fake = Fake::default();
             {
@@ -322,6 +327,7 @@ pub mod fake {
                     "acme-crm".to_string(),
                     (TENANT.to_string(), "api_key".to_string(), None, Vec::new()),
                 );
+                state.mail_domain = Some(crate::fixtures::MAIL_DOMAIN.to_string());
                 state.retire_marks = true;
                 state.now_ms = 1_700_000_000_000;
             }
@@ -336,7 +342,12 @@ pub mod fake {
         pub fn writes(&self) -> Vec<String> {
             self.calls()
                 .into_iter()
-                .filter(|call| !matches!(call.action.as_str(), "get_node_status" | "vault_list"))
+                .filter(|call| {
+                    !matches!(
+                        call.action.as_str(),
+                        "get_node_status" | "vault_list" | "ed_mailbox_status"
+                    )
+                })
                 .map(|call| {
                     let what = call
                         .params
@@ -344,6 +355,7 @@ pub mod fake {
                         .or_else(|| call.params.get("workflow_name"))
                         .or_else(|| call.params.get("ilk_id"))
                         .or_else(|| call.params.get("key"))
+                        .or_else(|| call.params.get("address"))
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
@@ -888,6 +900,49 @@ pub mod fake {
                         "wf_node": {"node_name": node_name, "action": "deleted", "status": "ok"},
                         "packages_left": []
                     }))
+                }
+                // As SY.admin's ed_mailbox actions (docs/ed-system-mailbox-v1.md §3): the mail
+                // server's data from its configuration; a mailbox made on the server, its password
+                // put in the ED's key with a value, assigned to its IO alone; a name the server
+                // holds is MAILBOX_TAKEN, and nothing is made.
+                "ed_mailbox_status" => match state.mail_domain.clone() {
+                    Some(domain) => AdminOutcome::Ok(json!({
+                        "status": "ok",
+                        "configured": true,
+                        "domain": domain,
+                        "server": crate::fixtures::mail_server(),
+                    })),
+                    None => AdminOutcome::Ok(json!({"status": "ok", "configured": false})),
+                },
+                "ed_mailbox_make" => {
+                    let address = text("address");
+                    let Some(domain) = state.mail_domain.clone() else {
+                        return refused("MAILBOX_NOT_CONFIGURED");
+                    };
+                    if !address.ends_with(&format!("@{domain}")) {
+                        return refused("MAILBOX_DOMAIN_CHANGED");
+                    }
+                    if state.mailboxes.contains_key(&address) {
+                        return refused("MAILBOX_TAKEN");
+                    }
+                    let tenant = text("tenant_id");
+                    let key = text("credential_key");
+                    state.mailboxes.insert(address.clone(), tenant.clone());
+                    state.secrets.insert(
+                        key.clone(),
+                        (tenant, "imap".to_string(), None, vec![text("assigned_ilk")]),
+                    );
+                    state.reserved.remove(&key);
+                    AdminOutcome::Ok(
+                        json!({"status": "ok", "address": address, "credential_key": key}),
+                    )
+                }
+                "ed_mailbox_delete" => {
+                    let address = text("address");
+                    match state.mailboxes.remove(&address) {
+                        Some(_) => AdminOutcome::Ok(json!({"status": "ok", "address": address})),
+                        None => refused("MAILBOX_NOT_FOUND"),
+                    }
                 }
                 "delete_ilk" => {
                     let ilk_id = text("ilk_id");

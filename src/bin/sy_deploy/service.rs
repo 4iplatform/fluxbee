@@ -27,12 +27,13 @@
 //! withdrawn or gone), and its blanks (§3.4, D5). It runs in place as an upgrade does, and its
 //! checks run again.
 //!
-//! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
-//! executive's order makes the ED alone, its person born with the email of the blank its person
-//! names (a blank of type email). Every connection, the email's too, is a later order into the
-//! ED's grouping, as a capability of one ED is (stage 4 §2.4); an email connection carries the
-//! ED's email. The ED's email and a connection's address are checked before anything against
-//! SY.deploy's own deployments (`ADDRESS_TAKEN`). SY.deploy reads no address in identity
+//! An ED is born with its system mailbox (docs/ed-system-mailbox-v1.md): an executive's order
+//! makes the ED, its mailbox at the installation's mail domain and the IO that reads it, its
+//! person born with that address. Every connection is a later order into the ED's grouping, as a
+//! capability of one ED is (stage 4 §2.4); an email connection is a customer's own mailbox, one
+//! per address, as many as the ED has (FINDINGS A-516). The IO an address names carries it in its
+//! node's name (`ids::node_name`). The ED's email and a connection's address are checked before
+//! anything against SY.deploy's own deployments (`ADDRESS_TAKEN`). SY.deploy reads no address in identity
 //! (docs/ich-and-identifiers-v1.md §5.6): SY.identity, which holds every person's identifiers,
 //! answers for the rest. At a birth, `create_virtual_person` refuses an email somebody holds, and
 //! the run fails at that step with identity's code; for a connection, identity refuses the address
@@ -57,14 +58,16 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
+use fluxbee_sdk::vault::ED_MAILBOX_KEY_PREFIX;
 use json_router::agent_assets::sha256_hex;
 use json_router::package_store::PackageStores;
 
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
-    compare_versions, connection_address, key_requirements, parse_package, person_blanks,
-    person_email, template_blanks, without_nulls, Offer, Package, PackageKind, ParsedPackage,
-    FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
+    compare_versions, connection_address, key_requirements, mailbox_name, parse_package,
+    person_blanks, template_blanks, without_nulls, NodeSpec, Offer, Package, PackageKind,
+    ParsedPackage, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, RUNTIME_VERSION_CURRENT,
+    WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -72,8 +75,8 @@ use crate::ids;
 use crate::steps::MOTHERBEE;
 use crate::store::{
     DeploymentRecord, DeploymentState, DeploymentVersion, GroupingRef, RecordAssets,
-    RecordConnection, RecordNode, Removal, RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_ROLLBACK,
-    HOW_UPGRADE,
+    RecordConnection, RecordMailbox, RecordNode, Removal, RunTarget, SourceRef, Store, HOW_DEPLOY,
+    HOW_ROLLBACK, HOW_UPGRADE,
 };
 use crate::tree::assemble_tree;
 use crate::world::{
@@ -103,14 +106,17 @@ pub const HIVE_UNAVAILABLE: &str = "HIVE_UNAVAILABLE";
 pub const RUNTIME_NOT_AVAILABLE: &str = "RUNTIME_NOT_AVAILABLE";
 pub const BUSY: &str = "BUSY";
 pub const DEPLOYMENT_NOT_REMOVABLE: &str = "DEPLOYMENT_NOT_REMOVABLE";
-/// An address's and a connection's codes (docs/digital-executive-v1-stage-4.md §2.4,
-/// docs/digital-executive-v1.md §61): an address another deployment holds (the email an ED is born
-/// with, a connection's address), in SY.deploy's own records, which are all it checks
-/// (docs/ich-and-identifiers-v1.md §5.6); a second email connection of one ED; an email connection
-/// of an ED that carries another email than the ED's.
+/// An address another deployment holds (docs/digital-executive-v1-stage-4.md §2.4,
+/// docs/digital-executive-v1.md §61: the system mailbox an ED is born with, a connection's
+/// address, the same ED's included), in SY.deploy's own records, which are all it checks
+/// (docs/ich-and-identifiers-v1.md §5.6); the ED's own system mailbox named as one of its
+/// connections; or an address whose node's name another deployment of the ED holds (FINDINGS
+/// A-516). An ED holds as many email connections as it has mailboxes, each its own node.
 pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
-pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
-pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
+/// An executive's order in an installation whose SY.admin names no mail server for the EDs'
+/// system mailboxes (docs/ed-system-mailbox-v1.md §3): an ED is always born with one, so none is
+/// born there. Not retryable: the installation's configuration brings it.
+pub const MAILBOX_NOT_CONFIGURED: &str = "MAILBOX_NOT_CONFIGURED";
 /// A connection's own credential named by a key the tenant holds of another resource type
 /// (docs/io/io-email-imap-v1.md §4): SY.vault's code for the same fact, at the order.
 pub const RESOURCE_TYPE_MISMATCH: &str = "RESOURCE_TYPE_MISMATCH";
@@ -442,13 +448,13 @@ fn same_part(record: &DeploymentRecord, package: &Package) -> Result<(), Value> 
 }
 
 /// An executive's person as identity holds it (D4): no blank that goes into it (its names, its
-/// email, its document's) changes in a version, since the ED's information is edited in identity
-/// (docs/digital-executive-v1-cloud-asks.md §1).
+/// system mailbox's name, its document's) changes in a version, since the ED's information is
+/// edited in identity (docs/digital-executive-v1-cloud-asks.md §1).
 fn person_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> Result<(), Value> {
-    let Some(founds) = &package.founds else {
+    if package.founds.is_none() {
         return Ok(());
-    };
-    match person_blanks(founds)
+    }
+    match person_blanks(package)
         .into_iter()
         .find(|path| blank_value(blanks, path) != blank_value(&record.blanks, path))
     {
@@ -521,6 +527,32 @@ fn personality_built_alike(
             ),
         )),
         None => Ok(()),
+    }
+}
+
+/// A node's name in a deployment (`ids::node_name`): the address names the node its package says
+/// (`Package::addressed_role`), the system mailbox's IO or an addressed connection's, so each
+/// mailbox of an ED runs its own node (FINDINGS A-516); every other node takes the name its short
+/// id gives.
+fn node_name_of(
+    package: &Package,
+    node: &NodeSpec,
+    short_id: &str,
+    address: Option<&str>,
+    hive: &str,
+) -> String {
+    let address = address.filter(|_| package.addressed_role() == Some(node.role.as_str()));
+    ids::node_name(&node.kind, node.middle.as_deref(), short_id, address, hive)
+}
+
+/// The address a deployment holds that names a node: its ED's system mailbox's, or its
+/// connection's; `None` for any other, and for a connection that learns its address once
+/// connected.
+fn record_address(record: &DeploymentRecord) -> Option<&str> {
+    match (&record.mailbox, &record.connection) {
+        (Some(mailbox), _) => Some(mailbox.address.as_str()),
+        (None, Some(connection)) => connection.address.as_deref(),
+        (None, None) => None,
     }
 }
 
@@ -1247,28 +1279,18 @@ impl Deployer {
                     let held = |record: &&DeploymentRecord| {
                         record.grouping_key() == existing.grouping.short_id && record.holds()
                     };
-                    // An ED holds one email connection in this stage (stage 4 §2.4).
-                    if package
+                    // A package runs once in a grouping; a connection whose order carries its
+                    // address runs again with another one, each mailbox its own node (FINDINGS
+                    // A-516), and the same address is the address check's (`ADDRESS_TAKEN`).
+                    let again_by_address = package
                         .connection
                         .as_ref()
-                        .is_some_and(|connection| connection.family == FAMILY_EMAIL)
-                        && inner.records.values().filter(held).any(|record| {
-                            record
-                                .connection
-                                .as_ref()
-                                .is_some_and(|connection| connection.family == FAMILY_EMAIL)
-                        })
-                    {
-                        return Err(error_answer(
-                            ONE_EMAIL_PER_ED,
-                            "the ED holds an email connection: one in this stage",
-                        ));
-                    }
+                        .is_some_and(|connection| connection.address.is_some());
                     if let Some(running) = inner
                         .records
                         .values()
                         .filter(held)
-                        .find(|record| record.source.id == package.id)
+                        .find(|record| record.source.id == package.id && !again_by_address)
                     {
                         return Err(error_answer(
                             INVALID_REQUEST,
@@ -1310,14 +1332,29 @@ impl Deployer {
         // The keys: each agent's provider key, and each credential the blanks name.
         self.check_keys(&tenant_id, &part).await?;
 
-        // The address: the email an ED is born with, or a connection's; free in SY.deploy's
-        // deployments (identity answers for whoever else holds it, at the step that writes it); an
-        // email connection carries its ED's email.
+        // The system mailbox an ED is born with: its name as Cloud gives it, at the installation's
+        // mail domain (docs/ed-system-mailbox-v1.md §1.6).
+        let mailbox = self.order_mailbox(&part).await?;
+        if let Some(mailbox) = &mailbox {
+            ed_email = Some(mailbox.address.clone());
+        }
+
+        // The address: the system mailbox an ED is born with, or a connection's; free in
+        // SY.deploy's deployments (identity answers for whoever else holds it, at the step that
+        // writes it); an email connection of an ED carries another address than its system
+        // mailbox's.
         let ed = grouping.as_ref().map(|grouping| grouping.id.clone());
-        let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref())?;
+        let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref(), None)?;
 
         // The ids: minted, and held by no SHM entry and no record.
-        let (deployment_id, grouping, nodes) = self.mint_ids(&part, &hive, grouping, &tenant_id)?;
+        let (deployment_id, grouping, nodes) =
+            self.mint_ids(&part, &hive, grouping, &tenant_id, address.as_deref())?;
+        // The mailbox's password: its ED's key in the vault, named by the ED's short id, which
+        // SY.admin fills at the birth's first step, assigned to the mailbox's IO already.
+        let mailbox = mailbox.map(|mailbox| RecordMailbox {
+            credential_key: format!("{ED_MAILBOX_KEY_PREFIX}{}", grouping.short_id),
+            ..mailbox
+        });
         let now = self.world.now_ms();
         let founding = package.founds.is_some();
         let (email, connection) = match (founding, &package.connection, address) {
@@ -1345,6 +1382,7 @@ impl Deployer {
             },
             founding,
             email,
+            mailbox,
             connection,
             connection_check: None,
             blanks: part.blanks.clone(),
@@ -1504,31 +1542,34 @@ impl Deployer {
     }
 
     /// The address an order holds, before anything (stage 4 §2.4, docs/digital-executive-v1.md
-    /// §61): an executive's, the email its ED is born with (the blank of type email its person
-    /// names); a connection's, its address, and an email connection of an ED carries the email the
-    /// ED was born with (`ADDRESS_NOT_THE_EDS`). One rule for both, in SY.deploy's own records: no
-    /// other deployment that holds one has the address in its family, nor another ED as its email
-    /// (`ADDRESS_TAKEN`). Who else holds it is identity's to say, never read here
-    /// (docs/ich-and-identifiers-v1.md §5.6): at a birth `create_virtual_person` refuses it, and
-    /// identity keeps a connection's address unique when its IO registers the channel (FINDINGS
-    /// A-512). `ed` is the ED a connection is for, whose own holding is no other's; none at a
-    /// birth. The address, for the record; `None` for a package that holds none, as a connection
-    /// whose channel learns it once connected.
+    /// §61, docs/ed-system-mailbox-v1.md §1.8): an executive's, the system mailbox its ED is born
+    /// with (`ed_email`: its name at the installation's mail domain); a connection's, its address,
+    /// and an email connection of an ED carries another than the ED's system mailbox
+    /// (`ADDRESS_TAKEN`: the customer's own mailbox). One rule for both, in SY.deploy's own
+    /// records: no other deployment that holds one has the address in its family, nor another ED
+    /// as its system mailbox (`ADDRESS_TAKEN`). Who else holds it is identity's to say, never read
+    /// here (docs/ich-and-identifiers-v1.md §5.6): at a birth `create_virtual_person` refuses it,
+    /// and identity keeps a connection's address unique when its IO registers the channel
+    /// (FINDINGS A-512). `ed` is the ED a connection is for, whose system mailbox is no other's;
+    /// none at a birth. A connection's address is checked against every other deployment, the
+    /// same ED's too, since an ED holds several mailboxes (FINDINGS A-516); `own` is the
+    /// deployment a version goes to in place, which holds its own. `ed_email` is that ED's system
+    /// mailbox, or the one the order's executive is born with. The address, for the record and
+    /// for its node's name; `None` for a package that holds none, as a connection whose channel
+    /// learns it once connected.
     fn check_address(
         &self,
         part: &Part,
         ed: Option<&str>,
         ed_email: Option<&str>,
+        own: Option<&str>,
     ) -> Result<Option<String>, Value> {
         let package = &part.parsed.package;
         let (family, address) = if package.founds.is_some() {
-            let email = person_email(package, &part.blanks).ok_or_else(|| {
-                error_answer(
-                    BLANK_INVALID,
-                    "the blank that holds the ED's email is not filled",
-                )
+            let email = ed_email.ok_or_else(|| {
+                error_answer(INVALID_REQUEST, "the ED's system mailbox names no address")
             })?;
-            (FAMILY_EMAIL, email)
+            (FAMILY_EMAIL, email.to_string())
         } else if let Some(connection) = &package.connection {
             if connection.address.is_none() {
                 return Ok(None);
@@ -1540,11 +1581,11 @@ impl Deployer {
                 )
             })?;
             if connection.family == FAMILY_EMAIL
-                && ed_email.is_some_and(|ed_email| !address.eq_ignore_ascii_case(ed_email))
+                && ed_email.is_some_and(|ed_email| address.eq_ignore_ascii_case(ed_email))
             {
                 return Err(error_answer(
-                    ADDRESS_NOT_THE_EDS,
-                    "an email connection of an ED carries the email that identifies it",
+                    ADDRESS_TAKEN,
+                    "that address is the ED's system mailbox, which its own IO reads: an email connection of the ED carries another",
                 ));
             }
             (connection.family.as_str(), address)
@@ -1557,7 +1598,7 @@ impl Deployer {
             inner
                 .records
                 .values()
-                .filter(|record| record.holds())
+                .filter(|record| record.holds() && Some(record.deployment_id.as_str()) != own)
                 .any(|record| {
                     let as_connection = record.connection.as_ref().is_some_and(|held| {
                         held.family == family
@@ -1572,7 +1613,7 @@ impl Deployer {
                             .email
                             .as_deref()
                             .is_some_and(|held| held.eq_ignore_ascii_case(&address));
-                    (as_connection && Some(record.grouping.id.as_str()) != ed) || as_an_eds_email
+                    as_connection || as_an_eds_email
                 })
         };
         if held_by_a_deployment {
@@ -1582,6 +1623,73 @@ impl Deployer {
             ));
         }
         Ok(Some(address))
+    }
+
+    /// The system mailbox an executive's order names (docs/ed-system-mailbox-v1.md §1.6, §3): its
+    /// name as its blank holds it, Cloud's, taken as given, at the domain of the mail server the
+    /// installation's SY.admin names (`ed_mailbox_status`, from its configuration), whose data the
+    /// record keeps for the mailbox's IO, so a run computes the same. Its credential key is named
+    /// once the order's ids are minted. `None` for a package with no mailbox. An installation with
+    /// no mail server refuses an executive (`MAILBOX_NOT_CONFIGURED`); a SY.admin that does not
+    /// answer refuses it for now (`BUSY`). Whether the mail server takes the name is its own to
+    /// say, at the birth's first step.
+    async fn order_mailbox(&self, part: &Part) -> Result<Option<RecordMailbox>, Value> {
+        let package = &part.parsed.package;
+        if package.mailbox.is_none() {
+            return Ok(None);
+        }
+        let name = mailbox_name(package, &part.blanks).ok_or_else(|| {
+            error_answer(
+                BLANK_INVALID,
+                "the blank that holds the name of the ED's system mailbox is not filled",
+            )
+        })?;
+        let call = AdminCall {
+            action: "ed_mailbox_status".to_string(),
+            target: MOTHERBEE.to_string(),
+            params: json!({}),
+            timeout: self.timings.check_call,
+        };
+        let status = match self.admin.call(&call).await {
+            AdminOutcome::Ok(payload) => payload,
+            AdminOutcome::Refused { code, detail, .. } => {
+                return Err(error_answer(
+                    BUSY,
+                    format!("the mail server's data could not be read through SY.admin's ed_mailbox_status: {code}: {detail}"),
+                ))
+            }
+            AdminOutcome::Unanswered(why) => {
+                return Err(error_answer(
+                    BUSY,
+                    format!("the mail server's data could not be read through SY.admin's ed_mailbox_status: {why}"),
+                ))
+            }
+        };
+        let server = &status["server"];
+        let named = |field: &str| {
+            server[field]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        };
+        let domain = status["domain"]
+            .as_str()
+            .map(str::trim)
+            .filter(|domain| !domain.is_empty());
+        let configured = status["configured"].as_bool() == Some(true)
+            && named("imap_host")
+            && named("smtp_host");
+        let (true, Some(domain)) = (configured, domain) else {
+            return Err(error_answer(
+                MAILBOX_NOT_CONFIGURED,
+                "this installation names no mail server for the EDs' system mailboxes (SY.admin's ed_mailbox configuration), and an ED is born with one",
+            ));
+        };
+        Ok(Some(RecordMailbox {
+            address: format!("{name}@{}", domain.to_ascii_lowercase()),
+            name,
+            credential_key: String::new(),
+            server: server.clone(),
+        }))
     }
 
     /// An ED's grouping a capability or a connection goes into: its founding deployment, active,
@@ -1960,6 +2068,7 @@ impl Deployer {
         hive: &str,
         grouping: Option<GroupingRef>,
         tenant_id: &str,
+        address: Option<&str>,
     ) -> Result<(String, GroupingRef, Vec<RecordNode>), Value> {
         let ilks = self.world.identity().map_err(|err| {
             error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
@@ -2070,12 +2179,7 @@ impl Deployer {
                 .nodes
                 .iter()
                 .map(|node| {
-                    let node_name = ids::node_name(
-                        &node.kind,
-                        node.middle.as_deref(),
-                        &grouping.short_id,
-                        hive,
-                    );
+                    let node_name = node_name_of(package, node, &grouping.short_id, address, hive);
                     // A name only removed deployments of the grouping left takes back the ILK of
                     // the newest one's node (FINDINGS A-373); a WF's whose ILK was never known has
                     // none to take back.
@@ -2125,7 +2229,34 @@ impl Deployer {
                         recorded_names.contains(&node.node_name)
                     }
             });
+            // An address too long for its node's name: identity holds a node's name in 128
+            // bytes, and only the address grows a name (its short id's length is fixed).
+            if let Some(long) = nodes
+                .iter()
+                .find(|node| node.node_name.len() > ids::NODE_NAME_MAX_BYTES)
+            {
+                return Err(error_answer(
+                    BLANK_INVALID,
+                    format!(
+                        "the address names its node {}, of {} bytes, past the {} a node's name holds: a shorter address is needed",
+                        long.node_name,
+                        long.node_name.len(),
+                        ids::NODE_NAME_MAX_BYTES
+                    ),
+                ));
+            }
             if let Some(taken) = taken {
+                // Another mailbox of the ED whose address gives the same name (they differ only
+                // in characters a name turns into `-`, FINDINGS A-516).
+                if fixed && package.addressed_role() == Some(taken.role.as_str()) {
+                    return Err(error_answer(
+                        ADDRESS_TAKEN,
+                        format!(
+                            "the address names its node {}, which another deployment of the ED holds: an address's characters a node name does not take turn into '-', so a different address is needed",
+                            taken.node_name
+                        ),
+                    ));
+                }
                 if fixed {
                     return Err(error_answer(
                         INVALID_REQUEST,
@@ -2523,7 +2654,12 @@ impl Deployer {
         self.check_keys(&record.tenant_id, &part).await?;
         // An ED's email stays its own; a connection's address is checked as a new one's.
         let ed_email = self.ed_email(&record);
-        self.check_address(&part, Some(&record.grouping.id), ed_email.as_deref())?;
+        self.check_address(
+            &part,
+            Some(&record.grouping.id),
+            ed_email.as_deref(),
+            Some(&record.deployment_id),
+        )?;
         let now = self.world.now_ms();
         let mut next = record.clone();
         next.nodes = nodes;
@@ -2616,11 +2752,14 @@ impl Deployer {
         })?;
         let mut nodes = record.nodes.clone();
         let mut added = 0;
+        // The address a version keeps (`address_kept`), which names its node.
+        let address = record_address(record);
         for node in &package.nodes {
-            let node_name = ids::node_name(
-                &node.kind,
-                node.middle.as_deref(),
+            let node_name = node_name_of(
+                package,
+                node,
                 &record.grouping.short_id,
+                address,
                 &record.hive,
             );
             let runtime = match ids::workflow_name(&node_name) {

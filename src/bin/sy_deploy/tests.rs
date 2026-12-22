@@ -21,8 +21,8 @@ use json_router::package_store::{
 use json_router::solution_package::{parse_package_value, rfc3339_utc};
 
 use crate::fixtures::{
-    billing_blanks, billing_responsible_value, billing_value, ed_blanks, email_imap_value,
-    email_other_value, every_ed_value, mailbox_blanks, plain_ed, plain_ed_value,
+    billing_blanks, billing_responsible_value, billing_value, chat_slack_value, ed_blanks,
+    email_imap_value, every_ed_value, mailbox_blanks, plain_ed, plain_ed_value,
 };
 use crate::service::{Deployer, Job, Timings};
 use crate::steps::NodePresence;
@@ -70,7 +70,7 @@ fn open_empty(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::Unbounde
     (deployer, rx)
 }
 
-/// SY.deploy started on an installation that ships plain-ed 6, and the connection email-imap 2,
+/// SY.deploy started on an installation that ships plain-ed 7, and the connection email-imap 2,
 /// io.email.imap's mailbox.
 async fn open(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::UnboundedReceiver<Job>) {
     ship(store, plain_ed_value());
@@ -112,8 +112,12 @@ fn cloud(tenant: &str) -> Value {
     json!({"by": "cloud", "tenant_id": tenant})
 }
 
-/// The ED's email, on the lab's mail server.
+/// The ED's system mailbox, on the fake's mail server (`lab.test`'s), named `laura` by Cloud.
 const LAURA: &str = "laura@lab.test";
+
+/// A customer's own mailbox, an email connection of the ED: never its system mailbox
+/// (docs/ed-system-mailbox-v1.md §1.8).
+const LAURA_MAIL: &str = "laura@acme.test";
 
 /// An email-imap connection with its mailbox at `address`.
 fn mailbox(address: &str) -> Value {
@@ -145,20 +149,20 @@ fn add_secret(fake: &Fake, key: &str, resource_type: &str) {
     );
 }
 
-/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 6 with the ED's
-/// email, which Cloud proved the user holds, and no connector.
+/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 7 with its system
+/// mailbox's name, the part of `email` before the `@` (the fake's mail domain is `lab.test`).
 fn birth(key: &str, email: &str) -> Value {
     json!({
         "tenant_id": TENANT,
         "request_key": key,
-        "source": {"id": "plain-ed", "version": "6"},
+        "source": {"id": "plain-ed", "version": "7"},
         "grouping": {"kind": "ed"},
         "blanks": ed_blanks(email),
         "_caller": cloud(TENANT),
     })
 }
 
-/// An ED's birth with its email `LAURA`.
+/// An ED's birth with its system mailbox `LAURA`.
 fn order(key: &str) -> Value {
     birth(key, LAURA)
 }
@@ -179,13 +183,34 @@ fn code(answer: &Value) -> &str {
     answer["error_code"].as_str().unwrap_or("")
 }
 
-/// A birth's writes, from nothing: the ED with its email, its document, and its conscious.
-const BIRTH_WRITES: [&str; 5] = [
+/// A birth's writes, from nothing: its system mailbox first, the ED with its address, its
+/// document, its conscious, and the mailbox's IO with its key (docs/ed-system-mailbox-v1.md §3).
+const BIRTH_WRITES: [&str; 9] = [
+    "ed_mailbox_make laura@lab.test",
     "create_virtual_person",
     "set_person_document",
     "run_node AI.",
     "set_ilk_works_for",
     "set_ilk_definition",
+    "run_node IO.imap.",
+    "set_ilk_works_for",
+    "vault_assign ed_mailbox:",
+];
+
+/// A birth's steps, from nothing, as its progress names them.
+const BIRTH_STEPS: [&str; 12] = [
+    "ed_mailbox_make",
+    "create_virtual_person",
+    "set_person_document",
+    "write_assets:conscious",
+    "run_node:conscious",
+    "set_ilk_works_for:conscious",
+    "set_ilk_definition:conscious",
+    "run_node:mailbox",
+    "set_ilk_works_for:mailbox",
+    "vault_assign:mailbox",
+    "check_person:mailbox",
+    "record_active",
 ];
 
 /// A mailbox's writes when it is added: its IO and its key (its connection is read in between, a
@@ -232,7 +257,7 @@ fn record_of(deployer: &Deployer, answer: &Value) -> DeploymentRecord {
         .expect("its record")
 }
 
-/// The plain ED born with its email `LAURA`, active: its order's answer.
+/// The plain ED born with its system mailbox `LAURA`, active: its order's answer.
 async fn born(deployer: &Deployer, rx: &mut mpsc::UnboundedReceiver<Job>, key: &str) -> Value {
     born_as(deployer, rx, key, LAURA).await
 }
@@ -254,7 +279,8 @@ async fn born_as(
     answer
 }
 
-/// The mailbox at the ED's email added to the ED `ed` names (a birth's answer), active: its record.
+/// The customer's mailbox `LAURA_MAIL` added to the ED `ed` names (a birth's answer), active: its
+/// record.
 async fn with_mailbox(
     deployer: &Deployer,
     rx: &mut mpsc::UnboundedReceiver<Job>,
@@ -266,7 +292,7 @@ async fn with_mailbox(
         .handle(
             "command",
             "cd_deploy",
-            connection_order(key, &mailbox(LAURA), short_id),
+            connection_order(key, &mailbox(LAURA_MAIL), short_id),
         )
         .await;
     assert_eq!(answer["accepted"], json!(true), "{answer}");
@@ -276,7 +302,7 @@ async fn with_mailbox(
     record
 }
 
-/// The plain ED born, then its mailbox added: the birth's answer and the mailbox's record.
+/// The plain ED born, then a customer's mailbox added: the birth's answer and the mailbox's record.
 async fn born_with_mailbox(
     deployer: &Deployer,
     rx: &mut mpsc::UnboundedReceiver<Job>,
@@ -287,10 +313,10 @@ async fn born_with_mailbox(
     (ed, mailbox)
 }
 
-// --- an ED born with its email, its mailbox added later -----------------------------------------
+// --- an ED born with its system mailbox, a customer's mailbox added later ------------------------
 
 #[tokio::test]
-async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_later() {
+async fn an_ed_is_born_with_its_system_mailbox_and_a_customer_s_mailbox_is_added_later() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
@@ -300,7 +326,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     assert_eq!(answer["status"], json!("ok"), "{answer}");
     assert_eq!(answer["accepted"], json!(true));
     assert_eq!(answer["state"], json!("deploying"));
-    assert_eq!(answer["source"]["version"], json!("6"));
+    assert_eq!(answer["source"]["version"], json!("7"));
     assert_eq!(answer["email"], json!(LAURA));
     assert!(answer.get("connections").is_none(), "{answer}");
     let short_id = answer["grouping"]["short_id"]
@@ -312,11 +338,17 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         .as_str()
         .expect("the ED")
         .to_string();
-    // One grouping, one deployment: the executive's, founding, with the ED's email.
+    // One grouping, one deployment: the executive's, founding, with its system mailbox, its
+    // address the ED's email, its key the ED's, and the server's data SY.admin named.
     let founding = record_of(&deployer, &answer);
     assert!(founding.founding && founding.connection.is_none());
     assert_eq!(founding.email.as_deref(), Some(LAURA));
-    assert_eq!(founding.nodes.len(), 1);
+    let system = founding.mailbox.clone().expect("its system mailbox");
+    assert_eq!(system.name, "laura");
+    assert_eq!(system.address, LAURA);
+    assert_eq!(system.credential_key, format!("ed_mailbox:{short_id}"));
+    assert_eq!(system.server, crate::fixtures::mail_server());
+    assert_eq!(founding.nodes.len(), 2);
     assert_eq!(lock_records(&deployer), 1);
     // Journaled before any step; the checks wrote nothing.
     let journal = store.read_journal(&founding.deployment_id);
@@ -346,16 +378,39 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         let state = fake.state.lock().expect("fake");
         let ed = &state.ilks[&person];
         assert!(ed.is_virtual && ed.tenant_id == TENANT);
-        // The ED's email in identity, its own identifier in the installation's scope, no IO yet.
+        // The ED's address in identity, its own identifier in the installation's scope.
         assert!(state.identifiers.iter().any(|held| held.ilk_id == person
             && held.id_type == "email"
             && held.identifier == LAURA
             && held.scope == fluxbee_sdk::identity::INSTALLATION_SCOPE));
-        // The document lists no channels; no IO runs.
+        // The document lists no channels; its conscious and its mailbox's IO run.
         let document = state.documents.values().next().expect("the ED's document");
         assert!(document.get("channels").is_none(), "{document}");
         assert_eq!(document["short_id"], json!(short_id));
-        assert_eq!(state.nodes.len(), 1);
+        assert_eq!(state.nodes.len(), 2);
+        // The mailbox on the server, its password in the ED's key, assigned to its IO alone.
+        assert_eq!(state.mailboxes.get(LAURA), Some(&TENANT.to_string()));
+        // Named by its address (FINDINGS A-516), as any mailbox's IO.
+        let io = &state.nodes[&format!("IO.imap.{short_id}.laura_lab.test@worker1")];
+        assert_eq!(io.runtime, "io.email.imap");
+        assert_eq!(io.config["email"]["address"], json!(LAURA));
+        assert_eq!(
+            io.config["email"]["password"],
+            json!({"type": "vault_ref", "resource_type": "imap", "key": system.credential_key})
+        );
+        assert_eq!(
+            state.secrets[&system.credential_key],
+            (
+                TENANT.to_string(),
+                "imap".to_string(),
+                None,
+                vec![io.ilk_id.clone()]
+            )
+        );
+        assert!(!state.reserved.contains(&system.credential_key));
+        let channel = &state.ilks[&io.ilk_id];
+        assert_eq!(channel.works_for.as_deref(), Some(person.as_str()));
+        assert_eq!(channel.work_role.as_deref(), Some("channel"));
     }
     let got = deployer
         .handle(
@@ -366,15 +421,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         .await;
     assert_eq!(
         progress_steps(&deployer, &founding.deployment_id).await,
-        [
-            "create_virtual_person",
-            "set_person_document",
-            "write_assets:conscious",
-            "run_node:conscious",
-            "set_ilk_works_for:conscious",
-            "set_ilk_definition:conscious",
-            "record_active",
-        ],
+        BIRTH_STEPS,
         "{got}"
     );
     assert_eq!(got["deployment"]["email"], json!(LAURA));
@@ -382,25 +429,25 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     assert!(got["deployment"].get("request_hash").is_none());
 
     // A connection of one ED names its ED, one there is.
-    let mut nameless = connection_order("cloud-ed-1-mail-0", &mailbox(LAURA), &short_id);
+    let mut nameless = connection_order("cloud-ed-1-mail-0", &mailbox(LAURA_MAIL), &short_id);
     nameless["grouping"] = json!({"kind": "ed"});
     assert_eq!(
         code(&deployer.handle("command", "cd_deploy", nameless).await),
         "INVALID_REQUEST"
     );
-    let nowhere = connection_order("cloud-ed-1-mail-0", &mailbox(LAURA), "ed5aaaaaaa");
+    let nowhere = connection_order("cloud-ed-1-mail-0", &mailbox(LAURA_MAIL), "ed5aaaaaaa");
     assert_eq!(
         code(&deployer.handle("command", "cd_deploy", nowhere).await),
         "NOT_FOUND"
     );
 
-    // Its mailbox, a later order into its grouping, with the ED's email.
+    // A customer's mailbox, a later order into its grouping, with its own address.
     fake.clear_calls();
     let added = deployer
         .handle(
             "command",
             "cd_deploy",
-            connection_order("cloud-ed-1-mail", &mailbox(LAURA), &short_id),
+            connection_order("cloud-ed-1-mail", &mailbox(LAURA_MAIL), &short_id),
         )
         .await;
     assert_eq!(added["accepted"], json!(true), "{added}");
@@ -415,7 +462,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     assert_eq!(connection.source.id, "email-imap");
     assert_eq!(
         connection.nodes[0].node_name,
-        format!("IO.imap.{short_id}@worker1")
+        format!("IO.imap.{short_id}.laura_acme.test@worker1")
     );
     assert_eq!(connection.vault[0].key, "acme-laura-imap");
     drain(&deployer, &mut rx).await;
@@ -461,7 +508,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
                     "person_ilk": person,
                 },
                 "email": {
-                    "address": LAURA,
+                    "address": LAURA_MAIL,
                     "imap_host": "mail.lab.test", "imap_port": 993, "imap_security": "tls",
                     "smtp_host": "mail.lab.test", "smtp_port": 465,
                     "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
@@ -500,7 +547,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     );
     assert_eq!(
         got["deployment"]["connection"],
-        json!({"family": "email", "address": LAURA})
+        json!({"family": "email", "address": LAURA_MAIL})
     );
     assert_eq!(
         got["deployment"]["connection_check"]["state"],
@@ -516,6 +563,102 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         got["deployment"]["nodes"][0]["status"]["extensions"]["connection"]["state"],
         json!("connected")
     );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A birth whose system mailbox's name the mail server holds already: its run fails at its first
+/// step and nothing is made; its removal deletes no mailbox (its birth made none), and the
+/// server's stays with whoever holds it.
+#[tokio::test]
+async fn a_birth_whose_mailbox_name_is_taken_fails_at_its_first_step_with_nothing_made() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    fake.state
+        .lock()
+        .expect("fake")
+        .mailboxes
+        .insert(LAURA.to_string(), OTHER_TENANT.to_string());
+    let answer = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-taken"))
+        .await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    drain(&deployer, &mut rx).await;
+    let founding = record_of(&deployer, &answer);
+    assert_eq!(founding.state, DeploymentState::Failed, "{founding:#?}");
+    let failure = founding.failure.as_ref().expect("its failure");
+    assert_eq!(
+        (failure.step.as_str(), failure.error_code.as_str()),
+        ("ed_mailbox_make", "MAILBOX_TAKEN")
+    );
+    assert_writes(&fake, &["ed_mailbox_make laura@lab.test"]);
+    let key = format!("ed_mailbox:{}", founding.grouping.short_id);
+    {
+        let state = fake.state.lock().expect("fake");
+        assert!(!state.ilks.values().any(|ilk| ilk.is_virtual));
+        assert!(state.nodes.is_empty());
+        assert!(!state.secrets.contains_key(&key));
+    }
+    fake.clear_calls();
+    let removing = deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"deployment_id": founding.deployment_id}),
+        )
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
+    assert_eq!(
+        record_of(&deployer, &answer).state,
+        DeploymentState::Removed
+    );
+    let writes = fake.writes();
+    assert!(
+        !writes
+            .iter()
+            .any(|write| write.starts_with("ed_mailbox_delete")),
+        "{writes:?}"
+    );
+    assert!(store
+        .read_journal(&founding.deployment_id)
+        .iter()
+        .any(|entry| entry["event"] == json!("skipped")
+            && entry["step"] == json!("ed_mailbox_delete")));
+    assert_eq!(
+        fake.state.lock().expect("fake").mailboxes.get(LAURA),
+        Some(&OTHER_TENANT.to_string())
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// An installation whose SY.admin names no mail server for the EDs' mailboxes: a birth is refused
+/// before anything, nothing recorded.
+#[tokio::test]
+async fn a_birth_where_no_mail_server_is_configured_is_refused_before_anything() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, _rx) = open(&fake, &store).await;
+    fake.state.lock().expect("fake").mail_domain = None;
+    let answer = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-nomail"))
+        .await;
+    assert_eq!(code(&answer), "MAILBOX_NOT_CONFIGURED", "{answer}");
+    assert!(answer.get("retryable").is_none(), "{answer}");
+    assert_eq!(lock_records(&deployer), 0);
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    // SY.admin unanswered: BUSY, tried again later.
+    fake.state.lock().expect("fake").mail_domain = Some(crate::fixtures::MAIL_DOMAIN.to_string());
+    fake.state
+        .lock()
+        .expect("fake")
+        .unanswered
+        .insert("ed_mailbox_status".to_string(), 1);
+    let busy = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-nomail"))
+        .await;
+    assert_eq!(code(&busy), "BUSY", "{busy}");
+    assert_eq!(lock_records(&deployer), 0);
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -551,9 +694,9 @@ async fn the_same_request_key_gives_the_same_birth_and_other_content_is_refused(
     assert_eq!(active["accepted"], json!(false));
     assert!(rx.try_recv().is_err());
     assert!(fake.writes().is_empty());
-    // The hash covers the blanks: another email or name under the key is another order.
+    // The hash covers the blanks: another mailbox name or name under the key is another order.
     let mut other = order("cloud-ed-2");
-    other["blanks"]["email"] = json!("ana@lab.test");
+    other["blanks"]["mailbox_name"] = json!("ana");
     let reused = deployer.handle("command", "cd_deploy", other).await;
     assert_eq!(code(&reused), "REQUEST_KEY_REUSED", "{reused}");
     let mut other = order("cloud-ed-2");
@@ -613,24 +756,32 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
             refused(&|o| o["tenant_id"] = json!(fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID)),
             "NOT_FOUND",
         ),
-        // The ED's email: a blank of type email, always filled.
+        // The ED's system mailbox's name, Cloud's: a blank, always filled, the part before the
+        // @ in lowercase; an email of the ED's own is no blank of plain-ed's.
         (
-            refused(&|o| o["blanks"]["email"] = json!("laura")),
+            refused(&|o| o["blanks"]["mailbox_name"] = json!("Laura")),
             "BLANK_INVALID",
         ),
         (
-            refused(&|o| o["blanks"]["email"] = json!("<laura@lab.test>")),
+            refused(&|o| o["blanks"]["mailbox_name"] = json!(LAURA)),
             "BLANK_INVALID",
         ),
         (
             refused(&|o| {
-                o["blanks"].as_object_mut().expect("o").remove("email");
+                o["blanks"]
+                    .as_object_mut()
+                    .expect("o")
+                    .remove("mailbox_name");
             }),
+            "BLANK_INVALID",
+        ),
+        (
+            refused(&|o| o["blanks"]["email"] = json!(LAURA)),
             "BLANK_INVALID",
         ),
         // A birth carries no connection: every one is a later order into the ED's grouping.
         (
-            refused(&|o| o["connections"] = json!([mailbox(LAURA)])),
+            refused(&|o| o["connections"] = json!([mailbox(LAURA_MAIL)])),
             "INVALID_REQUEST",
         ),
         (
@@ -647,21 +798,21 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
             "{answer}"
         );
     }
-    // The email's blank refused names it.
-    let mut bad_email = order("cloud-ed-check");
-    bad_email["blanks"]["email"] = json!("laura @lab.test");
-    let answer = deployer.handle("command", "cd_deploy", bad_email).await;
+    // The mailbox name's blank refused names it, never its value.
+    let mut bad_name = order("cloud-ed-check");
+    bad_name["blanks"]["mailbox_name"] = json!("laura sur");
+    let answer = deployer.handle("command", "cd_deploy", bad_name).await;
     assert!(
         answer["message"]
             .as_str()
-            .is_some_and(|message| message.contains("email") && !message.contains("laura")),
+            .is_some_and(|message| message.contains("mailbox_name") && !message.contains("laura")),
         "{answer}"
     );
     // A capability's order takes no connections either.
     let capability = json!({
         "tenant_id": TENANT, "request_key": "cap-c", "source": {"id": "billing"},
         "grouping": {"kind": "ed", "id": "ed5aaaaaaa"}, "blanks": billing_blanks(),
-        "connections": [mailbox(LAURA)], "_caller": cloud(TENANT),
+        "connections": [mailbox(LAURA_MAIL)], "_caller": cloud(TENANT),
     });
     assert_eq!(
         code(&deployer.handle("command", "cd_deploy", capability).await),
@@ -725,11 +876,11 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
         .expect("fake")
         .runtimes
         .insert("ai.generic".to_string(), ai);
-    // Room for the ED's one node, not one more.
+    // Room for one node, not the ED's two (its conscious and its mailbox's IO).
     fake.state.lock().expect("fake").workers[0] = crate::world::HiveRoom {
         hive_id: "worker1".to_string(),
         alive: true,
-        node_count: 1024,
+        node_count: crate::world::MAX_NODES_PER_HIVE - 1,
     };
     assert_eq!(
         code(&deployer.handle("command", "cd_deploy", order("k")).await),
@@ -746,14 +897,10 @@ async fn an_email_address_is_one_ed_s_and_identity_answers_for_its_own_holders()
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     let first = born(&deployer, &mut rx, "cloud-ed-a").await;
-    // Another ED with the same email, in another case: SY.deploy's records hold it, as the first
-    // ED's email.
+    // Another ED with the same system mailbox's name: SY.deploy's records hold its address, as the
+    // first ED's email.
     let second = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            birth("cloud-ed-b", "Laura@Lab.Test"),
-        )
+        .handle("command", "cd_deploy", birth("cloud-ed-b", LAURA))
         .await;
     assert_eq!(code(&second), "ADDRESS_TAKEN", "{second}");
     assert!(second["message"]
@@ -784,7 +931,7 @@ async fn an_email_address_is_one_ed_s_and_identity_answers_for_its_own_holders()
         .handle(
             "command",
             "cd_deploy",
-            birth("cloud-ed-p", "PEDRO@lab.test"),
+            birth("cloud-ed-p", "pedro@lab.test"),
         )
         .await;
     assert_eq!(code(&taken), "ADDRESS_TAKEN", "{taken}");
@@ -845,7 +992,7 @@ async fn an_email_address_is_one_ed_s_and_identity_answers_for_its_own_holders()
     }
     for (key, address) in [
         ("cloud-ed-ana", "ana@lab.test"),
-        ("cloud-ed-juan", "JUAN@lab.test"),
+        ("cloud-ed-juan", "juan@lab.test"),
         ("cloud-ed-rosa", "rosa@lab.test"),
     ] {
         fake.clear_calls();
@@ -860,10 +1007,16 @@ async fn an_email_address_is_one_ed_s_and_identity_answers_for_its_own_holders()
             ("create_virtual_person", "ADDRESS_TAKEN"),
             "{address}"
         );
-        // Identity refused the person, the run's first write: nothing else was written.
+        // Identity refused the person, the run's first write after the system mailbox: nothing
+        // else was written (the ED stays failed with its mailbox, which its removal deletes).
         let writes = fake.writes();
-        assert_eq!(writes.len(), 1, "{writes:?}");
-        assert!(writes[0].starts_with("create_virtual_person"), "{writes:?}");
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(
+            writes[0],
+            format!("ed_mailbox_make {address}"),
+            "{writes:?}"
+        );
+        assert!(writes[1].starts_with("create_virtual_person"), "{writes:?}");
     }
     // An identifier of another type with that text holds no email: the ED is born.
     fake.clear_calls();
@@ -896,7 +1049,7 @@ async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-k2", &mailbox("ana@lab.test"), &second_short),
+            connection_order("mail-k2", &mailbox("ana@acme.test"), &second_short),
         )
         .await;
     assert_eq!(code(&taken), "CREDENTIAL_IN_USE", "{taken}");
@@ -910,7 +1063,7 @@ async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused
         "{message}"
     );
     assert!(
-        !message.contains("acme-laura-imap") && !message.contains("ana@lab.test"),
+        !message.contains("acme-laura-imap") && !message.contains("ana@acme.test"),
         "{message}"
     );
     assert_eq!(lock_records(&deployer), 3);
@@ -922,7 +1075,7 @@ async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused
         .handle(
             "command",
             "cd_deploy",
-            connection_order("cloud-ed-k1-mail", &mailbox(LAURA), first_short),
+            connection_order("cloud-ed-k1-mail", &mailbox(LAURA_MAIL), first_short),
         )
         .await;
     assert_eq!(
@@ -939,7 +1092,7 @@ async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused
             "cd_deploy",
             connection_order(
                 "mail-k4",
-                &mailbox_keyed("ana@lab.test", ANA_KEY),
+                &mailbox_keyed("ana@acme.test", ANA_KEY),
                 &second_short,
             ),
         )
@@ -968,7 +1121,7 @@ async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-back", &mailbox(LAURA), first_short),
+            connection_order("mail-back", &mailbox(LAURA_MAIL), first_short),
         )
         .await;
     assert_eq!(back["accepted"], json!(true), "{back}");
@@ -1136,7 +1289,25 @@ async fn a_failed_step_fails_the_birth_and_the_same_order_resumes_with_only_what
     assert_eq!(resumed["accepted"], json!(true), "{resumed}");
     drain(&deployer, &mut rx).await;
     assert_eq!(record_of(&deployer, &answer).state, DeploymentState::Active);
-    assert_writes(&fake, &["set_ilk_definition"]);
+    // Its system mailbox, made by the failed try, is not made again (its key holds its password):
+    // the definition, then the mailbox's IO and its relation.
+    assert_writes(
+        &fake,
+        &[
+            "set_ilk_definition",
+            "run_node IO.imap.",
+            "set_ilk_works_for",
+        ],
+    );
+    assert_eq!(
+        fake.state
+            .lock()
+            .expect("fake")
+            .mailboxes
+            .keys()
+            .collect::<Vec<_>>(),
+        [LAURA]
+    );
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -1170,7 +1341,7 @@ async fn a_step_with_no_answer_is_tried_again_after_reading_the_state() {
         .handle(
             "command",
             "cd_deploy",
-            connection_order("cloud-ed-7", &mailbox(LAURA), short_id),
+            connection_order("cloud-ed-7", &mailbox(LAURA_MAIL), short_id),
         )
         .await;
     drain(&deployer, &mut rx).await;
@@ -1223,17 +1394,22 @@ async fn a_restart_in_the_middle_of_a_birth_resumes_its_run_and_converges_on_one
         .handle("command", "cd_deploy", order("cloud-ed-8"))
         .await;
     let founding = record_of(&deployer, &answer);
-    // The first SY.deploy created the ED and wrote its document, then stopped.
+    // The first SY.deploy made the ED's system mailbox, created the ED and wrote its document,
+    // then stopped.
     let job = rx.try_recv().expect("its job");
     assert_eq!(job, Job::Deploy(founding.deployment_id.clone()));
     let desired = deployer.desired_for(&founding).expect("desired");
     let steps = crate::steps::build_steps(&desired, &crate::steps::Observed::default());
     let labels: Vec<&str> = steps.iter().map(|step| step.label.as_str()).collect();
     assert_eq!(
-        labels[..2],
-        ["create_virtual_person", "set_person_document"]
+        labels[..3],
+        [
+            "ed_mailbox_make",
+            "create_virtual_person",
+            "set_person_document"
+        ]
     );
-    for step in steps.iter().take(2) {
+    for step in steps.iter().take(3) {
         if let Some(call) = &step.call {
             fake.call(call).await;
         }
@@ -1253,10 +1429,18 @@ async fn a_restart_in_the_middle_of_a_birth_resumes_its_run_and_converges_on_one
         .await;
     let founding = record_of(&deployer, &answer);
     assert_eq!(founding.state, DeploymentState::Active, "{founding:#?}");
+    // The rest, the mailbox not made again (its key holds its password, assigned to its IO).
     assert_writes(
         &fake,
-        &["run_node AI.", "set_ilk_works_for", "set_ilk_definition"],
+        &[
+            "run_node AI.",
+            "set_ilk_works_for",
+            "set_ilk_definition",
+            "run_node IO.imap.",
+            "set_ilk_works_for",
+        ],
     );
+    assert_eq!(fake.state.lock().expect("fake").mailboxes.len(), 1);
     // One ED, with its email once; one ILK per node.
     let state = fake.state.lock().expect("fake");
     assert_eq!(state.ilks.values().filter(|ilk| ilk.is_virtual).count(), 1);
@@ -1268,7 +1452,7 @@ async fn a_restart_in_the_middle_of_a_birth_resumes_its_run_and_converges_on_one
             .count(),
         1
     );
-    assert_eq!(state.nodes.len(), 1);
+    assert_eq!(state.nodes.len(), 2);
     drop(state);
     let _ = std::fs::remove_dir_all(store.root());
 }
@@ -1333,7 +1517,7 @@ async fn a_mailbox_whose_password_is_refused_goes_active_with_its_state_and_keep
         &deployer,
         &mut rx,
         &ed,
-        &mailbox(LAURA),
+        &mailbox(LAURA_MAIL),
         vec![
             json!({"state": "connecting", "detail": "connecting to mail.lab.test:993"}),
             refused.clone(),
@@ -1368,7 +1552,7 @@ async fn an_untrusted_certificate_is_recorded_with_its_fingerprint_subject_and_i
         "issuer": "CN=Lab Authority",
         "extra": "not a connection's field"
     });
-    let mut unpinned = mailbox(LAURA);
+    let mut unpinned = mailbox(LAURA_MAIL);
     unpinned["blanks"]
         .as_object_mut()
         .expect("o")
@@ -1401,7 +1585,7 @@ async fn past_the_wait_the_check_records_what_the_io_last_said_or_unknown() {
         &deployer,
         &mut rx,
         &ed,
-        &mailbox(LAURA),
+        &mailbox(LAURA_MAIL),
         vec![connecting.clone()],
     )
     .await;
@@ -1415,7 +1599,7 @@ async fn past_the_wait_the_check_records_what_the_io_last_said_or_unknown() {
         &deployer,
         &mut rx,
         &ana,
-        &mailbox_keyed("ana@lab.test", ANA_KEY),
+        &mailbox_keyed("ana@acme.test", ANA_KEY),
         Vec::new(),
     )
     .await;
@@ -1434,26 +1618,98 @@ async fn past_the_wait_the_check_records_what_the_io_last_said_or_unknown() {
 // --- a connection added later ---------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email() {
+async fn an_ed_holds_an_email_connection_per_address_each_its_own_node_and_never_its_system_mailbox(
+) {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    ship(&store, email_other_value());
     let (ed, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-e").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     let founding = record_of(&deployer, &ed);
-    let other =
-        |address: &str| json!({"source": {"id": "email-other"}, "blanks": mailbox_blanks(address)});
-    // A second email connection.
+    assert_eq!(
+        mailbox_record.nodes[0].node_name,
+        format!("IO.imap.{short_id}.laura_acme.test@worker1")
+    );
+    // A second mailbox of the customer's, the same package with another address and its own
+    // key: its own IO, named by its address (FINDINGS A-516).
+    add_secret(&fake, ANA_KEY, "imap");
+    fake.clear_calls();
     let second = deployer
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-1", &other(LAURA), &person),
+            connection_order(
+                "mail-1",
+                &mailbox_keyed("Ventas-ED@acme.test", ANA_KEY),
+                &person,
+            ),
         )
         .await;
-    assert_eq!(code(&second), "ONE_EMAIL_PER_ED", "{second}");
-    // The mailbox removed: its IO retired; the ED keeps its email and stays active.
+    assert_eq!(second["accepted"], json!(true), "{second}");
+    drain(&deployer, &mut rx).await;
+    let second = record_of(&deployer, &second);
+    assert_eq!(second.state, DeploymentState::Active, "{second:#?}");
+    let ventas = format!("IO.imap.{short_id}.ventas-ed_acme.test@worker1");
+    assert_eq!(second.nodes[0].node_name, ventas);
+    assert_ne!(second.nodes[0].ilk_id, mailbox_record.nodes[0].ilk_id);
+    assert_writes(
+        &fake,
+        &[
+            &format!("run_node {ventas}"),
+            "vault_assign acme-ana-imap",
+            "set_ilk_works_for",
+        ],
+    );
+    // The same address once more, in any case: taken, the ED's own mailboxes too.
+    add_secret(&fake, "acme-third-imap", "imap");
+    let again = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order(
+                "mail-2",
+                &mailbox_keyed("LAURA@Acme.test", "acme-third-imap"),
+                &person,
+            ),
+        )
+        .await;
+    assert_eq!(code(&again), "ADDRESS_TAKEN", "{again}");
+    // Another address whose node's name is the same, its `+` turned into `-`: taken too.
+    let alike = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order(
+                "mail-3",
+                &mailbox_keyed("ventas+ed@acme.test", "acme-third-imap"),
+                &person,
+            ),
+        )
+        .await;
+    assert_eq!(code(&alike), "ADDRESS_TAKEN", "{alike}");
+    assert!(
+        alike["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&ventas)),
+        "{alike}"
+    );
+    // An email connection never carries the ED's system mailbox, in any case: its own IO reads
+    // it (docs/ed-system-mailbox-v1.md §1.8).
+    let own = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order(
+                "mail-4",
+                &mailbox_keyed("LAURA@lab.test", "acme-third-imap"),
+                &person,
+            ),
+        )
+        .await;
+    assert_eq!(code(&own), "ADDRESS_TAKEN", "{own}");
+    // The first mailbox removed: its IO alone retired; the ED keeps its system mailbox, its
+    // other mailbox and stays active.
     fake.clear_calls();
     let removing = deployer
         .handle(
@@ -1468,13 +1724,12 @@ async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email(
         fake.writes(),
         [format!("kill_node {}", mailbox_record.nodes[0].node_name)]
     );
-    assert_eq!(
-        deployer
-            .record(&founding.deployment_id)
-            .expect("founding")
-            .state,
-        DeploymentState::Active
-    );
+    for id in [&founding.deployment_id, &second.deployment_id] {
+        assert_eq!(
+            deployer.record(id).expect("record").state,
+            DeploymentState::Active
+        );
+    }
     assert!(fake
         .state
         .lock()
@@ -1482,39 +1737,129 @@ async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email(
         .identifiers
         .iter()
         .any(|held| held.ilk_id == person && held.identifier == LAURA));
-    // An email connection added again carries the ED's email.
-    let another = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            connection_order("mail-2", &other("ana@lab.test"), &person),
-        )
-        .await;
-    assert_eq!(code(&another), "ADDRESS_NOT_THE_EDS", "{another}");
-    // Another email package, with the ED's email: its own holding is no other ILK's. (The same
-    // package again takes back its removed IO's ILK: the revive's tests, FINDINGS A-373.)
+    // A mailbox of another address takes a new IO and a new ILK, never the removed one's: only
+    // the same address takes back its IO (the revive's tests, FINDINGS A-373).
     fake.clear_calls();
-    let again = deployer
+    let other = deployer
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-4", &other("LAURA@lab.test"), &person),
+            connection_order(
+                "mail-5",
+                &mailbox_keyed("soporte@acme.test", "acme-third-imap"),
+                &person,
+            ),
         )
         .await;
-    assert_eq!(again["accepted"], json!(true), "{again}");
+    assert_eq!(other["accepted"], json!(true), "{other}");
     drain(&deployer, &mut rx).await;
-    let id = again["deployment_id"].as_str().expect("id");
+    let other = record_of(&deployer, &other);
+    assert_eq!(other.state, DeploymentState::Active, "{other:#?}");
     assert_eq!(
-        deployer.record(id).expect("record").state,
-        DeploymentState::Active
+        other.nodes[0].node_name,
+        format!("IO.imap.{short_id}.soporte_acme.test@worker1")
     );
+    assert!(other.nodes[0].revived_from.is_none());
+    assert_ne!(other.nodes[0].ilk_id, mailbox_record.nodes[0].ilk_id);
     assert_writes(
         &fake,
         &[
-            "run_node IO.mail.",
-            "vault_assign acme-laura-imap",
+            "run_node IO.imap.",
+            "vault_assign acme-third-imap",
             "set_ilk_works_for",
         ],
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn an_address_too_long_for_its_node_s_name_is_refused_before_anything() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-long").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    // `IO.imap.<short id>.` and `@worker1` are 27 bytes: an address of 102 passes the 128 (its
+    // local part at most 64, the email blank's).
+    let long = format!("{}@{}.acme.test", "v".repeat(60), "d".repeat(31));
+    assert_eq!(long.len(), 102);
+    fake.clear_calls();
+    let refused = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-long", &mailbox(&long), short_id),
+        )
+        .await;
+    assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
+    assert!(fake.writes().is_empty(), "{:#?}", fake.writes());
+    // One byte less fits.
+    let fits = format!("{}@{}.acme.test", "v".repeat(60), "d".repeat(30));
+    let accepted = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-fits", &mailbox(&fits), short_id),
+        )
+        .await;
+    assert_eq!(accepted["accepted"], json!(true), "{accepted}");
+    drain(&deployer, &mut rx).await;
+    let record = record_of(&deployer, &accepted);
+    assert_eq!(record.nodes[0].node_name.len(), 128);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_connection_whose_order_carries_no_address_keeps_its_short_id_s_name_and_runs_once() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    ship(&store, chat_slack_value());
+    fake.state
+        .lock()
+        .expect("fake")
+        .runtimes
+        .insert("io.chat.slack".to_string(), "0.1.223".to_string());
+    add_secret(&fake, "acme-laura-slack", "slack");
+    add_secret(&fake, "acme-other-slack", "slack");
+    let ed = born(&deployer, &mut rx, "cloud-ed-slack").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let slack = |key: &str| json!({"source": {"id": "chat-slack", "version": "1"}, "blanks": {"credential_key": key}});
+    let added = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("slack-1", &slack("acme-laura-slack"), short_id),
+        )
+        .await;
+    assert_eq!(added["accepted"], json!(true), "{added}");
+    drain(&deployer, &mut rx).await;
+    let record = record_of(&deployer, &added);
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    // Its IO learns its workspace and its bot once connected: its name is its short id's
+    // (FINDINGS A-516), and the record holds no address.
+    assert_eq!(
+        record.nodes[0].node_name,
+        format!("IO.slack.{short_id}@worker1")
+    );
+    assert_eq!(
+        record.connection.as_ref().map(|held| held.address.clone()),
+        Some(None)
+    );
+    // With no address to tell two apart, the ED holds one, as any package runs once in it.
+    let second = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("slack-2", &slack("acme-other-slack"), short_id),
+        )
+        .await;
+    assert_eq!(code(&second), "INVALID_REQUEST", "{second}");
+    assert!(
+        second["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("runs the package chat-slack already")),
+        "{second}"
     );
     let _ = std::fs::remove_dir_all(store.root());
 }
@@ -1537,7 +1882,7 @@ async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_
         &deployer,
         &mut rx,
         &ed,
-        &mailbox(LAURA),
+        &mailbox(LAURA_MAIL),
         vec![waiting.clone()],
     )
     .await;
@@ -1583,7 +1928,7 @@ async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_
             "cd_deploy",
             connection_order(
                 "mail-typed",
-                &mailbox_keyed("ana@lab.test", ANA_KEY),
+                &mailbox_keyed("ana@acme.test", ANA_KEY),
                 ana_id,
             ),
         )
@@ -1633,8 +1978,7 @@ async fn a_connection_whose_channel_learns_its_address_holds_none_and_identity_k
     ship(&store, learned_value());
     let (deployer, mut rx) = open(&fake, &store).await;
     let laura = born(&deployer, &mut rx, "cloud-ed-chat").await;
-    let chat =
-        json!({"source": {"id": "chat-learned", "version": "2"}, "blanks": mailbox_blanks(LAURA)});
+    let chat = json!({"source": {"id": "chat-learned", "version": "2"}, "blanks": mailbox_blanks(LAURA_MAIL)});
     let record = connection_saying(&fake, &deployer, &mut rx, &laura, &chat, Vec::new()).await;
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
     assert_eq!(
@@ -1714,14 +2058,25 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
             DeploymentState::Removed
         );
     }
+    // The connection's IO, the ED's own nodes last first, its person, then its system mailbox
+    // (its key stays in the vault: only Fluxbee Cloud deletes secrets, with a whole tenant).
     assert_eq!(
         fake.writes(),
         [
-            format!("kill_node IO.imap.{short_id}@worker1"),
+            format!("kill_node IO.imap.{short_id}.laura_acme.test@worker1"),
+            format!("kill_node IO.imap.{short_id}.laura_lab.test@worker1"),
             format!("kill_node AI.{short_id}@worker1"),
             format!("delete_ilk {person}"),
+            format!("ed_mailbox_delete {LAURA}"),
         ]
     );
+    {
+        let state = fake.state.lock().expect("fake");
+        assert!(state.mailboxes.is_empty(), "{:?}", state.mailboxes);
+        assert!(state
+            .secrets
+            .contains_key(&format!("ed_mailbox:{short_id}")));
+    }
     // Asked again: already removed.
     let again = deployer
         .handle(
@@ -1778,9 +2133,12 @@ async fn a_retire_whose_mark_failed_is_marked_by_sy_deploy() {
         [
             format!("kill_node {}", mailbox_record.nodes[0].node_name),
             format!("delete_ilk {}", mailbox_record.nodes[0].ilk_id),
+            format!("kill_node {}", founding.nodes[1].node_name),
+            format!("delete_ilk {}", founding.nodes[1].ilk_id),
             format!("kill_node {}", founding.nodes[0].node_name),
             format!("delete_ilk {}", founding.nodes[0].ilk_id),
             format!("delete_ilk {}", founding.grouping.id),
+            format!("ed_mailbox_delete {LAURA}"),
         ]
     );
     let _ = std::fs::remove_dir_all(store.root());
@@ -1855,7 +2213,7 @@ async fn the_catalog_lists_the_shipped_packages_and_each_connection_with_its_she
     assert_eq!(plain["origin"], json!("system"));
     assert_eq!(plain["offered_to"], json!({"tenants": "all"}));
     assert_eq!(plain["deploys_into"], json!("ed"));
-    assert_eq!(plain["newest"], json!("6"));
+    assert_eq!(plain["newest"], json!("7"));
     assert_eq!(plain["founds"], json!(true));
     assert!(plain.get("family").is_none());
     assert_eq!(plain["blanks"], plain["versions"][0]["blanks"]);
@@ -1869,10 +2227,15 @@ async fn the_catalog_lists_the_shipped_packages_and_each_connection_with_its_she
     };
     assert_eq!(
         names(&plain["blanks"]),
-        ["display_name", "company_name", "email", "personality"]
+        [
+            "display_name",
+            "company_name",
+            "mailbox_name",
+            "personality"
+        ]
     );
-    // The ED's email, a blank of type email, always filled.
-    assert_eq!(plain["blanks"][2]["type"], json!("email"));
+    // The ED's system mailbox's name, Cloud's, always filled.
+    assert_eq!(plain["blanks"][2]["type"], json!("mailbox_name"));
     assert_eq!(plain["blanks"][2]["optional"], json!(false));
     assert_eq!(plain["versions"].as_array().map(Vec::len), Some(1));
     // A connection's sheet: its family, address, credential, and its blanks, Cloud's form.
@@ -1932,14 +2295,14 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     let ed = born(&deployer, &mut rx, "cloud-ed-up").await;
-    // An update ships plain-ed 7 and drops 6.
-    let mut seven = plain_ed_value();
-    seven["version"] = json!("7");
-    ship(&store, seven);
+    // An update ships plain-ed 8 and drops 7.
+    let mut eight = plain_ed_value();
+    eight["version"] = json!("8");
+    ship(&store, eight);
     std::fs::remove_file(
         deployer
             .packages
-            .place(PackageStore::System, "plain-ed", "6"),
+            .place(PackageStore::System, "plain-ed", "7"),
     )
     .expect("dropped");
     let catalog = deployer
@@ -1951,13 +2314,13 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
         .iter()
         .filter_map(|version| version["version"].as_str())
         .collect();
-    assert_eq!(versions, ["7"], "{catalog}");
-    let mut six = birth("cloud-ed-up-6", "ana@lab.test");
-    let refused = deployer.handle("command", "cd_deploy", six.clone()).await;
+    assert_eq!(versions, ["8"], "{catalog}");
+    let mut seven = birth("cloud-ed-up-7", "ana@lab.test");
+    let refused = deployer.handle("command", "cd_deploy", seven.clone()).await;
     assert_eq!(code(&refused), "SOURCE_NOT_FOUND", "{refused}");
-    // A new ED is born of 7, which its order pins.
-    six["source"]["version"] = json!("7");
-    let newer = deployer.handle("command", "cd_deploy", six).await;
+    // A new ED is born of 8, which its order pins.
+    seven["source"]["version"] = json!("8");
+    let newer = deployer.handle("command", "cd_deploy", seven).await;
     assert_eq!(newer["accepted"], json!(true), "{newer}");
     drain(&deployer, &mut rx).await;
     let copies: Vec<String> = store
@@ -1965,8 +2328,8 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
         .into_iter()
         .map(|(id, version, _)| format!("{id}/{version}"))
         .collect();
-    assert_eq!(copies, ["plain-ed/6", "plain-ed/7"]);
-    // The ED of 6 runs on its copy: it is removed with it, after a restart too.
+    assert_eq!(copies, ["plain-ed/7", "plain-ed/8"]);
+    // The ED of 7 runs on its copy: it is removed with it, after a restart too.
     drop(deployer);
     let (deployer, mut rx) = open_empty(&fake, &store);
     let removing = deployer
@@ -1983,7 +2346,7 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
 }
 
 #[tokio::test]
-async fn the_tree_shows_the_ed_its_two_parts_and_its_two_deployments() {
+async fn the_tree_shows_the_ed_its_three_parts_and_its_two_deployments() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
@@ -2006,9 +2369,14 @@ async fn the_tree_shows_the_ed_its_two_parts_and_its_two_deployments() {
         .iter()
         .filter_map(|part| part["work_role"].as_str())
         .collect();
-    assert_eq!(roles.len(), 2);
-    assert!(
-        roles.contains(&"conscious") && roles.contains(&"channel"),
+    // Its conscious, its system mailbox's IO and its customer's mailbox's.
+    assert_eq!(roles.len(), 3);
+    assert_eq!(
+        (
+            roles.iter().filter(|role| **role == "conscious").count(),
+            roles.iter().filter(|role| **role == "channel").count()
+        ),
+        (1, 2),
         "{roles:?}"
     );
     assert_eq!(
@@ -2021,7 +2389,7 @@ async fn the_tree_shows_the_ed_its_two_parts_and_its_two_deployments() {
     assert_eq!(deployments[1]["source"]["id"], json!("email-imap"));
     assert_eq!(
         deployments[1]["connection"],
-        json!({"family": "email", "address": LAURA})
+        json!({"family": "email", "address": LAURA_MAIL})
     );
     assert!(deployments[1].get("birth").is_none());
     assert_eq!(
@@ -2119,7 +2487,7 @@ async fn a_new_installation_offers_what_the_deb_ships_from_its_first_answer() {
         store.source_copies(),
         [(
             "plain-ed".to_string(),
-            "6".to_string(),
+            "7".to_string(),
             plain_ed().canonical
         )]
     );
@@ -2136,13 +2504,13 @@ async fn a_version_the_stores_hold_with_another_content_is_left_out() {
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     let ed = born(&deployer, &mut rx, "cloud-ed-ch").await;
-    // An update ships plain-ed 6 changed: a change is a new version, so it is left out. A package
+    // An update ships plain-ed 7 changed: a change is a new version, so it is left out. A package
     // that does not pass its check is left out as well.
     let mut changed = plain_ed_value();
     changed["title"] = json!("Another title");
     ship(&store, changed.clone());
     let mut kindless = plain_ed_value();
-    kindless["version"] = json!("7");
+    kindless["version"] = json!("8");
     kindless.as_object_mut().expect("o").remove("kind");
     ship(&store, kindless);
     let catalog = deployer
@@ -2198,17 +2566,17 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     let ed = born(&deployer, &mut rx, "cloud-ed-w").await;
     // A newer version, then the ED's own withdrawn.
     let mut newer = plain_ed_value();
-    newer["version"] = json!("7");
+    newer["version"] = json!("8");
     ship(&store, newer);
     assert!(matches!(
-        deployer.packages.withdraw("plain-ed", "6", "operator", 1),
+        deployer.packages.withdraw("plain-ed", "7", "operator", 1),
         Ok(WithdrawOutcome::Withdrawn(_))
     ));
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
     // Version 7 is still offered: the newest offered is the catalog's.
-    assert_eq!(catalog["sources"][0]["newest"], json!("7"), "{catalog}");
+    assert_eq!(catalog["sources"][0]["newest"], json!("8"), "{catalog}");
     assert_eq!(
         catalog["sources"][0]["versions"].as_array().map(Vec::len),
         Some(1),
@@ -2245,7 +2613,7 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     assert_eq!(record_of(&deployer, &ed).state, DeploymentState::Removed);
     // Offered again, it is listed again.
     assert_eq!(
-        deployer.packages.offer("plain-ed", "6"),
+        deployer.packages.offer("plain-ed", "7"),
         Ok(OfferOutcome::Offered)
     );
     let catalog = deployer
@@ -2338,12 +2706,12 @@ async fn a_deleted_version_leaves_the_catalog_and_its_deployment_runs_on_its_cop
             .map(|(id, version, _)| format!("{id}/{version}"))
             .collect()
     };
-    assert_eq!(copies(&store), ["billing/1", "plain-ed/6"]);
+    assert_eq!(copies(&store), ["billing/1", "plain-ed/7"]);
     assert_eq!(
         forget(&deployer, id, operator()).await["forgotten"],
         json!(true)
     );
-    assert_eq!(copies(&store), ["plain-ed/6"]);
+    assert_eq!(copies(&store), ["plain-ed/7"]);
     let founding = ed["deployment_id"].as_str().expect("id");
     assert_eq!(
         forget(&deployer, founding, operator()).await["forgotten"],
@@ -2772,11 +3140,11 @@ async fn a_capability_goes_into_its_ed_its_door_last_and_leaves_first() {
         !steps.iter().any(|step| step.starts_with("check_person")),
         "{steps:?}"
     );
-    // The tree shows the ED's parts: its conscious and the capability's three.
+    // The tree shows the ED's parts: its conscious, its mailbox's IO and the capability's three.
     let tree = deployer
         .handle("query", "cd_tree", json!({"tenant_id": TENANT}))
         .await;
-    assert_eq!(tree["eds"][0]["parts"].as_array().map(Vec::len), Some(4));
+    assert_eq!(tree["eds"][0]["parts"].as_array().map(Vec::len), Some(5));
     assert_eq!(
         tree["eds"][0]["deployments"].as_array().map(Vec::len),
         Some(2)
@@ -2884,9 +3252,11 @@ async fn an_ed_s_removal_removes_its_capabilities_and_connections_first() {
             format!("wf_rules_delete billing.{short_id}"),
             format!("kill_node IO.crm.{short_id}@worker1"),
             format!("kill_node AI.billing.{short_id}@worker1"),
-            format!("kill_node IO.imap.{short_id}@worker1"),
+            format!("kill_node IO.imap.{short_id}.laura_acme.test@worker1"),
+            format!("kill_node IO.imap.{short_id}.laura_lab.test@worker1"),
             format!("kill_node AI.{short_id}@worker1"),
             format!("delete_ilk {person}"),
+            format!("ed_mailbox_delete {LAURA}"),
         ]
     );
     let _ = std::fs::remove_dir_all(store.root());
@@ -3124,7 +3494,7 @@ async fn progress_steps(deployer: &Deployer, id: &str) -> Vec<String> {
 
 /// The ED's mailbox on another mail server: the same package, the ED's email, other hosts.
 fn moved_mailbox() -> Value {
-    let mut blanks = mailbox_blanks(LAURA);
+    let mut blanks = mailbox_blanks(LAURA_MAIL);
     blanks["imap_host"] = json!("imap.lab.test");
     blanks["smtp_host"] = json!("smtp.lab.test");
     json!({"source": {"id": "email-imap", "version": "2"}, "blanks": blanks})
@@ -3315,7 +3685,9 @@ async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_che
         );
         assert_eq!(state.nodes[&old.node_name].ilk_id, old.ilk_id);
     }
-    // The removed record stays as it was, its history; the ED holds its email connection again.
+    // The removed record stays as it was, its history; the ED holds its email connection again,
+    // so the same address once more, under a key of its own, is taken (an ED's own mailboxes
+    // too, FINDINGS A-516).
     assert_eq!(
         deployer
             .record(&removed.deployment_id)
@@ -3323,27 +3695,42 @@ async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_che
             .state,
         DeploymentState::Removed
     );
+    add_secret(&fake, ANA_KEY, "imap");
     let second = deployer
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-second", &mailbox(LAURA), &short_id),
+            connection_order(
+                "mail-second",
+                &mailbox_keyed(LAURA_MAIL, ANA_KEY),
+                &short_id,
+            ),
         )
         .await;
-    assert_eq!(code(&second), "ONE_EMAIL_PER_ED", "{second}");
-    // An email connection added again still carries the ED's email.
+    assert_eq!(code(&second), "ADDRESS_TAKEN", "{second}");
+    // Removed again, its key free, the ED takes an email connection of another address of its
+    // customer's on it, never its system mailbox (its own IO reads that one).
     deployer
         .handle("command", "cd_remove", json!({"deployment_id": id}))
         .await;
     drain(&deployer, &mut rx).await;
+    let system = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-system", &mailbox(LAURA), &short_id),
+        )
+        .await;
+    assert_eq!(code(&system), "ADDRESS_TAKEN", "{system}");
     let elsewhere = deployer
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-ana", &mailbox("ana@lab.test"), &short_id),
+            connection_order("mail-ana", &mailbox("ana@acme.test"), &short_id),
         )
         .await;
-    assert_eq!(code(&elsewhere), "ADDRESS_NOT_THE_EDS", "{elsewhere}");
+    assert_eq!(elsewhere["accepted"], json!(true), "{elsewhere}");
+    drain(&deployer, &mut rx).await;
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -3521,7 +3908,7 @@ async fn a_stopped_io_is_started_when_its_connection_resumes_never_launched_agai
         "set_ilk_works_for".to_string(),
         "INVALID_RELATION".to_string(),
     );
-    let order = connection_order("mail-st", &mailbox(LAURA), short_id);
+    let order = connection_order("mail-st", &mailbox(LAURA_MAIL), short_id);
     let answer = deployer.handle("command", "cd_deploy", order.clone()).await;
     drain(&deployer, &mut rx).await;
     let connection = record_of(&deployer, &answer);
@@ -3566,7 +3953,7 @@ async fn a_connection_s_upgrade_checks_it_again_and_never_changes_its_address() 
     let ed = born(&deployer, &mut rx, "cloud-ed-pin").await;
     // A mail server whose certificate no public authority signed: recorded, active.
     let fingerprint = "9f0c3c1b6a4e0b8f2c7d5e1a3b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c";
-    let mut unpinned = mailbox(LAURA);
+    let mut unpinned = mailbox(LAURA_MAIL);
     unpinned["blanks"]
         .as_object_mut()
         .expect("o")
@@ -3649,7 +4036,7 @@ async fn a_connection_s_upgrade_checks_it_again_and_never_changes_its_address() 
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-cased", &id, "2", json!({"address": "Laura@Lab.test"})),
+            upgrade("up-cased", &id, "2", json!({"address": "Laura@Acme.test"})),
         )
         .await;
     assert_ne!(code(&cased), "BLANK_INVALID", "{cased}");
@@ -3920,7 +4307,7 @@ async fn a_purged_ilk_is_not_taken_back_the_node_takes_a_new_one() {
         .handle(
             "command",
             "cd_deploy",
-            connection_order("mail-purged", &mailbox(LAURA), &short_id),
+            connection_order("mail-purged", &mailbox(LAURA_MAIL), &short_id),
         )
         .await;
     assert_eq!(answer["accepted"], json!(true), "{answer}");
@@ -4072,7 +4459,8 @@ async fn a_restart_in_the_middle_of_a_revive_converges_on_the_same_ilk() {
             relation.as_str(),
         ],
     );
-    assert_eq!(fake.state.lock().expect("fake").nodes.len(), 2);
+    // The ED's conscious and its mailbox's IO, and the customer's mailbox's IO.
+    assert_eq!(fake.state.lock().expect("fake").nodes.len(), 3);
     let _ = std::fs::remove_dir_all(store.root());
     let _ = std::fs::remove_dir_all(store2.root());
 }
@@ -4171,13 +4559,15 @@ async fn a_mailbox_goes_active_once_it_says_identity_confirms_the_ed() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    // The mailbox's next check of its person comes three status reads after its relation.
+    // The customer's mailbox's next check of its person comes three status reads after its
+    // relation (set once the ED, whose own mailbox runs io.email.imap too, is born).
+    let ed = born(&deployer, &mut rx, "cloud-ed-pc").await;
     fake.state
         .lock()
         .expect("fake")
         .person_lag
         .insert("io.email.imap".to_string(), 3);
-    let (_, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-pc").await;
+    let mailbox_record = with_mailbox(&deployer, &mut rx, &ed, "cloud-ed-pc-mail").await;
     let mailbox = &mailbox_record.nodes[0];
     let calls = fake.calls();
     let related_at = calls
@@ -4215,7 +4605,7 @@ async fn an_io_whose_person_is_never_confirmed_fails_with_person_not_confirmed_a
         .expect("fake")
         .person_lag
         .insert("io.email.imap".to_string(), usize::MAX);
-    let order = connection_order("mail-pn", &mailbox(LAURA), &short_id);
+    let order = connection_order("mail-pn", &mailbox(LAURA_MAIL), &short_id);
     let answer = deployer.handle("command", "cd_deploy", order.clone()).await;
     drain(&deployer, &mut rx).await;
     let id = answer["deployment_id"].as_str().expect("id").to_string();
@@ -4292,11 +4682,13 @@ async fn a_birth_that_ends_well_makes_its_version_1_which_cd_get_and_cd_list_sho
     );
     assert_eq!(version.package, record.source);
     let conscious = &record.nodes[0];
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     assert_eq!(
         conscious.config,
         Some(json!({
             "behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
             "speaks_as": ed["grouping"]["id"],
+            "system_mailbox": format!("IO.imap.{short_id}.laura_lab.test@worker1"),
         }))
     );
     let journal = store.read_journal(&record.deployment_id);
@@ -5070,17 +5462,17 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     let conscious = deployer.record(&id).expect("born").nodes[0].ilk_id.clone();
     let born_with = conscious_personality(&fake, &conscious);
     assert!(born_with.is_some(), "its birth defines its personality");
-    let mut seven = plain_ed_value();
-    seven["version"] = json!("7");
-    seven["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
-    ship(&store, seven);
+    let mut eight = plain_ed_value();
+    eight["version"] = json!("8");
+    eight["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
+    ship(&store, eight);
 
     fake.clear_calls();
     let taken = deployer
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-ed", &id, "7", json!({})),
+            upgrade("up-ed", &id, "8", json!({})),
         )
         .await;
     assert_eq!(taken["accepted"], json!(true), "{taken}");
@@ -5095,7 +5487,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
     assert_eq!(
         (record.current, record.source.version.as_str()),
-        (Some(2), "7")
+        (Some(2), "8")
     );
     assert_eq!(record.email.as_deref(), Some(LAURA));
     let set = fake
@@ -5121,13 +5513,13 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     for (blank, value) in [
         ("display_name", json!("Laura G.")),
         ("company_name", json!("Acme SA")),
-        ("email", json!("laura.g@lab.test")),
+        ("mailbox_name", json!("laura.g")),
     ] {
         let refused = deployer
             .handle(
                 "command",
                 "cd_upgrade",
-                upgrade(&format!("up-{blank}"), &id, "7", json!({blank: value})),
+                upgrade(&format!("up-{blank}"), &id, "8", json!({blank: value})),
             )
             .await;
         assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
@@ -5144,7 +5536,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-zone", &id, "7", json!({"personality": moved})),
+            upgrade("up-zone", &id, "8", json!({"personality": moved})),
         )
         .await;
     assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
@@ -5168,7 +5560,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
                 upgrade(
                     &format!("up-{field}"),
                     &id,
-                    "7",
+                    "8",
                     json!({"personality": personality}),
                 ),
             )
@@ -5187,7 +5579,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
 }
 
 /// An executive's version that builds another personality from the same blanks (FINDINGS A-431):
-/// version 8's template gives its conscious a description of its own, so the upgrade is refused
+/// version 9's template gives its conscious a description of its own, so the upgrade is refused
 /// before anything moves, and the ED keeps its version and the personality it was born with.
 #[tokio::test]
 async fn an_executive_s_version_that_builds_another_personality_is_refused() {
@@ -5198,17 +5590,17 @@ async fn an_executive_s_version_that_builds_another_personality_is_refused() {
     let id = ed["deployment_id"].as_str().expect("id").to_string();
     let conscious = deployer.record(&id).expect("born").nodes[0].ilk_id.clone();
     let born_with = conscious_personality(&fake, &conscious);
-    let mut eight = plain_ed_value();
-    eight["version"] = json!("8");
-    eight["nodes"][0]["definition"]["personality"]["description"] = json!("Answers in few words.");
-    ship(&store, eight);
+    let mut nine = plain_ed_value();
+    nine["version"] = json!("9");
+    nine["nodes"][0]["definition"]["personality"]["description"] = json!("Answers in few words.");
+    ship(&store, nine);
 
     fake.clear_calls();
     let refused = deployer
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-eight", &id, "8", json!({})),
+            upgrade("up-nine", &id, "9", json!({})),
         )
         .await;
     assert_eq!(code(&refused), "INVALID_REQUEST", "{refused}");
@@ -5216,14 +5608,14 @@ async fn an_executive_s_version_that_builds_another_personality_is_refused() {
         refused["message"]
             .as_str()
             .is_some_and(|message| message
-                .contains("version 8 builds the personality of the ED's 'conscious'")),
+                .contains("version 9 builds the personality of the ED's 'conscious'")),
         "{refused}"
     );
     assert_writes(&fake, &[]);
     let record = deployer.record(&id).expect("record");
     assert_eq!(
         (record.state, record.source.version.as_str(), record.current),
-        (DeploymentState::Active, "6", Some(1))
+        (DeploymentState::Active, "7", Some(1))
     );
     assert_eq!(conscious_personality(&fake, &conscious), born_with);
     let _ = std::fs::remove_dir_all(store.root());

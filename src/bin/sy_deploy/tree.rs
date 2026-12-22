@@ -136,7 +136,7 @@ mod tests {
         mailbox.vault = vec![crate::store::RecordVault {
             key: "acme-laura-imap".to_string(),
             resource_type: "imap".to_string(),
-            assigned_to: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            assigned_to: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
         }];
         let mut other_tenant = founding_record();
         other_tenant.deployment_id = "dp2zzzzzzz".to_string();
@@ -164,7 +164,7 @@ mod tests {
                 ilk_id: MAILBOX.to_string(),
                 ilk_type: "agent".to_string(),
                 tenant_id: TENANT.to_string(),
-                handler_node: Some("IO.imap.ed4qm7k2xa@worker1".to_string()),
+                handler_node: Some("IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string()),
                 works_for: Some(PERSON.to_string()),
                 work_role: Some("channel".to_string()),
                 ..IlkView::default()
@@ -217,7 +217,7 @@ mod tests {
             parts,
             [
                 ("conscious", "AI.ed4qm7k2xa@worker1"),
-                ("channel", "IO.imap.ed4qm7k2xa@worker1")
+                ("channel", "IO.imap.ed4qm7k2xa.laura_lab.test@worker1")
             ]
         );
         let deployments = ed["deployments"].as_array().expect("deployments");

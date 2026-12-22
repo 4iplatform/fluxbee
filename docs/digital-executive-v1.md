@@ -5,7 +5,8 @@
 > email that Fluxbee Cloud proves). An ED's identifiers and its ICHs are apart, the lookup is one rule of
 > three steps, and every ED is born with a system mailbox. See [the ICH and a person's
 > identifiers](ich-and-identifiers-v1.md) §3.2, §5 and §10.
-> How that mailbox is made (decided 2026-12-21, not built yet): [every ED's own mailbox](ed-system-mailbox-v1.md).
+> How that mailbox is made (decided 2026-12-21, built for 0.1.224): [every ED's own mailbox](ed-system-mailbox-v1.md):
+> `plain-ed` 7 takes the mailbox's name (Cloud's) in place of the email, and nobody proves it with a code.
 
 **The design:** [digital-executive-v1-design](digital-executive-v1-design.md) puts these notes
 together (2026-11-25, for the panel review). These notes stay as the record of each decision.
@@ -1578,6 +1579,10 @@ Options (b), a label over several agents, and (c), one node that does everything
 - **Next: the IO talk,** [docs/io/io-family-v1.md](io/io-family-v1.md).
 
 ## 61. Notes, 2026-12-01: an ED born with its email and no connector
+
+> **Replaced (0.1.224):** an ED is born with its system mailbox, its name Cloud's, and the IO that
+> reads it ([ed-system-mailbox-v1](ed-system-mailbox-v1.md)); a connection added later is a
+> customer's mailbox with its own address (`ADDRESS_NOT_THE_EDS` is gone). Kept as the record.
 
 - **The order of work** (the operator): the ED's pending topics first, then io.cloud, io.web and
   io.blob become SY nodes, and only then channel IOs ([docs/io/io-skeleton-v1.md](io/io-skeleton-v1.md)).

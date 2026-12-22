@@ -59,7 +59,7 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
   | --- | --- | --- |
   | the runtime | `io.<function>.<provider or technology>` | `io.email.imap` |
   | the contract's channel | `<function>`, or `<provider or technology>` when an address is good there alone | `email` |
-  | a node's name, as its package makes it | `IO.<provider or technology>.<short id>@<hive>` | `IO.imap.ed4qm7k2xa@worker1` |
+  | a node's name, as its package makes it | `IO.<provider or technology>.<short id>@<hive>`, and `IO.<provider or technology>.<short id>.<address>@<hive>` when its order carries the address (below) | `IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1` |
   | its connection package | `<function>-<provider or technology>` | `email-imap` |
   | its directory and crate | `nodes/io/io-<function>-<provider or technology>` | `nodes/io/io-email-imap`, `io-email-imap` |
   | a function's family crate (R4) | `nodes/io/<function>` | `nodes/io/email`, `io-email` |
@@ -75,12 +75,31 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
     [io-slack-v1](io-slack-v1.md) §2, item 12); the guard takes it once that node is built.
   - A node's name keeps one middle word, since a package's middle name part has no dot: the provider
     or technology. An ED with two connections of one function, an IMAP and a Gmail one, gets two
-    names.
+    names; two of one technology, two addresses (below).
   - A crate that the nodes of one provider or one technology share stays apart from them, and from
     the other libraries (the operator: *"pueden aparecer commons para la tecnología de conexión
     externa compartida y quedan aislados"*).
   - A function or a provider not named yet is named in its node's talk.
   - The guard holds it (§8).
+
+  **The address in a node's name** (the operator, 2026-12-21, FINDINGS A-516): one ED may hold several
+  IOs of one technology (its system mailbox and a customer's mailboxes, all `io.email.imap`), so the
+  address names the node, never a name of its own for any one of them: *"es todo el email, incluido el
+  dominio, el email completo determina el nodo que se lanza"*. The runtime is the software, the node's
+  name the instance. The rules:
+  - The whole address follows the short id, its domain after a `_` (a domain never holds one, so the
+    last `_` says where it starts; a `.` would read as one more part of the name):
+    `pepita@ed.fluxbee.ai` is `IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`. The `@` of a node's
+    name is only its hive's.
+  - In lowercase, each character a node name does not take (`[a-z0-9._-]`) turned into `-`:
+    `Ventas+ED@acme.com` is `IO.imap.ed4qm7k2xa.ventas-ed_acme.com@worker1`. The address itself
+    stays whole in the node's config; the name is only its label. Two of one ED's mailboxes that give
+    one name are refused (`ADDRESS_TAKEN`).
+  - A node's full name is at most 128 bytes, what identity's shared memory holds for a node: a longer
+    address is refused at its order (`BLANK_INVALID`).
+  - A channel whose order carries no address keeps the name its short id gives, one per ED: a Slack
+    app (`IO.slack.ed4qm7k2xa@worker1`), whose IO learns its workspace and its bot once connected. A
+    second workspace, when one is asked for, brings a `workspace` blank that names it.
 
 ## 2. The layers
 

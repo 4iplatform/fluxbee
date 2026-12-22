@@ -91,8 +91,8 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
   `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`,
-  `RUNTIME_NOT_AVAILABLE`; an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`
-  and `ADDRESS_NOT_THE_EDS`, and a connection's credential's `RESOURCE_TYPE_MISMATCH` (below); and
+  `RUNTIME_NOT_AVAILABLE`; an address's and a connection's `ADDRESS_TAKEN`, an ED's birth's `MAILBOX_NOT_CONFIGURED` (below), and a connection's credential's
+  `RESOURCE_TYPE_MISMATCH` (below); and
   the housekeeping's `DEPLOYMENT_NOT_FORGETTABLE` (below). A refusal names what is wrong, never a
   value.
 
@@ -113,13 +113,22 @@ through. Its sections:
   `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email` (one `@`, a local part of at most 64 bytes, a domain with a dot, at most 254
   bytes, no white space or bracket), `host` (an IP address, or a host name of letters, digits and
   hyphens in labels), `port` (a JSON number from 1 to 65535), `choice` (one of its `options`,
-  which only a choice names) and `fingerprint` (64 lowercase hex). An optional blank may be left
+  which only a choice names), `fingerprint` (64 lowercase hex) and `mailbox_name` (a system
+  mailbox's name before the `@`: 1 to 64 of `[a-z0-9._-]`, starting with a letter or a digit, no
+  `..`, not ending in `.`). An optional blank may be left
   out of an order; every `$blank` that names it is optional too (the package is refused
   otherwise), so its key drops;
 - `founds` (an executive only, and every executive): the person it founds, its names and its
-  `email`, and its document. The person's `email` is exactly `{"$blank": "<blank>"}` of a blank of
-  type `email` that is not optional (docs/digital-executive-v1.md §61): an ED is born with its
-  email;
+  `email`, and its document. The person's `email` is exactly `{"$ref": "mailbox.address"}`, its
+  system mailbox's address (docs/ed-system-mailbox-v1.md): an ED is born with its mailbox;
+- `mailbox` (an executive only, and every executive): `{"name": {"$blank": "<blank>"}, "node":
+  "<role>"}`, the blank that holds the mailbox's name (of type `mailbox_name`, not optional) and the
+  package's one channel, the IO that reads and sends it, whose config's `io.person_ilk` is
+  `{"$ref": "grouping.ilk_id"}`. Its references, which SY.deploy fills from the record (the
+  address and the key) and from the installation's mail server (the rest): `mailbox.address`,
+  `mailbox.credential_key`, `mailbox.imap_host`, `mailbox.imap_port`, `mailbox.imap_security`,
+  `mailbox.smtp_host`, `mailbox.smtp_port`, `mailbox.smtp_security`, `mailbox.tls_fingerprint`;
+  only an executive names them;
 - a connection's own sections (a connection only, and every connection, stage 4 §2.1):
   - `family`: a token, `email` (more with more IOs);
   - `address`: exactly `{"$blank": "<blank>[.<field>]"}`, the blank that holds the connection's
@@ -159,7 +168,7 @@ What its kind allows:
 
 | Kind | Its nodes' work roles | Deployed into |
 | --- | --- | --- |
-| `executive` | exactly one `conscious` (an `AI`), and `channel`s (`IO`) | a new ED grouping |
+| `executive` | exactly one `conscious` (an `AI`), and one `channel` (an `IO`), its mailbox's | a new ED grouping |
 | `capability` | `agent`s (`AI`), `connector`s (`IO`), and exactly one `capability`, its door, a `WF` | the ED's grouping, or for every ED its tenant's |
 | `infrastructure` | `agent`s (`AI`), `connector`s (`IO`) | the tenant's grouping |
 | `connection` | exactly one `channel` (an `IO`) | an ED's grouping, always after the ED's birth |
@@ -285,19 +294,23 @@ the update. A test of the core library reads every file there (`every_package_th
 
 ### The plain ED (`plain-ed`)
 
-**Version 6** (docs/digital-executive-v1.md §61 and §64, docs/digital-executive-v1-cloud-asks.md
-§1, docs/digital-executive-v1-layer-3.md §7), the one a new ED is born from: an executive born with
-its email and no connector. Each of its channels is a connection added later into its grouping, an
-email connection with the ED's email.
+**Version 7** (docs/ed-system-mailbox-v1.md §8, docs/digital-executive-v1.md §61 and §64,
+docs/digital-executive-v1-layer-3.md §7), the one a new ED is born from: an executive born with its
+system mailbox on Fluxbee's mail server, which its own IO reads, its address the ED's email. Each
+of its other channels is a connection added later into its grouping (a customer's mailbox with its
+own address).
 
-- **Its blanks:** `display_name` and `company_name` (names, at most 128 bytes); `email` (`email`,
-  not optional: the ED's email, which no one else in the installation may hold; Fluxbee Cloud
-  proves the user holds it before the order, and SY.deploy trusts the order); `personality`
+- **Its blanks:** `display_name` and `company_name` (names, at most 128 bytes); `mailbox_name`
+  (`mailbox_name`, not optional: the system mailbox's name before the `@`, 1 to 64 of
+  `[a-z0-9._-]`, chosen by Fluxbee Cloud and taken as given); `personality`
   (`timezone`, a zone as the IANA database names it, `BLANK_INVALID` otherwise; `country_code`,
   `primary_language`, and optionally `region_code`, `deals_with` (what the ED deals with, one
   paragraph of at most 1,024 bytes), `description`, `biographical`, `narrative`).
+- **Its mailbox** (`mailbox`): `{"name": {"$blank": "mailbox_name"}, "node": "mailbox"}`: the
+  name, and the node that reads it. The address is the name `@` the domain SY.admin's
+  configuration names, and the server's data come from there too, never from the order.
 - **What it founds:** a virtual person with the two names and its email (`founds.person.email`,
-  `{"$blank": "email"}`), and its document (`schema` 1, `display_name`, `company_name`,
+  `{"$ref": "mailbox.address"}`), and its document (`schema` 1, `display_name`, `company_name`,
   `short_id`, `personality` with its asset's `sha256:` hash and the ED's settings: `timezone`,
   `country_code`, `region_code`, `primary_language` and `deals_with`), which lists no channels:
   identity holds them, each with the IO that carries it (stage 4 §2.7). The settings are in the document alone:
@@ -307,8 +320,16 @@ email connection with the ED's email.
   "speaks_as": <the ED>}`; its definition: the native role ("Digital executive") and handbooks
   ("Working with people on messaging channels" and "Working with the other Digital Executives of
   your company"), the operator's texts, and the personality made from its blank under the ED's
-  name, with no settings: its name, description, biography and narrative.
-- **Its vault:** none.
+  name, with no settings: its name, description, biography and narrative. Its config names
+  `system_mailbox`, the mailbox's node, so the ED writes first by a customer's mailbox when it has
+  one.
+- **Its mailbox's IO** (`mailbox`): `IO`, middle part `mailbox`, `io.email.imap`, `work_role`
+  `channel`, config as the `email-imap` connection's IO's (below), its `email` from the references
+  `mailbox.address`, `mailbox.imap_host`, `mailbox.imap_port`?, `mailbox.imap_security`?,
+  `mailbox.smtp_host`, `mailbox.smtp_port`?, `mailbox.smtp_security`?, `mailbox.tls_fingerprint`?
+  and its password `{"type": "vault_ref", "resource_type": "imap", "key": <mailbox.credential_key>}`.
+- **Its vault:** the mailbox's key, `ed_mailbox:<short id>`, to the mailbox's IO (SY.admin's
+  `ed_mailbox_make` writes it, assigned already).
 
 ### The connections
 
@@ -324,7 +345,8 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
 - **Its credential:** `{kind: password, resource_type: imap, fields: [{name: password}]}`: Cloud
   writes `{password}` to the tenant's vault, under the key the blank `credential_key` names, before
   its order or after it ([below](#a-connections-own-credential)).
-- **Its address:** the blank `address`, the ED's email. `reports_connection`: `true`.
+- **Its address:** the blank `address`, the customer's mailbox (never the ED's system mailbox).
+  `reports_connection`: `true`.
 - **Its sheet:** `address` (`email`), `imap_host` (`host`), `imap_port` (`port`, optional),
   `imap_security` (`choice` of `tls` and `starttls`, optional), `smtp_host`, `smtp_port` and
   `smtp_security` (the same), `username` (a `name` of at most 254 bytes, optional),
@@ -356,12 +378,13 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
      every connection is a later order into the ED's grouping (docs/digital-executive-v1.md §61);
    - a capability of one ED, or a connection: the ED's (`grouping.id`, its ILK or its short id),
      founded by an active deployment of the tenant (`NOT_FOUND`; `INVALID_REQUEST` while it is not
-     active), offered to that ED by its `eds` (`SOURCE_NOT_FOUND`), on the ED's hive; an email
-     connection into an ED that holds one (not removed) is `ONE_EMAIL_PER_ED`;
+     active), offered to that ED by its `eds` (`SOURCE_NOT_FOUND`), on the ED's hive;
    - an infrastructure or a capability of every ED: the tenant's (an id, when given, its tenant's
      id or its short id), or a new one;
    - a grouping with a run under way is `BUSY`; one that runs the package already, in a
-     deployment that holds what its blanks gave it (not removed), is `INVALID_REQUEST`;
+     deployment that holds what its blanks gave it (not removed), is `INVALID_REQUEST`, but for a
+     connection whose order carries its address, which runs again with another one, each mailbox
+     its own IO (FINDINGS A-516; the same address is the address check's `ADDRESS_TAKEN`);
 5. the blanks: exactly the package's, each by its type, an optional one left out
    (`BLANK_INVALID`, naming the blank); each credential key the blanks give a node (every vault
    entry's key, a `vault_key` blank's) the node's alone (`CREDENTIAL_IN_USE`, FINDINGS A-395,
@@ -378,11 +401,12 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
    key reserved for its node holds none until a put gives it one). A connection's own credential
    is not required, since its IO waits for it, but a key of its name of another type refuses the
    order (`RESOURCE_TYPE_MISMATCH`, [below](#a-connections-own-credential));
-8. the address (stage 4 §2.4, docs/digital-executive-v1.md §61), letter case not counting: an
-   executive's, the email its ED is born with (the blank of type email its person names); a
-   connection's, its address. One rule for both, in SY.deploy's own records:
-   - an email connection into an ED born with its email carries that email
-     (`ADDRESS_NOT_THE_EDS`);
+8. the address (stage 4 §2.4, docs/ed-system-mailbox-v1.md §8), letter case not counting: an
+   executive's, its system mailbox's, `<mailbox_name>@<domain>` in lowercase, the domain and the
+   server's data read through SY.admin's `ed_mailbox_status` (not answered: `BUSY`; no mail server
+   configured: `MAILBOX_NOT_CONFIGURED`); a connection's, its address. One rule for both, in
+   SY.deploy's own records:
+   - an email connection never carries its ED's system mailbox (`ADDRESS_TAKEN`);
    - no other deployment that holds one has the address in the same family, nor another ED as its
      email (`ADDRESS_TAKEN`). The ED a connection is for is no other;
    - SY.deploy reads no address in identity: who else holds one is identity's to say
@@ -415,49 +439,61 @@ SY.deploy never gives up while SY.admin's call still runs.
 
 ### An ED's birth
 
-The order (docs/digital-executive-v1.md §61), through Cloud or the operator's
-`POST /cd/deployments`, once Cloud proved the user holds the email:
+The order (docs/ed-system-mailbox-v1.md §8), through Cloud or the operator's
+`POST /cd/deployments`, the mailbox's name Cloud's:
 
 ```json
 {
   "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
   "request_key": "ed-laura-1",
-  "source": {"id": "plain-ed", "version": "6"},
+  "source": {"id": "plain-ed", "version": "7"},
   "grouping": {"kind": "ed"},
-  "blanks": {"display_name": "Laura", "company_name": "Acme", "email": "laura@acme.example",
+  "blanks": {"display_name": "Laura", "company_name": "Acme", "mailbox_name": "laura",
              "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}}
 }
 ```
 
 One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, founding, with `email`
-`laura@acme.example` (lowercased), checked free among SY.deploy's deployments before anything
-(step 8 of the checks). Its run:
+`laura@ed.fluxbee.ai`, checked free among SY.deploy's deployments before anything (step 8 of the
+checks), and its `mailbox` (`name`, `address`, `credential_key` `ed_mailbox:ed4qm7k2xa`, and the
+server's data as SY.admin named them). Its run:
 
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
-| 1 | `create_virtual_person` | `create_virtual_person` (motherbee) `{tenant_id, display_name, company_name, ilk_id, email: laura@acme.example}` |
-| 2 | `set_person_document` | `{ilk_id, document}` |
-| 3 | `write_assets:conscious` | none: the conscious's assets |
-| 4 | `run_node:conscious` | `run_node` `{node_name: AI.ed4qm7k2xa@worker1, ...}` |
-| 5 | `set_ilk_works_for:conscious` | `{ilk_id, works_for: <the ED>, work_role: conscious}` |
-| 6 | `set_ilk_definition:conscious` | its definition's hashes |
-| 7 | `record_active` | none |
+| 1 | `ed_mailbox_make` | `ed_mailbox_make` (motherbee) `{tenant_id, address: laura@ed.fluxbee.ai, credential_key: ed_mailbox:ed4qm7k2xa, assigned_ilk: <the mailbox IO's ILK>}`: the mailbox on the mail server, its password in the tenant's vault, assigned to its IO; skipped when the key holds a value (an earlier try made it) |
+| 2 | `create_virtual_person` | `create_virtual_person` (motherbee) `{tenant_id, display_name, company_name, ilk_id, email: laura@ed.fluxbee.ai}` |
+| 3 | `set_person_document` | `{ilk_id, document}` |
+| 4 | `write_assets:conscious` | none: the conscious's assets |
+| 5 | `run_node:conscious` | `run_node` `{node_name: AI.ed4qm7k2xa@worker1, ...}` |
+| 6 | `set_ilk_works_for:conscious` | `{ilk_id, works_for: <the ED>, work_role: conscious}` |
+| 7 | `set_ilk_definition:conscious` | its definition's hashes |
+| 8 | `run_node:mailbox` | `run_node` `{node_name: IO.imap.ed4qm7k2xa.laura_ed.fluxbee.ai@worker1, runtime: io.email.imap, ...}` |
+| 9 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
+| 10 | `vault_assign:mailbox` | the mailbox's key to its IO, as SY.admin left it |
+| 11 | `check_person:mailbox` | as a connection's ([below](#the-persons-check)) |
+| 12 | `record_active` | none |
+
+**The mailbox first** (the operator: *"casilla interna es el primer paso, si falla eso, falla el
+ED"*): a name the mail server holds already (`MAILBOX_TAKEN`), a key SY.admin's mail server does
+not know (`MAILBOX_KEY_NOT_REGISTERED`) or a domain changed since the order
+(`MAILBOX_DOMAIN_CHANGED`) fails the birth there, with nothing made; a service that does not answer
+(`MAILBOX_SERVICE_UNAVAILABLE`) is tried again, as SY.admin says it may be.
 
 Identity keeps the ED's email once, as its `email` identifier in the installation's scope, and
-makes no channel: the ED holds none until a connection's IO writes its own
-([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §4, §5). Then the executive's own vault
-entries, if its package has any (plain-ed has none), before the record. **Who else holds the
-email** is identity's to say, at step 1: another ILK that holds it in any scope (another ED, a
+makes no channel: the mailbox's IO writes its own once it confirms its person, as a connection's IO
+does ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §4, §5). **Who else holds the
+email** is identity's to say, at step 2: another ILK that holds it in any scope (another ED, a
 Fluxbee Cloud account, a person of any tenant) answers `ADDRESS_TAKEN`, and a marked ILK that
 keeps it until it is purged, `ILK_DELETED`. The birth fails there, its person not made, its
-record's `failure` naming the step and identity's code; `cd_remove` ends it. A birth that fails at
-any other step resumes with the same order.
+record's `failure` naming the step and identity's code, its system mailbox made; `cd_remove` ends
+it, the mailbox with it. A birth that fails at any other step resumes with the same order, and
+makes no second mailbox.
 
 ### A connection added later
 
 Every connection, the email's too, is a later order into an ED's grouping (`{kind: ed, id}`), the
-ED's founding deployment active, as a capability of one ED (stage 4 §2.4). The ED's mailbox, the
-ED's email in its `address`, into `ed4qm7k2xa`:
+ED's founding deployment active, as a capability of one ED (stage 4 §2.4). A customer's mailbox,
+with its own address, into `ed4qm7k2xa`:
 
 ```json
 {
@@ -475,7 +511,7 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
-| 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, runtime: io.email.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `email.take_since` its record's `deployment.created_at` |
+| 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa.laura_acme.example@worker1, runtime: io.email.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `email.take_since` its record's `deployment.created_at` |
 | 2 | `vault_assign:mailbox` | `vault_assign` (motherbee) `{key: imap-laura, tenant_id, assigned_ilks: [<the IO's ILK>], resource_type: imap}`: SY.vault reserves the key for the IO when the tenant holds none yet ([below](#a-connections-own-credential)) |
 | 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` says a state that is not `connecting`, which is recorded (below); only for an IO that reports its connection |
 | 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
@@ -511,9 +547,13 @@ retires the IO. Each state heals by itself or by an order:
 - It runs once a run: a retry or a restart after it never checks again within the run. An
   upgrade's or a going back's start clears it, and its run checks again (FINDINGS A-429).
 
-An ED holds one email connection (`ONE_EMAIL_PER_ED`), and an email connection carries the ED's
-email (`ADDRESS_NOT_THE_EDS`). The same package added again, its mail server changed for one,
-takes back its removed IO's ILK ([below](#a-removed-deployments-nodes-taken-back)).
+An ED holds an email connection per address, as many as it has, each IO named by its address
+(FINDINGS A-516); the same address twice, the same ED's included, is `ADDRESS_TAKEN`, and so is
+one whose IO's name another of the ED's mailboxes holds (two addresses that differ only in
+characters a name turns into `-`). An email connection never carries the ED's system mailbox
+(`ADDRESS_TAKEN`). The same address added again, its mail server changed for one, takes back its
+removed IO's ILK ([below](#a-removed-deployments-nodes-taken-back)); another address gets an IO
+of its own.
 
 #### The person's check
 
@@ -677,7 +717,7 @@ The ED's mailbox added again on another mail server, into `ed4qm7k2xa`:
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
 | 1 | `restore_ilk:mailbox` | `restore_ilk` (motherbee) `{ilk_id: <the removed IO's ILK>, tenant_id}` |
-| 2 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, ..., ilk_id: <the same ILK>, config}`, the config with the new blanks |
+| 2 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa.laura_acme.example@worker1, ..., ilk_id: <the same ILK>, config}`, the config with the new blanks |
 | 3 | `check_connection:mailbox` | `get_node_status`, until its connection says a state that is not `connecting`, recorded |
 | 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the same ILK>, works_for: <the ED>, work_role: channel}`, the relation it kept |
 | 5 | `check_person:mailbox` | `get_node_status`, until its status says identity confirms the ED |
@@ -873,7 +913,9 @@ CRM connector's ILK and launches it on it, compiles the door again, writes its d
   true}` on its hive (its running instances go with it; SY.wf-rules removes its node with the
   orchestrator's retire, its ILK marked `node_retired`, never purged; `WORKFLOW_NOT_FOUND` is
   done), any other node by `kill_node` `{node_name, retire_instance: true}`; then, for an ED,
-  `delete_ilk` `{ilk_id, tenant_id}` on the ED, which marks it; then the records go `removed`. A
+  `delete_ilk` `{ilk_id, tenant_id}` on the ED, which marks it, and its system mailbox by SY.admin's
+  `ed_mailbox_delete` `{tenant_id, address}` (only when its key holds a value: a birth that failed at
+  its make made none; `MAILBOX_NOT_FOUND` is done); then the records go `removed`. A
   tenant's grouping is named by the tenant's id or its short id, and has no person to mark.
 - **One deployment** (`deployment_id`): its nodes alone. The founding deployment alone is refused
   while the grouping has others, its connections among them (`DEPLOYMENT_NOT_REMOVABLE`);
@@ -889,7 +931,8 @@ CRM connector's ILK and launches it on it, compiles the door again, writes its d
   them; a deployment whose upgrade failed is removed as any. One that fails leaves its records
   `failed` (`operation: remove`), and `cd_remove` again resumes it.
 - **What stays:** the ILKs, marked, with their relations; the ED's document; the ED's email, held
-  by its marked ILK until it is purged; the credentials, for Cloud to delete; pages until their
+  by its marked ILK until it is purged, and its address held on the mail server by the installation;
+  the credentials, the system mailbox's key among them, for Cloud to delete; pages until their
   expiry; the removed deployments' records, with their nodes' names and ILKs, which a later
   deployment of the same names into the grouping takes back
   ([above](#a-removed-deployments-nodes-taken-back)). Purging stays the operator's.
@@ -959,8 +1002,13 @@ package stores, the .deb's and Archi's (its releases and the withdrawals).
   for test), a digit from 2 to 7, and 7 of `[a-z2-7]`: `ed4qm7k2xa`, `tn5aaaaaaa`. A deployment's
   id: `dp` and the same form.
 - Node names: `<KIND>.<middle.>?<short_id>@<hive>`: `AI.ed4qm7k2xa@worker1`,
-  `IO.imap.ed4qm7k2xa@worker1`, `AI.billing.ed4qm7k2xa@worker1`. No two nodes of one package have
-  one name. A WF's workflow is `<middle>.<short_id>`, unique per grouping (`billing.ed4qm7k2xa`,
+  `AI.billing.ed4qm7k2xa@worker1`, `IO.slack.ed4qm7k2xa@worker1`. The IO an address names (an
+  executive's system mailbox's, a connection's whose order carries its address) adds it after the
+  short id (R8 of docs/io/io-skeleton-v1.md, FINDINGS A-516): the whole address, its domain after
+  a `_`, in lowercase, each character a node name does not take turned into `-`,
+  `IO.imap.ed4qm7k2xa.laura_ed.fluxbee.ai@worker1`. A full name is at most 128 bytes, what identity's
+  shared memory holds for a node: a longer address is `BLANK_INVALID` at its order. No two nodes of
+  one package have one name. A WF's workflow is `<middle>.<short_id>`, unique per grouping (`billing.ed4qm7k2xa`,
   or `billing.tn5aaaaaaa` for every ED of a tenant), its node `WF.<workflow>@<hive>`.
 - ILK ids: `ilk:<uuid>`, minted before the record for the person and each `AI` and `IO`, passed to
   `create_virtual_person` and `run_node`; a WF's is the orchestrator's.

@@ -1,5 +1,6 @@
 //! The packages SY.deploy's tests deploy: the plain ED and the email connection as the .deb ships
-//! them (plain-ed 6, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
+//! them (plain-ed 7, born with its system mailbox and the IO that reads it; email-imap 2,
+//! io.email.imap's mailbox, a customer's own),
 //! and a capability with a WF at its door, an agent and a connector (of one ED, and of every ED of
 //! its tenant; and its version 2, which brings particular responsibilities).
 
@@ -8,7 +9,7 @@ use serde_json::{json, Value};
 use json_router::solution_package::{parse_package_value, ParsedPackage};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
-pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/6.json");
+pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/7.json");
 /// The email connection, as the .deb ships it (docs/io/io-email-imap-v1.md §3).
 pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 
@@ -28,21 +29,23 @@ pub fn email_imap() -> ParsedPackage {
     parse_package_value(&email_imap_value()).expect("email-imap parses")
 }
 
-/// A second email connection, of another package and IO name part (`IO.mail.`): an ED holds one
-/// email connection, and one added after its removal carries the ED's email.
-pub fn email_other_value() -> Value {
-    let mut value = email_imap_value();
-    value["id"] = json!("email-other");
-    value["nodes"][0]["middle"] = json!("mail");
-    value
+/// The Slack connection, as the .deb ships it (docs/io/io-slack-v1.md): a channel whose order
+/// carries no address, its IO learning its workspace and bot once connected.
+pub const CHAT_SLACK: &str = include_str!("../../../packaging/solutions/chat-slack/1.json");
+
+pub fn chat_slack_value() -> Value {
+    serde_json::from_str(CHAT_SLACK).expect("chat-slack is JSON")
 }
 
-/// plain-ed's blanks: its names, the ED's email, and its personality.
+/// plain-ed's blanks: its names, its system mailbox's name (the part of `email` before the `@`;
+/// the fake's mail server is `lab.test`'s, so `laura@lab.test` is born `laura@lab.test`), and its
+/// personality.
 pub fn ed_blanks(email: &str) -> Value {
+    let name = email.split('@').next().unwrap_or_default();
     json!({
         "display_name": "Laura Gómez",
         "company_name": "Acme",
-        "email": email,
+        "mailbox_name": name,
         "personality": {
             "timezone": "America/Argentina/Buenos_Aires",
             "country_code": "AR",
@@ -50,6 +53,22 @@ pub fn ed_blanks(email: &str) -> Value {
         }
     })
 }
+
+/// The mail server of the EDs' system mailboxes, as SY.admin's `ed_mailbox_status` names it: the
+/// lab's, its certificate pinned.
+pub fn mail_server() -> Value {
+    json!({
+        "imap_host": "mail.lab.test",
+        "imap_port": 993,
+        "imap_security": "tls",
+        "smtp_host": "mail.lab.test",
+        "smtp_port": 465,
+        "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0"
+    })
+}
+
+/// The domain of the EDs' system mailboxes on the fake's mail server.
+pub const MAIL_DOMAIN: &str = "lab.test";
 
 /// email-imap's blanks: the mailbox on the lab's server, its certificate pinned, its password in
 /// the tenant's key `acme-laura-imap`.

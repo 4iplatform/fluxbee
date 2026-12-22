@@ -2,9 +2,10 @@
 //! plus its blanks' values, with every name and id made concrete: the grouping's refs first (the
 //! ED's ILK, its short id, its tenant, its hive, its conscious), the deployment's creation, then
 //! each node's name and ILK, each agent's assets, each config and WF definition, and whom each
-//! node works for; a founded person with its email, a connection's channel, and a capability's
-//! door's document, its particular responsibilities (docs/digital-executive-v1-layer-3.md §14,
-//! step 4). It is computed from the deployment's record (its ids, its hive, its creation) and the
+//! node works for; a founded person with its email, its system mailbox
+//! (docs/ed-system-mailbox-v1.md: the `mailbox.*` refs, from the record, and its credential given
+//! to its IO), a connection's channel, and a capability's door's document, its particular
+//! responsibilities (docs/digital-executive-v1-layer-3.md §14, step 4). It is computed from the deployment's record (its ids, its hive, its creation) and the
 //! package's copy, whose nodes name their runtime versions (FINDINGS A-417), so a restart computes
 //! the same.
 
@@ -19,9 +20,13 @@ use json_router::agent_assets::{
 
 use json_router::solution_package::{
     asset_ref, capability_document, connection_address, node_ilk_ref, node_name_ref,
-    resolve_template, resolve_workflow, rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF,
-    REF_DEPLOYMENT_CREATED_AT, REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK,
-    REF_GROUPING_SHORT_ID, REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
+    resolve_template, resolve_workflow, rfc3339_utc, ParsedPackage, MAILBOX_RESOURCE_TYPE, NODE_IO,
+    NODE_WF, REF_DEPLOYMENT_CREATED_AT, REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE,
+    REF_GROUPING_ILK, REF_GROUPING_SHORT_ID, REF_GROUPING_TENANT, REF_MAILBOX_ADDRESS,
+    REF_MAILBOX_CREDENTIAL_KEY, REF_MAILBOX_IMAP_HOST, REF_MAILBOX_IMAP_PORT,
+    REF_MAILBOX_IMAP_SECURITY, REF_MAILBOX_SMTP_HOST, REF_MAILBOX_SMTP_PORT,
+    REF_MAILBOX_SMTP_SECURITY, REF_MAILBOX_TLS_FINGERPRINT, WORK_ROLE_CAPABILITY,
+    WORK_ROLE_CHANNEL,
 };
 
 use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordNode, RecordVault};
@@ -34,6 +39,8 @@ pub struct DesiredState {
     pub grouping: GroupingRef,
     /// The person the deployment founds, when it founds one.
     pub person: Option<DesiredPerson>,
+    /// Its ED's system mailbox, when it founds one (docs/ed-system-mailbox-v1.md).
+    pub mailbox: Option<DesiredMailbox>,
     /// A connection's channel, when the deployment is a connection's.
     pub connection: Option<DesiredConnection>,
     pub nodes: Vec<DesiredNode>,
@@ -51,12 +58,35 @@ pub struct DesiredPerson {
     pub ilk_id: String,
     pub display_name: String,
     pub company_name: Option<String>,
-    /// The email that identifies the ED, its executive's blank of type email (the record's,
-    /// docs/digital-executive-v1.md §61).
+    /// The email that identifies the ED, its system mailbox's address (the record's,
+    /// docs/ed-system-mailbox-v1.md).
     pub email: String,
     /// Its document, written at its birth only (`push_person`).
     pub document: Value,
 }
+
+/// An ED's system mailbox (docs/ed-system-mailbox-v1.md): made first at its birth
+/// (`ed_mailbox_make`), its password put in the tenant's vault under `credential_key` and given
+/// to its IO (`assigned_ilk`) at once, so no other node of the tenant reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesiredMailbox {
+    pub address: String,
+    pub credential_key: String,
+    /// Its IO's ILK.
+    pub assigned_ilk: String,
+}
+
+/// The `mailbox.*` refs of the installation's mail server, by the field of the record's `server`
+/// that fills each.
+const MAILBOX_SERVER_REFS: [(&str, &str); 7] = [
+    ("imap_host", REF_MAILBOX_IMAP_HOST),
+    ("imap_port", REF_MAILBOX_IMAP_PORT),
+    ("imap_security", REF_MAILBOX_IMAP_SECURITY),
+    ("smtp_host", REF_MAILBOX_SMTP_HOST),
+    ("smtp_port", REF_MAILBOX_SMTP_PORT),
+    ("smtp_security", REF_MAILBOX_SMTP_SECURITY),
+    ("tls_fingerprint", REF_MAILBOX_TLS_FINGERPRINT),
+];
 
 /// A connection's channel (stage 4 §2): its family and address, and its IO, whose connection
 /// SY.deploy checks (when its status reports one) before the IO works for the ED, recording what
@@ -270,6 +300,25 @@ pub fn desired_state(
         REF_DEPLOYMENT_CREATED_AT.to_string(),
         json!(rfc3339_utc(record.created_at_ms)),
     );
+    // An ED's system mailbox: its address and its key, and the mail server's data as its order
+    // fixed them; a field the installation does not name is no ref, and a template names it
+    // optional.
+    if package.mailbox.is_some() {
+        let mailbox = record
+            .mailbox
+            .as_ref()
+            .ok_or("the founding deployment's record names no system mailbox")?;
+        refs.insert(REF_MAILBOX_ADDRESS.to_string(), json!(mailbox.address));
+        refs.insert(
+            REF_MAILBOX_CREDENTIAL_KEY.to_string(),
+            json!(mailbox.credential_key),
+        );
+        for (field, name) in MAILBOX_SERVER_REFS {
+            if let Some(value) = mailbox.server.get(field).filter(|value| !value.is_null()) {
+                refs.insert(name.to_string(), value.clone());
+            }
+        }
+    }
     for node in &package.nodes {
         let made = record
             .node(&node.role)
@@ -420,6 +469,30 @@ pub fn desired_state(
             reserve: package.is_connection_credential(entry),
         });
     }
+    // The system mailbox's credential, given to its IO alone: SY.admin puts it so at the
+    // mailbox's making, and the run reads its assignment as any key's.
+    let mailbox = match (&package.mailbox, &record.mailbox) {
+        (Some(spec), Some(made)) => {
+            let node = nodes
+                .iter()
+                .find(|node| node.role == spec.node)
+                .ok_or_else(|| format!("the mailbox's IO '{}' has no node", spec.node))?;
+            vault.push(DesiredVault {
+                key: made.credential_key.clone(),
+                resource_type: MAILBOX_RESOURCE_TYPE.to_string(),
+                node_role: node.role.clone(),
+                node_name: node.node_name.clone(),
+                ilk_id: node.ilk_id.clone(),
+                reserve: false,
+            });
+            Some(DesiredMailbox {
+                address: made.address.clone(),
+                credential_key: made.credential_key.clone(),
+                assigned_ilk: node.ilk_id.clone(),
+            })
+        }
+        _ => None,
+    };
     let dropped = record
         .live_nodes()
         .filter(|made| !package.nodes.iter().any(|node| node.role == made.role))
@@ -431,6 +504,7 @@ pub fn desired_state(
         hive: record.hive.clone(),
         grouping: record.grouping.clone(),
         person,
+        mailbox,
         connection,
         nodes,
         vault,
@@ -466,14 +540,20 @@ pub fn record_parts(desired: &DesiredState) -> (BTreeMap<String, RecordAssets>, 
 pub mod tests {
     use super::*;
     use crate::fixtures::{
-        billing, billing_blanks, billing_responsible, ed_blanks, email_imap, every_ed, plain_ed,
+        billing, billing_blanks, billing_responsible, ed_blanks, email_imap, every_ed, mail_server,
+        plain_ed,
     };
     use crate::store::{DeploymentState, RecordNode, SourceRef};
 
     pub const PERSON: &str = "ilk:550e8400-e29b-41d4-a716-446655440001";
     pub const CONSCIOUS: &str = "ilk:550e8400-e29b-41d4-a716-446655440002";
-    /// plain-ed's founding record: an ED born with its email and no connector, its conscious
-    /// alone.
+    /// The IO of the ED's system mailbox.
+    pub const ED_MAILBOX: &str = "ilk:550e8400-e29b-41d4-a716-446655440008";
+    /// The vault key of the ED's system mailbox's password.
+    pub const ED_MAILBOX_KEY: &str = "ed_mailbox:ed4qm7k2xa";
+
+    /// plain-ed's founding record: an ED born with its system mailbox `laura@lab.test`, its
+    /// conscious and its mailbox's IO.
     pub fn founding_record() -> DeploymentRecord {
         let parsed = plain_ed();
         DeploymentRecord {
@@ -489,25 +569,43 @@ pub mod tests {
             request_hash: "x".to_string(),
             source: SourceRef {
                 id: "plain-ed".to_string(),
-                version: "6".to_string(),
+                version: "7".to_string(),
                 hash: parsed.hash.clone(),
             },
             founding: true,
             email: Some("laura@lab.test".to_string()),
+            mailbox: Some(crate::store::RecordMailbox {
+                name: "laura".to_string(),
+                address: "laura@lab.test".to_string(),
+                credential_key: ED_MAILBOX_KEY.to_string(),
+                server: mail_server(),
+            }),
             connection: None,
             connection_check: None,
             blanks: ed_blanks("laura@lab.test"),
             hive: "worker1".to_string(),
-            nodes: vec![RecordNode {
-                role: "conscious".to_string(),
-                node_name: "AI.ed4qm7k2xa@worker1".to_string(),
-                ilk_id: CONSCIOUS.to_string(),
-                runtime: "ai.generic".to_string(),
-                work_role: "conscious".to_string(),
-                revived_from: None,
-                config: None,
-                retired: false,
-            }],
+            nodes: vec![
+                RecordNode {
+                    role: "conscious".to_string(),
+                    node_name: "AI.ed4qm7k2xa@worker1".to_string(),
+                    ilk_id: CONSCIOUS.to_string(),
+                    runtime: "ai.generic".to_string(),
+                    work_role: "conscious".to_string(),
+                    revived_from: None,
+                    config: None,
+                    retired: false,
+                },
+                RecordNode {
+                    role: "mailbox".to_string(),
+                    node_name: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
+                    ilk_id: ED_MAILBOX.to_string(),
+                    runtime: "io.email.imap".to_string(),
+                    work_role: "channel".to_string(),
+                    revived_from: None,
+                    config: None,
+                    retired: false,
+                },
+            ],
             assets: BTreeMap::new(),
             vault: Vec::new(),
             versions: Vec::new(),
@@ -534,8 +632,8 @@ pub mod tests {
         assert_eq!(person.display_name, "Laura Gómez");
         assert_eq!(person.company_name.as_deref(), Some("Acme"));
         assert_eq!(person.email, "laura@lab.test");
-        let [conscious] = &desired.nodes[..] else {
-            panic!("its conscious alone: {:?}", desired.nodes)
+        let [conscious, mailbox] = &desired.nodes[..] else {
+            panic!("its conscious and its mailbox's IO: {:?}", desired.nodes)
         };
         let definition = conscious.definition.as_ref().expect("its definition");
         let personality = definition.personality.as_ref().expect("a personality");
@@ -557,7 +655,39 @@ pub mod tests {
         );
         assert_eq!(
             conscious.config,
-            json!({"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"}, "speaks_as": PERSON})
+            json!({
+                "behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
+                "speaks_as": PERSON,
+                "system_mailbox": "IO.imap.ed4qm7k2xa.laura_lab.test@worker1"
+            })
+        );
+        // Its mailbox's IO: the mail server's data as the record fixed them (no smtp_security
+        // named, so none), its password by the ED's key, and the ED it carries.
+        assert_eq!(
+            mailbox.config,
+            json!({
+                "io": {"dst_node": "AI.ed4qm7k2xa@worker1", "person_ilk": PERSON},
+                "email": {
+                    "address": "laura@lab.test",
+                    "imap_host": "mail.lab.test",
+                    "imap_port": 993,
+                    "imap_security": "tls",
+                    "smtp_host": "mail.lab.test",
+                    "smtp_port": 465,
+                    "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
+                    "take_since": "1970-01-01T00:00:00Z",
+                    "password": {"type": "vault_ref", "resource_type": "imap", "key": ED_MAILBOX_KEY}
+                }
+            })
+        );
+        assert_eq!(mailbox.person(), Some(PERSON));
+        assert_eq!(
+            desired.mailbox,
+            Some(DesiredMailbox {
+                address: "laura@lab.test".to_string(),
+                credential_key: ED_MAILBOX_KEY.to_string(),
+                assigned_ilk: ED_MAILBOX.to_string(),
+            })
         );
         let handbooks: Vec<&str> = definition
             .handbooks
@@ -589,7 +719,17 @@ pub mod tests {
             })
         );
         assert!(desired.connection.is_none());
-        assert!(desired.vault.is_empty());
+        assert_eq!(
+            desired.vault,
+            [DesiredVault {
+                key: ED_MAILBOX_KEY.to_string(),
+                resource_type: "imap".to_string(),
+                node_role: "mailbox".to_string(),
+                node_name: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
+                ilk_id: ED_MAILBOX.to_string(),
+                reserve: false,
+            }]
+        );
         // The same record always gives the same state: a resume converges on it.
         assert_eq!(desired_state(&plain_ed(), &record).expect("again"), desired);
     }
@@ -624,6 +764,7 @@ pub mod tests {
         };
         record.founding = false;
         record.email = None;
+        record.mailbox = None;
         record.blanks = billing_blanks();
         record.nodes = vec![
             RecordNode {
@@ -815,6 +956,7 @@ pub mod tests {
         };
         record.founding = false;
         record.email = None;
+        record.mailbox = None;
         record.connection = Some(crate::store::RecordConnection {
             family: "email".to_string(),
             address: Some("laura@lab.test".to_string()),
@@ -823,7 +965,7 @@ pub mod tests {
         record.created_at_ms = 1_795_874_531_001;
         record.nodes = vec![RecordNode {
             role: "mailbox".to_string(),
-            node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            node_name: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
             ilk_id: MAILBOX.to_string(),
             runtime: "io.email.imap".to_string(),
             work_role: "channel".to_string(),
@@ -835,7 +977,7 @@ pub mod tests {
     }
 
     #[test]
-    fn an_ed_s_person_is_born_with_its_email_and_its_document_lists_no_channel() {
+    fn an_ed_s_person_is_born_with_its_mailbox_s_address_and_its_document_lists_no_channel() {
         let desired = desired_state(&plain_ed(), &founding_record()).expect("desired");
         let person = desired.person.as_ref().expect("a founded person");
         assert_eq!(person.email, "laura@lab.test");
@@ -845,14 +987,37 @@ pub mod tests {
             person.document
         );
         assert!(desired.connection.is_none());
-        assert_eq!(desired.nodes.len(), 1);
-        assert!(desired.vault.is_empty());
-        // A founding record that names no email has no desired state: an ED is born with it.
+        assert_eq!(desired.nodes.len(), 2);
+        // A founding record that names no email, or no mailbox, has no desired state: an ED is
+        // born with its mailbox.
         let mut no_email = founding_record();
         no_email.email = None;
         assert!(desired_state(&plain_ed(), &no_email)
             .expect_err("refused")
             .contains("email"));
+        let mut no_mailbox = founding_record();
+        no_mailbox.mailbox = None;
+        assert!(desired_state(&plain_ed(), &no_mailbox)
+            .expect_err("refused")
+            .contains("system mailbox"));
+        // A server that names no port: the IO's config has none, and the IO takes its default.
+        let mut portless = founding_record();
+        portless.mailbox.as_mut().expect("mailbox").server =
+            json!({"imap_host": "mail.lab.test", "smtp_host": "mail.lab.test"});
+        let desired = desired_state(&plain_ed(), &portless).expect("desired");
+        let email = desired.nodes[1].config["email"].as_object().expect("email");
+        let mut fields: Vec<&str> = email.keys().map(String::as_str).collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                "address",
+                "imap_host",
+                "password",
+                "smtp_host",
+                "take_since"
+            ]
+        );
     }
 
     #[test]
@@ -899,7 +1064,7 @@ pub mod tests {
                 key: "acme-laura-imap".to_string(),
                 resource_type: "imap".to_string(),
                 node_role: "mailbox".to_string(),
-                node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+                node_name: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
                 ilk_id: MAILBOX.to_string(),
                 reserve: true,
             }]
@@ -950,10 +1115,12 @@ pub mod tests {
 
     #[test]
     fn a_record_without_one_of_the_source_s_nodes_has_no_desired_state() {
-        let mut record = founding_record();
-        record.nodes.pop();
-        assert!(desired_state(&plain_ed(), &record)
-            .expect_err("refused")
-            .contains("conscious"));
+        for role in ["conscious", "mailbox"] {
+            let mut record = founding_record();
+            record.nodes.retain(|node| node.role != role);
+            assert!(desired_state(&plain_ed(), &record)
+                .expect_err("refused")
+                .contains(role));
+        }
     }
 }

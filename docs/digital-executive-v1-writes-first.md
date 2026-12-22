@@ -120,7 +120,7 @@ the first lines below, §2.4 and §2.5 are 0.1.197 to 0.1.199's.
 ### 2.1 The ED's mailbox
 
 The node that owns the ED's own address on the channel: the ICH entry of the ED's ILK whose
-`owner_l2_name` is an IO (`IO.imap.ed5nybg43t@worker1`). The IO wrote it when it registered the
+`owner_l2_name` is an IO (`IO.imap.ed5nybg43t.laura_acme.com@worker1`). The IO wrote it when it registered the
 address (A-448). Read from identity's shared memory.
 
 - **The channel is email in v1,** the only one that opens a conversation.

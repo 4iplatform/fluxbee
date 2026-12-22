@@ -93,10 +93,18 @@ fn no_mailbox() -> ToRefused {
 }
 
 /// The ED's mailbox in identity's `directory`: a channel of type `email` that `ed` speaks through,
-/// whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its tenant is the ED's
-/// ILK's. Without one, `no_mailbox`.
-pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, ToRefused> {
+/// whose node is an IO's (`IO.<name>@<hive>`). A customer's own mailbox, a connection, writes
+/// first; the ED's system mailbox, whose IO is `system` (its config's `system_mailbox`,
+/// docs/ed-system-mailbox-v1.md §1.8), only when the ED has no other; of several, the lowest
+/// `ich_id`. Its tenant is the ED's ILK's. Without one, `no_mailbox`.
+pub fn mailbox_of(
+    directory: &IdentityDirectory,
+    ed: &str,
+    system: Option<&str>,
+) -> Result<Mailbox, ToRefused> {
     let held = directory.ilk(ed).ok_or_else(no_mailbox)?;
+    let is_system =
+        |node: &str| system.is_some_and(|system| node.eq_ignore_ascii_case(system.trim()));
     let channel = directory
         .channels_of(ed)
         .filter(|channel| {
@@ -105,7 +113,11 @@ pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, To
                 && node.starts_with("IO.")
                 && node.contains('@')
         })
-        .min_by(|a, b| a.ich_id.cmp(&b.ich_id))
+        .min_by(|a, b| {
+            is_system(a.node.trim())
+                .cmp(&is_system(b.node.trim()))
+                .then_with(|| a.ich_id.cmp(&b.ich_id))
+        })
         .ok_or_else(no_mailbox)?;
     Ok(Mailbox {
         io_node: channel.node.trim().to_string(),
@@ -550,7 +562,7 @@ mod tests {
     }
 
     fn mailbox() -> Mailbox {
-        mailbox_of(&directory(), ED).expect("a mailbox")
+        mailbox_of(&directory(), ED, None).expect("a mailbox")
     }
 
     /// What identity knows of the test people besides their name: Ana Perez's place.
@@ -571,7 +583,7 @@ mod tests {
                 tenant: TENANT.to_string(),
             }
         );
-        let refusal = mailbox_of(&directory(), "ilk:ana").unwrap_err();
+        let refusal = mailbox_of(&directory(), "ilk:ana", None).unwrap_err();
         assert_eq!(refusal.code, NO_MAILBOX, "Ana speaks through no channel");
         // A channel of another type and one no IO connects are no mailbox.
         for (channel_type, node) in [("slack", MAILBOX), ("email", "AI.laura@worker1")] {
@@ -579,7 +591,7 @@ mod tests {
             other.channels[0].channel_type = channel_type.to_string();
             other.channels[0].node = node.to_string();
             assert_eq!(
-                mailbox_of(&other, ED).unwrap_err().code,
+                mailbox_of(&other, ED, None).unwrap_err().code,
                 NO_MAILBOX,
                 "{channel_type} {node}"
             );
@@ -593,8 +605,23 @@ mod tests {
         };
         two.channels.push(lower);
         assert_eq!(
-            mailbox_of(&two, ED).expect("a mailbox").io_node,
+            mailbox_of(&two, ED, None).expect("a mailbox").io_node,
             "IO.imap.other@worker1"
+        );
+        // A customer's own mailbox writes before the ED's system mailbox, whatever their
+        // `ich_id`s; the system mailbox when it is the only one (docs/ed-system-mailbox-v1.md
+        // §1.8).
+        assert_eq!(
+            mailbox_of(&two, ED, Some("IO.imap.other@worker1"))
+                .expect("a mailbox")
+                .io_node,
+            MAILBOX
+        );
+        assert_eq!(
+            mailbox_of(&directory(), ED, Some(MAILBOX))
+                .expect("a mailbox")
+                .io_node,
+            MAILBOX
         );
     }
 

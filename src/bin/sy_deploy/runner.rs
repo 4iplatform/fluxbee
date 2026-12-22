@@ -47,7 +47,7 @@ use crate::desired::{DesiredNode, DesiredState};
 use crate::service::{secrets_of, vault_list_call, Deployer, Job};
 use crate::steps::{
     build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT, KILL_WAIT,
-    MOTHERBEE, WF_WAIT,
+    MAILBOX_WAIT, MOTHERBEE, WF_WAIT,
 };
 use crate::store::{DeploymentState, Failure, RecordNode, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE};
 use crate::world::{AdminCall, AdminOutcome};
@@ -881,6 +881,9 @@ impl Deployer {
                         .into_iter()
                         .find(|secret| secret.key == entry.key)
                     {
+                        if secret.has_value {
+                            observed.vault_valued.insert(entry.key.clone());
+                        }
                         observed
                             .vault_assigned
                             .insert(entry.key.clone(), secret.assigned_ilks);
@@ -1115,8 +1118,10 @@ impl Deployer {
 
     /// Retires each deployment's nodes, newest deployment first (an ED's connections before its
     /// founding deployment, so nothing more comes in before its conscious goes) and each one's
-    /// nodes in the source's reverse order; marks the person when the whole grouping goes; then
-    /// the records go `removed`.
+    /// nodes in the source's reverse order; marks the person when the whole grouping goes, and
+    /// deletes its system mailbox with its mail (docs/ed-system-mailbox-v1.md §1.7: its address
+    /// stays held by the installation; a mailbox not there is done); then the records go
+    /// `removed`.
     async fn run_remove(&self, deployment_ids: &[String], person: Option<&str>, tenant_id: &str) {
         let tries = self.tries();
         // The person's mark goes in the founding deployment's journal: the oldest, the list's last.
@@ -1169,6 +1174,27 @@ impl Deployer {
                             continue 'tries;
                         }
                         self.fail_removal(deployment_ids, "delete_ilk:person", &code, &detail);
+                        return;
+                    }
+                }
+                // The founding deployment's mailbox, its IO retired above: the oldest, the list's
+                // last.
+                let mailbox = self.record(&journal_id).and_then(|record| record.mailbox);
+                if let Some(mailbox) = mailbox {
+                    if let Err((code, detail, retry)) = self
+                        .delete_mailbox(
+                            &journal_id,
+                            &mailbox.address,
+                            &mailbox.credential_key,
+                            tenant_id,
+                        )
+                        .await
+                    {
+                        if retry && attempt < tries {
+                            self.pause(attempt).await;
+                            continue 'tries;
+                        }
+                        self.fail_removal(deployment_ids, "ed_mailbox_delete", &code, &detail);
                         return;
                     }
                 }
@@ -1325,6 +1351,57 @@ impl Deployer {
         }
     }
 
+    /// Deletes an ED's system mailbox with its mail (`ed_mailbox_delete`, docs/ed-system-mailbox-v1.md
+    /// §1.7), if its birth made it: its key in the vault holds a value, which only the mailbox's
+    /// making puts (a birth that failed at its first step, the name taken, made none, and the
+    /// address is another's). One the mail server holds no more (`MAILBOX_NOT_FOUND`) is done.
+    async fn delete_mailbox(
+        &self,
+        deployment_id: &str,
+        address: &str,
+        credential_key: &str,
+        tenant_id: &str,
+    ) -> Result<(), (String, String, bool)> {
+        let read = vault_list_call(tenant_id, None, Some(credential_key), MAILBOX_WAIT);
+        let made = match self.admin.call(&read).await {
+            AdminOutcome::Ok(payload) => secrets_of(&payload)
+                .iter()
+                .any(|secret| secret.key == credential_key && secret.has_value),
+            // A read that did not pass is tried again, as the removal's other steps are.
+            AdminOutcome::Refused { code, detail, .. } => return Err((code, detail, true)),
+            AdminOutcome::Unanswered(why) => return Err(("UNANSWERED".to_string(), why, true)),
+        };
+        if !made {
+            self.journal(
+                deployment_id,
+                json!({"event": "skipped", "step": "ed_mailbox_delete", "why": "its birth made no mailbox"}),
+            );
+            return Ok(());
+        }
+        let call = AdminCall {
+            action: "ed_mailbox_delete".to_string(),
+            target: MOTHERBEE.to_string(),
+            params: json!({"tenant_id": tenant_id, "address": address}),
+            timeout: MAILBOX_WAIT,
+        };
+        let outcome = self
+            .journaled(deployment_id, "ed_mailbox_delete", Some(&call), async {
+                match self.admin.call(&call).await {
+                    AdminOutcome::Refused { code, .. } if code == "MAILBOX_NOT_FOUND" => {
+                        StepOutcome::Done(json!({"not_found": true}))
+                    }
+                    other => outcome_of(other),
+                }
+            })
+            .await;
+        match outcome {
+            StepOutcome::Done(_) => Ok(()),
+            StepOutcome::Retry { code, detail } => Err((code, detail, true)),
+            StepOutcome::Fail { code, detail } => Err((code, detail, false)),
+            StepOutcome::IlkPurged => Err(("UNEXPECTED".to_string(), String::new(), false)),
+        }
+    }
+
     fn fail_removal(&self, deployment_ids: &[String], step: &str, code: &str, detail: &str) {
         let at_ms = self.world.now_ms();
         for deployment_id in deployment_ids {
@@ -1383,7 +1460,7 @@ mod tests {
     fn status(lifecycle: &str, config: bool, state: bool) -> AdminOutcome {
         AdminOutcome::Ok(json!({
             "status": "ok",
-            "node_name": "IO.imap.ed4qm7k2xa@worker1",
+            "node_name": "IO.imap.ed4qm7k2xa.laura_lab.test@worker1",
             "node_status": {
                 "lifecycle_state": lifecycle,
                 "config": {"exists": config, "valid": config},

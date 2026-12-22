@@ -1,5 +1,7 @@
 #[path = "sy_admin/acme.rs"]
 mod acme;
+#[path = "sy_admin/ed_mailbox.rs"]
+mod ed_mailbox;
 #[path = "sy_admin/exposures.rs"]
 mod exposures;
 #[path = "sy_admin/installation_update.rs"]
@@ -197,6 +199,9 @@ struct HiveFile {
     /// The ACME client's section (docs/acme-edge-certificates-v1.md §3), read as raw YAML: a
     /// section that cannot work turns ACME off with a reason, it never fails the boot.
     acme: Option<serde_yaml::Value>,
+    /// The EDs' mail server (docs/ed-system-mailbox-v1.md §2), read as raw YAML at each of its
+    /// actions (`ed_mailbox::config_from`): none, or one that cannot work, and no ED is born.
+    ed_mailbox: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5490,6 +5495,9 @@ enum InternalActionRoute {
     DeployCommand,
     /// One of SY.deploy's reads, forwarded to `SY.deploy@motherbee` as an L2 `query`.
     DeployQuery,
+    /// SY.admin's side of the EDs' system mailboxes (docs/ed-system-mailbox-v1.md §3): its status,
+    /// and SY.deploy's make and delete (`ed_mailbox::handle`).
+    EdMailbox,
 }
 
 #[derive(Clone, Copy)]
@@ -5500,7 +5508,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "38";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "39";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -6275,6 +6283,24 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         allow_legacy_hive_id: false,
     },
     InternalActionSpec {
+        action: "ed_mailbox_status",
+        route: InternalActionRoute::EdMailbox,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "ed_mailbox_make",
+        route: InternalActionRoute::EdMailbox,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "ed_mailbox_delete",
+        route: InternalActionRoute::EdMailbox,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
         action: "acme_status",
         route: InternalActionRoute::Acme,
         requires_target: false,
@@ -6451,8 +6477,9 @@ enum MeshAccess {
     Cloud,
     /// SY.deploy's alone, `SY.deploy@motherbee`, for a step of its deployments in its row
     /// (`DEPLOY_STEP_ACTIONS`) that no one else takes: a capability's door's document
-    /// (docs/digital-executive-v1-layer-3.md §14, step 4). Not Archi, nobody else on the mesh, and
-    /// the handler refuses the HTTP API and the executor too (`refuse_deploy_only_write`).
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4), an ED's system mailbox made and deleted
+    /// (docs/ed-system-mailbox-v1.md §3). Not Archi, nobody else on the mesh, and the handlers
+    /// refuse the HTTP API and the executor too (`refuse_deploy_only_write`).
     Deploy,
 }
 
@@ -6496,6 +6523,11 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // step of its deployment (docs/digital-executive-v1-layer-3.md §14, step 4); neither Archi
         // nor Fluxbee Cloud.
         "set_capability_document" => MeshAccess::Deploy,
+        // The EDs' system mailboxes (docs/ed-system-mailbox-v1.md §3): a mailbox made at an ED's
+        // birth and deleted at its removal, steps of SY.deploy's alone; their status Archi reads,
+        // as SY.deploy does at an executive's order.
+        "ed_mailbox_make" | "ed_mailbox_delete" => MeshAccess::Deploy,
+        "ed_mailbox_status" => MeshAccess::Archi,
         // Every enabled exposure closes at once, whoever is in one cut: the operator's brake, on
         // the operator's word alone, never Fluxbee Cloud's (the operator, 2026-12-02).
         "close_all_exposures" => MeshAccess::Nobody,
@@ -6828,7 +6860,7 @@ const DEPLOY_NODE_ROLE: &str = "SY.deploy";
 /// 3 adds its workflows (docs/digital-executive-v1-stage-3.md §4): `wf_rules_delete` has
 /// SY.wf-rules purge the workflow's WF node under SY.wf-rules' own row, SY.deploy asking for no
 /// purge itself.
-const DEPLOY_STEP_ACTIONS: [&str; 21] = [
+const DEPLOY_STEP_ACTIONS: [&str; 24] = [
     // A node's whole life.
     "run_node",
     "start_node",
@@ -6859,6 +6891,11 @@ const DEPLOY_STEP_ACTIONS: [&str; 21] = [
     // Its tenant's keys.
     "vault_list",
     "vault_assign",
+    // An ED's system mailbox (docs/ed-system-mailbox-v1.md §3): the mail server's data at an
+    // executive's order, the mailbox made first at its birth, deleted at its removal.
+    "ed_mailbox_status",
+    "ed_mailbox_make",
+    "ed_mailbox_delete",
 ];
 
 /// SY.deploy@motherbee's row in the A-62 table: the actions of `DEPLOY_STEP_ACTIONS`, a node's
@@ -6872,8 +6909,8 @@ fn authorize_deploy_step(
     if !DEPLOY_STEP_ACTIONS.contains(&action) {
         return Err(format!(
             "{caller} may not ask for '{action}': SY.deploy's row holds a node's life, a \
-             deployment's people, its workflows and its tenant's keys \
-             (docs/digital-executive-v1-stage-2.md §8, stage 3 §4)"
+             deployment's people, its workflows, its tenant's keys and an ED's system mailbox \
+             (docs/digital-executive-v1-stage-2.md §8, stage 3 §4, docs/ed-system-mailbox-v1.md)"
         ));
     }
     if action == "kill_node"
@@ -11550,6 +11587,27 @@ async fn dispatch_internal_admin_command(
         InternalActionRoute::DeployQuery => {
             handle_deploy_order(client, &ctx.hive_id, action, "query", params).await
         }
+        // The EDs' system mailboxes: the make and the delete SY.deploy's alone, in the audit log;
+        // the status a read.
+        InternalActionRoute::EdMailbox => {
+            if let Some(refusal) = refuse_deploy_only_write(action, origin, &ctx.hive_id) {
+                return Ok(InternalAdminDispatchResult {
+                    http_status: refusal.0,
+                    envelope: parse_internal_response_envelope(action, refusal.0, &refusal.1),
+                });
+            }
+            let started = Instant::now();
+            let logged_params = admin_command_log_params(&params);
+            let (status, body) = ed_mailbox::handle(ctx, client, action, &params).await;
+            if !admin_action_is_read_only(action) {
+                let result = Ok(InternalAdminDispatchResult {
+                    http_status: status,
+                    envelope: parse_internal_response_envelope(action, status, &body),
+                });
+                append_internal_dispatch_log(ctx, action, origin, logged_params, started, &result);
+            }
+            (status, body)
+        }
     };
 
     Ok(InternalAdminDispatchResult {
@@ -15777,12 +15835,14 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "DEPLOYMENT_NOT_REMOVABLE"
         // SY.deploy's housekeeping: a deployment not removed, or whose grouping still holds one.
         | "DEPLOYMENT_NOT_FORGETTABLE"
-        // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
-        // connection of one ED, and an email connection of an ED that carries another email than
-        // the ED's. SY.deploy's ADDRESS_TAKEN (another deployment holds the address) is identity's
-        // 409 below.
-        | "ONE_EMAIL_PER_ED"
-        | "ADDRESS_NOT_THE_EDS" => 409,
+        // SY.deploy's ADDRESS_TAKEN (another deployment holds the address, or a connection names
+        // the ED's system mailbox, docs/digital-executive-v1-stage-4.md §2.4) is identity's 409
+        // below.
+        // An executive's order in an installation that names no mail server for the EDs' system
+        // mailboxes (docs/ed-system-mailbox-v1.md §3), and SY.admin's own refusals of a mailbox.
+        | "MAILBOX_NOT_CONFIGURED"
+        | "MAILBOX_TAKEN"
+        | "MAILBOX_DOMAIN_CHANGED" => 409,
         "HIVE_UNAVAILABLE" | "DEPLOY_UNAVAILABLE" => 503,
         "UNAUTHORIZED"
         | "SYSTEM_ILK_PROTECTED"
@@ -17634,6 +17694,7 @@ fn build_admin_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
         InternalActionRoute::Acme => ("acme", None),
         InternalActionRoute::WebStatus => ("web_status", None),
         InternalActionRoute::Installation => ("installation", None),
+        InternalActionRoute::EdMailbox => ("ed_mailbox", None),
         InternalActionRoute::DeployCommand => ("deploy_command", None),
         InternalActionRoute::DeployQuery => ("deploy_query", None),
     };
@@ -17765,6 +17826,9 @@ fn admin_action_is_read_only(action: &str) -> bool {
             // SY.deploy's write of a capability's door's document
             // (docs/digital-executive-v1-layer-3.md §14, step 4).
             | "set_capability_document"
+            // SY.deploy's steps of an ED's system mailbox (docs/ed-system-mailbox-v1.md §3).
+            | "ed_mailbox_make"
+            | "ed_mailbox_delete"
             // Fluxbee Cloud's writes of a tenant's legal entity and of a person's data
             // (docs/digital-executive-v1-layer-3.md §9).
             | "set_legal_entity"
@@ -18128,6 +18192,9 @@ fn admin_action_summary(action: &str) -> &'static str {
         "acme_renew" => "Order the public edge's certificate now (forced: no backoff, no cap). Replaces a hand-seeded or foreign certificate, certifies a new name, and lifts an install_refused hold. Answers 202; progress in GET /acme/status.",
         "acme_test" => "Run a test order against the staging directory with the real names: issued and checked, never stored or installed. Answers 202; result in GET /acme/status (last_test).",
         "acme_reload" => "Make the public edge re-read its certificate from SY.vault (EDGE_TLS_RELOAD), after a manual change or a vault rollback.",
+        "ed_mailbox_status" => "Read the EDs' mail server as this installation sees it (docs/ed-system-mailbox-v1.md): whether hive.yaml's ed_mailbox names one (and why not), its domain and the IMAP and SMTP data the EDs' mailbox IOs connect with, the SHA-256 of SY.admin's key to its service (to register on the mail server), and whether the service answers, knows the key and how many mailboxes it holds for this installation. With none configured, no ED is born here.",
+        "ed_mailbox_make" => "SY.deploy's alone, the first step of an ED's birth: make the ED's system mailbox on the EDs' mail server, with a password SY.admin mints and puts in the ED's key in the tenant's vault, assigned to the mailbox's IO alone.",
+        "ed_mailbox_delete" => "SY.deploy's alone, a step of an ED's removal: delete the ED's system mailbox on the EDs' mail server, its mail with it; its address stays held there, and its password's key stays in the vault.",
         "web_status" => "Read the web door: the published exposures' hosts and each exposure's view, the certificate's names, the routes pushed to the public edge with its last answer, and SY.web's state with its last answer to the exposures. The names come from the ACME client (the ones it certifies, and the leaf the edge served at its last look); SY.web's state from the orchestrator's view of SY.web@motherbee and the node's own NODE_STATUS_GET answer.",
         "publish_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): publish an exposure, a host <label>.<main name> on the public edge leading to one fixed upstream (Archi, a worker and a port, or a private address and a port), closed until enabled. The same label and upstream again answers the same exposure (created false).",
         "enable_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): open an exposure for duration_s (60 to 28800 seconds) with a new key, stored for SY.web alone; enabling an open one renews it, the previous enablement's sessions running to its own end.",
@@ -18136,7 +18203,7 @@ fn admin_action_summary(action: &str) -> &'static str {
         "issue_exposure_link" => "Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged.",
         "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states.",
         "close_all_exposures" => "The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms.",
-        "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
+        "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its system mailbox (the blank mailbox_name, at the installation's mail domain) and the IO that reads it; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
         "cd_upgrade" => "Upgrade one deployment in place through SY.deploy: to a version of its package offered to it, or to the version it runs with other blanks. The same nodes and ILKs: new configs live or with a restart, a role added launched, one dropped retired. Answers 202 at once; cd_get follows it to active on a new version, or failed with its version kept.",
         "cd_rollback" => "Take one deployment back in place through SY.deploy, to one of its last three versions (the previous one by default), as a new version with that one's package, on SY.deploy's copy, and its blanks. Answers 202 at once, with a warning when that version is no longer offered; cd_get follows it.",
         "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection what its run's check read of it.",
@@ -18815,6 +18882,8 @@ fn admin_action_body_required(action: &str) -> bool {
     matches!(
         action,
         "add_hive"
+            | "ed_mailbox_make"
+            | "ed_mailbox_delete"
             | "publish_runtime_package"
             | "publish_artifact"
             | "unpublish_artifact"
@@ -18873,6 +18942,17 @@ fn admin_action_body_required(action: &str) -> bool {
 
 fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        // SY.deploy's (docs/ed-system-mailbox-v1.md §3).
+        "ed_mailbox_make" => vec![
+            admin_action_body_field("tenant_id", "string", "The ED's tenant, tnt:<uuid>: the password's key is of it."),
+            admin_action_body_field("address", "string", "The mailbox, <name>@<the configured domain>, the name as Fluxbee Cloud gave it (1 to 64 of a-z, 0-9, '.', '_' and '-')."),
+            admin_action_body_field("credential_key", "string", "The ED's key of its password, ed_mailbox:<the ED's short id>."),
+            admin_action_body_field("assigned_ilk", "string", "The mailbox IO's ILK, ilk:<uuid>, the one node that reads the password."),
+        ],
+        "ed_mailbox_delete" => vec![
+            admin_action_body_field("tenant_id", "string", "The ED's tenant, tnt:<uuid>."),
+            admin_action_body_field("address", "string", "The ED's system mailbox, <name>@<the configured domain>."),
+        ],
         // SY.deploy's (docs/digital-executive-v1-layer-3.md §14, step 4).
         "set_capability_document" => vec![
             admin_action_body_field(
@@ -20252,6 +20332,18 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
                 "timezone": "Europe/Madrid"
             }
         }),
+        "ed_mailbox_status" => serde_json::json!({}),
+        // SY.deploy's (docs/ed-system-mailbox-v1.md §3).
+        "ed_mailbox_make" => serde_json::json!({
+            "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
+            "address": "pepita@ed.fluxbee.ai",
+            "credential_key": "ed_mailbox:ed4qm7k2xa",
+            "assigned_ilk": "ilk:550e8400-e29b-41d4-a716-446655440008"
+        }),
+        "ed_mailbox_delete" => serde_json::json!({
+            "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
+            "address": "pepita@ed.fluxbee.ai"
+        }),
         // SY.deploy's (docs/digital-executive-v1-layer-3.md §14, step 4).
         "set_capability_document" => serde_json::json!({
             "ilk_id": "ilk:2b7c4e1a-9d3f-4c2b-8a6e-5f1d0c9b7a31",
@@ -20375,12 +20467,12 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "cd_deploy" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-4111-8111-111111111111",
             "request_key": "ed-laura-1",
-            "source": { "id": "plain-ed", "version": "6" },
+            "source": { "id": "plain-ed", "version": "7" },
             "grouping": { "kind": "ed" },
             "blanks": {
                 "display_name": "Laura",
                 "company_name": "Client Co",
-                "email": "laura@client.example",
+                "mailbox_name": "laura",
                 "personality": { "timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es" }
             },
             "hive": "worker1"
@@ -20736,7 +20828,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "list_exposures" => "curl -X GET /web/exposures",
         "close_all_exposures" => "curl -X POST /web/exposures/close",
         "cd_deploy" => {
-            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"6"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
+            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"7"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","mailbox_name":"laura","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
         }
         "cd_get" => "curl -X GET /cd/deployments/dp7xk3m2qa",
         // One filter each, unquoted: Archi's SCMD routes for /cd/* come with its own release, and
@@ -20784,11 +20876,11 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// An upgrade's and a going back's codes (docs/deployment-versions-v1.md D4, D5): cd_deploy's, as
 /// its note says them.
-const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, RESOURCE_TYPE_MISMATCH, ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, RESOURCE_TYPE_MISMATCH, ADDRESS_TAKEN; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), RESOURCE_TYPE_MISMATCH (a connection's credential key the tenant holds of another resource_type; payload.blank names the blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (an address another deployment holds: SY.deploy checks its own records alone, and what identity holds fails the accepted deployment at its step), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), RESOURCE_TYPE_MISMATCH (a connection's credential key the tenant holds of another resource_type; payload.blank names the blank), DEPLOYMENT_NOT_REMOVABLE, MAILBOX_NOT_CONFIGURED (an executive in an installation whose SY.admin names no mail server for the EDs' system mailboxes, docs/ed-system-mailbox-v1.md), and an ED's system mailbox's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (an address another deployment holds, the same ED's included, an email connection that names its ED's system mailbox, or an address whose node's name another of the ED's mailboxes holds, its characters a node name does not take turned into '-': SY.deploy checks its own records alone, and what identity or the mail server holds fails the accepted deployment at its step); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
 const DEPLOY_HOUSEKEEPING_NOTE: &str = "Forwarded to SY.deploy@motherbee as a command with _caller {by, tenant_id: null} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST). Archi's over the mesh, and the operator's over HTTP and through the executor; never Fluxbee Cloud's. It does not undo itself: what goes does not come back. Codes besides its own: 400 INVALID_REQUEST; 503 BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
@@ -21226,6 +21318,22 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "503 DOCUMENT_WRITE_FAILED (the file could not be written) and 503 DB_NOT_READY (SY.identity's database not ready) changed nothing and carry payload.retryable true: ask again.",
             "Callers: the operator's HTTP API and Archi, either way; SY.deploy, which writes an ED's document whole under its own row. Fluxbee Cloud only through SY.cloud's set_ed_settings: the settings alone, never a document (UNAUTHORIZED, 403), of an ED of the tenant it claims; any other ILK answers ILK_NOT_FOUND (404), and nothing is changed.",
         ],
+        "ed_mailbox_status" => vec![
+            "The EDs' mail server (docs/ed-system-mailbox-v1.md §2): hive.yaml's ed_mailbox section names it, {service_url, domain, imap_host, imap_port?, imap_security?, smtp_host, smtp_port?, smtp_security?, tls_fingerprint?}, read at each call. Every ED is born with a mailbox there: without one, SY.deploy refuses an executive (MAILBOX_NOT_CONFIGURED).",
+            "The answer is {configured, reason (when not), domain, server (what the EDs' mailbox IOs connect with), service_url, key_sha256, service {reachable, authorized, installation, mailboxes_active, mailboxes_held, detail}}. No key and no password is ever in it.",
+            "SY.admin's key to the service is its own, in the root tenant's vault (ed_mailbox_service), minted the first time one is needed, this read included; the admin API never reads nor writes it (RESERVED_KEY, 403). service.authorized false: register key_sha256 on the mail server (fb-ed-mailbox installation add <name> <sha256>, then restart it).",
+            "Callers: the operator's Archi; SY.deploy at an executive's order. There is no HTTP route.",
+        ],
+        "ed_mailbox_make" => vec![
+            "SY.deploy's alone (docs/ed-system-mailbox-v1.md §3): the first step of an ED's birth; a failure fails the ED with nothing made. SY.admin takes it only from SY.deploy@motherbee; any other caller, Archi, Fluxbee Cloud, the HTTP API and the executor included, gets 403 UNAUTHORIZED. There is no HTTP route.",
+            "SY.admin mints a password, has the mail server's service make the mailbox, and puts {password} in credential_key, of the ED's tenant, resource_type imap, assigned to assigned_ilk alone. A put that fails deletes the mailbox again (MAILBOX_PASSWORD_NOT_STORED, retryable). The answer is {address, credential_key}.",
+            "Codes: 409 MAILBOX_TAKEN (the server holds that name: the ED takes another), 400 MAILBOX_NAME_INVALID, 409 MAILBOX_DOMAIN_CHANGED (the address is not of the configured domain), 409 MAILBOX_NOT_CONFIGURED, 502 MAILBOX_KEY_NOT_REGISTERED (register the key's SHA-256 on the mail server), 502 MAILBOX_SERVICE_REFUSED; 503 MAILBOX_SERVICE_UNAVAILABLE, MAILBOX_PASSWORD_NOT_STORED and VAULT_UNAVAILABLE carry payload.retryable true.",
+        ],
+        "ed_mailbox_delete" => vec![
+            "SY.deploy's alone (docs/ed-system-mailbox-v1.md §3): a step of an ED's removal. SY.admin takes it only from SY.deploy@motherbee; any other caller gets 403 UNAUTHORIZED. There is no HTTP route.",
+            "The service deletes the mailbox with its mail and keeps its address held for this installation. The password's key stays in the tenant's vault: only Fluxbee Cloud deletes a tenant's secrets, with the whole tenant. The answer is {address, deleted: true}.",
+            "Codes: 404 MAILBOX_NOT_FOUND (none of that address: SY.deploy counts it as done), 403 MAILBOX_NOT_YOURS, 409 MAILBOX_NOT_CONFIGURED, 409 MAILBOX_DOMAIN_CHANGED, 502 MAILBOX_KEY_NOT_REGISTERED; 503 MAILBOX_SERVICE_UNAVAILABLE and VAULT_UNAVAILABLE carry payload.retryable true.",
+        ],
         "set_capability_document" => vec![
             "SY.deploy's alone (docs/digital-executive-v1-layer-3.md §14, step 4): a step of a capability's deployment, right after its door's relation, and again when an upgrade or a going back changes the document. SY.admin takes it only from SY.deploy@motherbee; any other caller, Archi, Fluxbee Cloud, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route.",
             "Sent to the primary's SY.identity as ILK_SET_DOCUMENT {ilk_id, capability: <the document>}, which takes it from SY.admin@motherbee alone.",
@@ -21656,9 +21764,9 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "409 BUSY (payload.retryable true) while another exposure change holds the exposures' lock, one of Fluxbee Cloud's or another close: nothing was read or changed, ask again once it has answered. 500 RECORD_FAILED when the exposures registry could not be read at SY.admin's start: nothing was changed, and SY.admin pushes SY.web empty sets meanwhile; the operator removes the file, never repairs it, then restarts SY.admin.",
         ],
         "cd_deploy" => vec![
-            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address against its own deployments), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 6), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free. Another deployment's is refused at once (ADDRESS_TAKEN); SY.deploy reads no address in identity (docs/ich-and-identifiers-v1.md §5.6), so one another ILK holds there (another ED's, a Fluxbee Cloud account's, a person's of any tenant) is refused by SY.identity when the person is made: the order was accepted, and the deployment fails at that step with identity's code (ADDRESS_TAKEN, or ILK_DELETED while a marked ILK keeps it). Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
-            "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first).",
+            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, the mail server of the EDs' system mailboxes, an ED's system mailbox and a connection's address against its own deployments), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
+            "An ED's birth (docs/digital-executive-v1.md §61, docs/ed-system-mailbox-v1.md): source an executive (plain-ed 7), grouping {kind: ed}, and its blanks, mailbox_name among them: the name of its system mailbox, as Fluxbee Cloud chooses it, at the domain of the installation's mail server (pepita gives pepita@<domain>; the order's answer names it, email). An installation with no mail server refuses it (MAILBOX_NOT_CONFIGURED). The address must be free: another deployment's is refused at once (ADDRESS_TAKEN); one the mail server holds fails the accepted deployment at its first step (MAILBOX_TAKEN), with nothing made; SY.deploy reads no address in identity (docs/ich-and-identifiers-v1.md §5.6), so one another ILK holds there is refused by SY.identity when the person is made (ADDRESS_TAKEN, or ILK_DELETED while a marked ILK keeps it). The steps: the mailbox first (SY.admin's ed_mailbox_make: its password in the ED's key ed_mailbox:<short id>, assigned to its IO alone), the ED (its person with its address, its document, its conscious) and its conscious's relation, then the mailbox's IO (io.email.imap, the ED's channel). A later failure leaves the ED failed with its mailbox: the same order resumes it, and the mailbox is not made twice; cd_remove deletes it.",
+            "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An email connection is a customer's own mailbox, with its own address, never the ED's system mailbox (ADDRESS_TAKEN); an ED holds as many as it has, each its own IO, named by its address (IO.imap.<short id>.<local part>_<domain>@<hive>); one added after its removal revives the IO of the same address on its ILK (restore_ilk first).",
             "A connection's own credential may come after its order: the tenant need not hold its key (no CREDENTIAL_MISSING for it), which is reserved for its IO with no value (vault_list's has_value false); the IO waits for it (waiting_credential) and connects once a put_token of the credential's resource_type gives it its value. A key of that name of another resource_type answers RESOURCE_TYPE_MISMATCH (409) before anything, payload.blank naming the blank. Every other key the blanks name must be in the tenant's vault with a value (CREDENTIAL_MISSING).",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
             "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it; cd_remove ends what was made.",
@@ -21666,7 +21774,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_remove" => vec![
             "Exactly one of deployment_id and grouping_id (over HTTP, the path's): anything else is refused with INVALID_REQUEST before SY.deploy is asked.",
-            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity. Answers 202 {accepted: true}; cd_get follows it.",
+            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk) and its system mailbox deleted on the mail server (ed_mailbox_delete: its mail with it, its address held there, its password's key kept in the vault); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its system mailbox's address in identity. Answers 202 {accepted: true}; cd_get follows it.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_upgrade" => vec![
@@ -26089,17 +26197,25 @@ fn capability_document_request(payload: &serde_json::Value) -> Result<serde_json
     }
 }
 
-/// The refusal of `set_capability_document`, SY.deploy's alone
-/// (docs/digital-executive-v1-layer-3.md §14, step 4), to any origin but SY.deploy on the
-/// motherbee (`DEPLOY_NODE_ROLE@<admin_hive>`) by its exact name, whatever the mesh's table says:
-/// the HTTP API (which has no route to it) and the executor included. `None` for SY.deploy, and
-/// for any other action.
+/// The writes that are SY.deploy's alone, steps of its deployments: a capability's door's
+/// document (docs/digital-executive-v1-layer-3.md §14, step 4), an ED's system mailbox made and
+/// deleted (docs/ed-system-mailbox-v1.md §3).
+const DEPLOY_ONLY_WRITES: [&str; 3] = [
+    "set_capability_document",
+    "ed_mailbox_make",
+    "ed_mailbox_delete",
+];
+
+/// The refusal of a write of `DEPLOY_ONLY_WRITES` to any origin but SY.deploy on the motherbee
+/// (`DEPLOY_NODE_ROLE@<admin_hive>`) by its exact name, whatever the mesh's table says: the HTTP
+/// API (which has no route to it) and the executor included. `None` for SY.deploy, and for any
+/// other action.
 fn refuse_deploy_only_write(
     action: &str,
     origin: AdminOrigin<'_>,
     admin_hive: &str,
 ) -> Option<(u16, String)> {
-    if action != "set_capability_document" {
+    if !DEPLOY_ONLY_WRITES.contains(&action) {
         return None;
     }
     let who = match origin {
@@ -26114,15 +26230,12 @@ fn refuse_deploy_only_write(
     tracing::warn!(
         action = %action,
         origin = %origin.audit_label(),
-        "a capability's document refused: it is SY.deploy's alone"
+        "a write refused: it is SY.deploy's alone"
     );
     Some(admin_error_response(
         action,
         "UNAUTHORIZED",
-        &format!(
-            "{action} is SY.deploy's alone, a step of its deployments \
-             (docs/digital-executive-v1-layer-3.md §14, step 4); {who}"
-        ),
+        &format!("{action} is SY.deploy's alone, a step of its deployments; {who}"),
     ))
 }
 
@@ -26500,6 +26613,7 @@ async fn handle_vault_command(
         ));
     }
     if let Some(refusal) = refuse_acme_account_access(action, &payload)
+        .or_else(|| ed_mailbox::refuse_service_key_access(action, &payload))
         .or_else(|| refuse_node_secret_read_back(action, &payload))
     {
         return Ok(refusal);
@@ -42512,7 +42626,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "38");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "39");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -53667,6 +53781,9 @@ mod tests {
             "wf_rules_get_status",
             "vault_list",
             "vault_assign",
+            "ed_mailbox_status",
+            "ed_mailbox_make",
+            "ed_mailbox_delete",
         ];
         assert_eq!(DEPLOY_STEP_ACTIONS, row);
         // What a step names, as SY.deploy sends it (stage 2 §5.2, §9; stage 3 §4).
@@ -53971,7 +54088,6 @@ mod tests {
             "CREDENTIAL_MISSING",
             "CREDENTIAL_IN_USE",
             "ADDRESS_TAKEN",
-            "ADDRESS_NOT_THE_EDS",
             "HIVE_UNAVAILABLE",
             "BUSY",
             "DEPLOY_UNAVAILABLE, each with payload.retryable true",
@@ -53994,8 +54110,8 @@ mod tests {
             ("RUNTIME_NOT_AVAILABLE", 404),
             // An ED's email's and a connection's (notes §61, stage 4 §2.4).
             ("ADDRESS_TAKEN", 409),
-            ("ONE_EMAIL_PER_ED", 409),
-            ("ADDRESS_NOT_THE_EDS", 409),
+            // An executive where no mail server is named (docs/ed-system-mailbox-v1.md §3).
+            ("MAILBOX_NOT_CONFIGURED", 409),
             // A connection's credential key of another resource_type (io.email.imap v1 §4).
             ("RESOURCE_TYPE_MISMATCH", 409),
             ("HIVE_UNAVAILABLE", 503),
@@ -54014,18 +54130,19 @@ mod tests {
         assert_eq!(error_code_to_http_status("BUSY"), 409);
     }
 
-    /// cd_deploy's help says an ED is born with its email and no connection, each connection an
-    /// order of its own, and their codes; its example is a birth of the shipped plain-ed
-    /// (docs/digital-executive-v1.md §61).
+    /// cd_deploy's help says an ED is born with its system mailbox and the IO that reads it, each
+    /// connection an order of its own, and their codes; its example is a birth of the shipped
+    /// plain-ed (docs/digital-executive-v1.md §61, docs/ed-system-mailbox-v1.md).
     #[test]
-    fn cd_deploy_s_help_names_a_birth_with_its_email_and_the_connections_codes() {
+    fn cd_deploy_s_help_names_a_birth_with_its_system_mailbox_and_the_connections_codes() {
         let spec = resolve_internal_action_spec("cd_deploy").expect("cd_deploy");
         let doc = build_admin_action_doc(spec).to_string();
         for words in [
-            "its email among them, and no connection",
-            "ONE_EMAIL_PER_ED",
+            "mailbox_name among them",
+            "MAILBOX_NOT_CONFIGURED",
+            "MAILBOX_TAKEN",
+            "as many as it has",
             "ADDRESS_TAKEN",
-            "ADDRESS_NOT_THE_EDS",
             "kind connection",
             // FINDINGS A-395: a key is one node's.
             "CREDENTIAL_IN_USE",
@@ -54043,8 +54160,9 @@ mod tests {
             .collect();
         assert_eq!(optional, ["hive"]);
         let example = admin_action_example_payload("cd_deploy");
-        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "6"}));
-        assert_eq!(example["blanks"]["email"], json!("laura@client.example"));
+        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "7"}));
+        assert_eq!(example["blanks"]["mailbox_name"], json!("laura"));
+        assert!(!doc.contains("ADDRESS_NOT_THE_EDS"), "{doc}");
         assert!(example.get("connections").is_none());
         // The SCMD's body is the example, as the payload names it.
         let scmd = admin_action_example_scmd("cd_deploy").expect("an SCMD");

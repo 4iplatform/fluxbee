@@ -2,7 +2,7 @@
 
 > **Status:** decided 2026-12-21; stage 1 (the service) built and running on the lab's mail server since
 > 2026-12-21 (§7); stage 2 (the release) talked again the same day, when the code showed two facts (§1.3,
-> §1.5), and being built. The talk, point by point with the operator's words, is in
+> §1.5), and built (§8), its gate on 8.x pending. The talk, point by point with the operator's words, is in
 > [FINDINGS](../lab/logbook/FINDINGS.md), A-516. It replaces, in part, [digital-executive-v1](digital-executive-v1.md)
 > §61 (an ED born with a nominal email that Fluxbee Cloud proves with a code) and the email blank of
 > [io-cloud-api](io-cloud-api.md)'s ED birth.
@@ -104,8 +104,9 @@ that connection.
   configuration section on the motherbee (the service's address, the domain, and the IMAP and SMTP data of the
   connection it launches); its key in the vault.
 - **SY.deploy:** the birth's first step (the mailbox), an executive's mailbox node, the mailbox deleted at
-  `cd_remove`. `ONE_EMAIL_PER_ED` stays as it is (the system mailbox is no connection), and
-  `ADDRESS_NOT_THE_EDS` goes: a customer's mailbox has its own address, never the ED's system one.
+  `cd_remove`. `ADDRESS_NOT_THE_EDS` goes: a customer's mailbox has its own address, never the ED's system
+  one. As built, `ONE_EMAIL_PER_ED` goes too: an ED holds a customer's mailbox per address, each IO named by
+  its address (§8).
 - **The package:** `plain-ed` 7, with a blank for the mailbox's name in place of `email` and its mailbox's
   node.
 - **The ED's software:** with two mail connections, it writes first by the customer's.
@@ -158,9 +159,71 @@ so CI builds and tests it, and out of every installation's package.
   again); an unknown address is not found. Dovecot's users file kept its owner and mode, and Postfix's map
   its lines.
 
+## 8. Stage 2, as built (2026-12-21)
+
+- **SY.admin's configuration:** hive.yaml's `ed_mailbox` section on the motherbee, read at each call (a
+  change of it is an update's, [hive-config-update-v1](hive-config-update-v1.md)): `service_url`
+  (`http://10.10.10.70:8790` in the lab), `domain` (`ed.fluxbee.ai`), `imap_host` and `smtp_host`, and optional
+  `imap_port`, `imap_security`, `smtp_port`, `smtp_security`, `tls_fingerprint`. A field it does not know, a
+  URL that is not http(s), a domain not in lowercase or a host missing leaves the section off, with why; no
+  section is an installation with no mailboxes for its EDs, where a birth is refused (below).
+- **SY.admin's key to the service:** `ed_mailbox_service` in the root tenant's vault, owned by SY.admin, made
+  at random the first time a status or a make needs it; its SHA-256 goes to SY.admin's log and to
+  `ed_mailbox_status`, for the operator to register on the server (§7). The admin API never reads or writes it
+  (`RESERVED_KEY`), and Fluxbee Cloud cannot either (a reserved prefix of [vault.rs](../crates/fluxbee_sdk/src/vault.rs)).
+- **SY.admin's three actions** ([ed_mailbox.rs](../src/bin/sy_admin/ed_mailbox.rs)):
+  - `ed_mailbox_status`, Archi's and SY.deploy's read: whether it is configured (or why not), the domain, the
+    server's data, the key's SHA-256, and a look at the service (2 s): reachable, authorized, the
+    installation's name and its mailboxes active and held.
+  - `ed_mailbox_make {tenant_id, address, credential_key, assigned_ilk}`, SY.deploy's alone: makes a password
+    (64 hex), asks the service, and puts the password (`{"password"}`, as io.email.imap reads it) under the
+    key in the tenant's vault, assigned to the mailbox IO's ILK alone (resource type `imap`). Its codes:
+    `MAILBOX_NOT_CONFIGURED`, `MAILBOX_DOMAIN_CHANGED` and `MAILBOX_TAKEN` (409), `MAILBOX_NAME_INVALID`
+    (400), `MAILBOX_KEY_NOT_REGISTERED` and `MAILBOX_SERVICE_REFUSED` (502), and the retryable
+    `MAILBOX_SERVICE_UNAVAILABLE`, `MAILBOX_PASSWORD_NOT_STORED` (a put that failed: the mailbox is deleted
+    on the service first) and `VAULT_UNAVAILABLE`.
+  - `ed_mailbox_delete {tenant_id, address}`, SY.deploy's alone: `MAILBOX_NOT_FOUND` (404), `MAILBOX_NOT_YOURS`
+    (403), and the same codes for the key and the service.
+- **The package, `plain-ed` 7:** the blank `mailbox_name` (type `mailbox_name`: 1 to 64 of `[a-z0-9._-]`, the
+  names the service makes) in place of `email`; a `mailbox` section that names that blank and the node; the
+  node `mailbox` (io.email.imap, its middle name part `imap`, work role `channel`, named by its address:
+  `IO.imap.<short id>.<name>_<domain>`), whose config takes the
+  references `mailbox.address`, `mailbox.credential_key` and the server's `mailbox.imap_host` and the rest;
+  the person's email is `{"$ref": "mailbox.address"}`; the conscious's config names `system_mailbox`, the
+  mailbox's node.
+- **SY.deploy at the order:** with a package that has a mailbox, it reads `ed_mailbox_status` (unanswered:
+  `BUSY`, retryable; not configured: `MAILBOX_NOT_CONFIGURED`, refused before anything); the address is the
+  name `@` the domain, in lowercase, and the ED's email; one another deployment holds is `ADDRESS_TAKEN`. The
+  record keeps the mailbox (`name`, `address`, `credential_key` = `ed_mailbox:<short id>`, and the server's
+  data as read).
+- **SY.deploy's run:** `ed_mailbox_make` is the first step, skipped when the key holds a value (the mailbox was
+  made by an earlier try); then the person, its document, its conscious, and the mailbox's IO with its key.
+  A refusal SY.admin calls retryable is tried again; any other fails the ED there.
+- **SY.deploy's removal:** after the person's mark, `ed_mailbox_delete`, only when the ED's key holds a value
+  (a birth that failed at its make made no mailbox: the address may be another's); `MAILBOX_NOT_FOUND` is
+  done. The key stays.
+- **The mailbox IO's name** (the operator, 2026-12-21, FINDINGS A-516; R8 of
+  [io-skeleton-v1](io/io-skeleton-v1.md)): the system mailbox is no special mailbox, so its IO is named as any
+  mailbox's, by its whole address after the short id, the domain after a `_`, in lowercase, each character a
+  node name does not take turned into `-`: `IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`, and a customer's
+  `IO.imap.ed4qm7k2xa.ventas_acme.com@worker1`. A node's full name is at most 128 bytes (identity's shared
+  memory): a longer address is `BLANK_INVALID`. A removed mailbox added again takes back the IO of its own
+  address (FINDINGS A-373 matches the node's name).
+- **A customer's mailbox:** `email-imap` with an address of its own; one that names the ED's system mailbox is
+  `ADDRESS_TAKEN`. As many as the ED holds, one per address (`ONE_EMAIL_PER_ED` is gone); the same
+  address again, or one whose node's name another of the ED's mailboxes holds, is `ADDRESS_TAKEN`.
+- **The ED's software:** ai.generic reads `system_mailbox` from its config, and the case tools' first message
+  goes by a mail channel of the ED other than that node when there is one
+  ([write_first.rs](../crates/fluxbee_ai_sdk/src/write_first.rs)).
+
 ## 6. Open
 
 - The keys' issuer when an installation is connected (Cloud, or the operator).
 - Mutual TLS, when the service leaves the internal network.
 - A default mailbox or a choice by capability, when an ED has two: maybe a function of Cloud's.
 - The IO.email.server (§1.2), which keeps the server.
+- **A make cut in the middle:** if SY.admin stops after the service made the mailbox and before the vault
+  holds its password, the next try finds the address `TAKEN` and the ED fails; its removal deletes no mailbox
+  (its key holds no value), so the mailbox stays on the server, active, until it is deleted there by hand.
+  Rare (a stop inside one action); the IO.email.server, or a make that takes back an address its own
+  installation holds active with no password stored, closes it.

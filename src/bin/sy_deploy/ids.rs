@@ -75,13 +75,57 @@ pub fn is_deployment_id(id: &str) -> bool {
 
 pub use json_router::solution_package::{is_ilk_id, is_tenant_id};
 
-/// A node's name (design §5.5): `<KIND>.<middle.>?<short_id>@<hive>`, as `AI.ed4qm7k2xa@worker1`,
-/// `IO.imap.ed4qm7k2xa@worker1` and `WF.billing.ed4qm7k2xa@worker1`.
-pub fn node_name(kind: &str, middle: Option<&str>, short_id: &str, hive: &str) -> String {
-    match middle {
-        Some(middle) => format!("{kind}.{middle}.{short_id}@{hive}"),
-        None => format!("{kind}.{short_id}@{hive}"),
+/// The longest full name SY.deploy gives a node: identity's shared memory holds an ILK's node and
+/// a channel's node in 128 bytes, and refuses a channel whose node's name passes them.
+pub const NODE_NAME_MAX_BYTES: usize = json_router::shm::ICH_NODE_MAX_LEN;
+
+/// An address as it names its node (FINDINGS A-516, the operator, 2026-12-21): the whole address,
+/// its domain after a `_`, in lowercase, each character a node name does not take turned into `-`:
+/// `pepita@ed.fluxbee.ai` is `pepita_ed.fluxbee.ai`, `Ventas+ED@acme.com` is
+/// `ventas-ed_acme.com`. A domain never holds a `_`, so the last one always says where it starts.
+/// The address itself stays whole in the node's config: the name is only its label.
+pub fn address_part(address: &str) -> String {
+    let (local, domain) = address.rsplit_once('@').unwrap_or((address, ""));
+    let label = |part: &str, keeps: &[u8]| -> String {
+        part.bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .map(|byte| {
+                if byte.is_ascii_lowercase() || byte.is_ascii_digit() || keeps.contains(&byte) {
+                    byte as char
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
+    format!("{}_{}", label(local, b"._-"), label(domain, b".-"))
+}
+
+/// A node's name (design §5.5): `<KIND>.<middle.>?<short_id>[.<address>]@<hive>`, as
+/// `AI.ed4qm7k2xa@worker1`, `WF.billing.ed4qm7k2xa@worker1`, `IO.slack.ed4qm7k2xa@worker1` and,
+/// for the IO an address names (a mailbox's, FINDINGS A-516),
+/// `IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`.
+pub fn node_name(
+    kind: &str,
+    middle: Option<&str>,
+    short_id: &str,
+    address: Option<&str>,
+    hive: &str,
+) -> String {
+    let mut name = String::from(kind);
+    if let Some(middle) = middle {
+        name.push('.');
+        name.push_str(middle);
     }
+    name.push('.');
+    name.push_str(short_id);
+    if let Some(address) = address {
+        name.push('.');
+        name.push_str(&address_part(address));
+    }
+    name.push('@');
+    name.push_str(hive);
+    name
 }
 
 /// A WF node's workflow (stage 3 §4): its name without `WF.` and its hive, `<middle>.<short_id>`,
@@ -157,17 +201,55 @@ mod tests {
     #[test]
     fn node_names_come_from_the_short_id() {
         assert_eq!(
-            node_name("AI", None, "ed4qm7k2xa", "worker1"),
+            node_name("AI", None, "ed4qm7k2xa", None, "worker1"),
             "AI.ed4qm7k2xa@worker1"
         );
         assert_eq!(
-            node_name("IO", Some("imap"), "ed4qm7k2xa", "worker1"),
-            "IO.imap.ed4qm7k2xa@worker1"
+            node_name("IO", Some("slack"), "ed4qm7k2xa", None, "worker1"),
+            "IO.slack.ed4qm7k2xa@worker1"
         );
-        let door = node_name("WF", Some("billing"), "ed4qm7k2xa", "worker1");
+        let door = node_name("WF", Some("billing"), "ed4qm7k2xa", None, "worker1");
         assert_eq!(door, "WF.billing.ed4qm7k2xa@worker1");
         assert_eq!(workflow_name(&door), Some("billing.ed4qm7k2xa"));
         assert_eq!(workflow_name("AI.ed4qm7k2xa@worker1"), None);
+    }
+
+    #[test]
+    fn an_address_names_its_node_whole_with_its_domain_after_an_underscore() {
+        assert_eq!(
+            node_name(
+                "IO",
+                Some("imap"),
+                "ed4qm7k2xa",
+                Some("pepita@ed.fluxbee.ai"),
+                "worker1"
+            ),
+            "IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1"
+        );
+        // Lowercase, and each character a node name does not take turned into `-`.
+        assert_eq!(address_part("Ventas+ED@Acme.com"), "ventas-ed_acme.com");
+        // A local part keeps its own `_`: the last one says where the domain starts.
+        assert_eq!(address_part("ventas_ar@acme.com"), "ventas_ar_acme.com");
+        assert_eq!(
+            address_part("a.b-c@mi-empresa.com.ar"),
+            "a.b-c_mi-empresa.com.ar"
+        );
+        // Two addresses that differ only in what turns into `-` give one name.
+        assert_eq!(
+            address_part("ventas+ed@acme.com"),
+            address_part("ventas-ed@acme.com")
+        );
+        for address in ["Ventas+ED@Acme.com", "o'brien@acme.com", "x/y@acme.com"] {
+            let name = node_name("IO", Some("imap"), "ed4qm7k2xa", Some(address), "worker1");
+            let (local, hive) = name.split_once('@').unwrap();
+            assert_eq!(hive, "worker1", "{name}");
+            assert!(
+                local
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+                "{name}"
+            );
+        }
     }
 
     #[test]

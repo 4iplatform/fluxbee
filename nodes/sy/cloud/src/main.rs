@@ -3880,7 +3880,7 @@ mod tests {
         let blanks = json!({
             "display_name": "Laura",
             "company_name": "Client Co",
-            "email": "laura@client.example",
+            "mailbox_name": "laura",
             "personality": {
                 "timezone": "America/Argentina/Buenos_Aires",
                 "country_code": "AR",
@@ -3892,7 +3892,7 @@ mod tests {
                 "cd_deploy",
                 json!({
                     "request_key": "cloud-ed-7f3a",
-                    "source": {"id": "plain-ed", "version": "6"},
+                    "source": {"id": "plain-ed", "version": "7"},
                     "grouping": {"kind": "ed"},
                     "blanks": blanks,
                     "hive": "worker1",

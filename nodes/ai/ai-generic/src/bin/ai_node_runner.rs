@@ -168,6 +168,11 @@ struct EffectiveConfigDocument {
     /// confirms it (the AI SDK's `speaks_as`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speaks_as: Option<String>,
+    /// The IO node of the ED's system mailbox (docs/ed-system-mailbox-v1.md §1.8), for its
+    /// conscious, written by SY.deploy at launch: its case tools write first through a customer's
+    /// mailbox, a connection's, and through this one only when the ED has none. Read at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_mailbox: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -347,6 +352,9 @@ struct GenericAiNode {
     /// for the same node as `capabilities`: its turn's place, what the writer is to it, and
     /// `org_chart`. `None` for any other node, which has none of them.
     org_chart: Option<Arc<OrgChartSource>>,
+    /// The IO node of the ED's system mailbox, its config's `system_mailbox`, read at start: its
+    /// case tools write first through it only when the ED has no mailbox of a customer's.
+    system_mailbox: Option<String>,
 }
 
 #[derive(Clone)]
@@ -2195,7 +2203,8 @@ impl GenericAiNode {
                 ctx.origin.clone(),
                 files(),
             )
-            .with_copies(ctx.copies.clone());
+            .with_copies(ctx.copies.clone())
+            .with_system_mailbox(self.system_mailbox.clone());
             // The other EDs of its legal entity, whom its case tools write to by the internal path
             // and pass cases to (docs/digital-executive-v1-layer-3.md, step 3).
             if let Some(source) = &self.org_chart {
@@ -6965,6 +6974,7 @@ impl ManagedNodeConfigContract for AiGenericContract {
             "behavior.multimodal",
             "runtime.cognitive_definition",
             "speaks_as",
+            "system_mailbox",
         ]
     }
     fn notes(&self) -> &'static [&'static str] {
@@ -6984,6 +6994,10 @@ impl ManagedNodeConfigContract for AiGenericContract {
              its conscious), and its own ILK otherwise; NODE_STATUS_GET's extensions.speaks_as \
              says which and why. It is read at start: a CONFIG_SET that changes it takes effect at \
              the next start.",
+            "system_mailbox (top level, a node name) names the IO of the ED's system mailbox, \
+             written by SY.deploy for a Digital Executive's conscious: its case tools write first \
+             through a customer's mailbox, a connection's, and through this one only when the ED \
+             has none. It is read at start.",
         ]
     }
     fn validate_and_materialize(&self, candidate: &Value) -> Result<Value, ContractError> {
@@ -7103,6 +7117,12 @@ async fn run_managed_node(
     let cognitive_section = effective_cognitive_section(effective_doc.as_ref());
     let cognitive_definition_config = CognitiveDefinitionRuntimeConfig::from(cognitive_section);
     let runtime_config = runtime_config_for(effective_doc.as_ref());
+    let system_mailbox = effective_doc
+        .as_ref()
+        .and_then(|doc| doc.system_mailbox.as_deref())
+        .map(str::trim)
+        .filter(|node| !node.is_empty())
+        .map(str::to_string);
     if let Some(person) = runtime_config.speaks_as.as_deref() {
         tracing::info!(node_name = %node_name, speaks_as = %person, "the config names the person this agent speaks as; its replies carry it while identity confirms it");
     }
@@ -7201,6 +7221,7 @@ async fn run_managed_node(
         tasks,
         cases,
         org_chart,
+        system_mailbox,
     };
     spawn_cognitive_definition_poll(
         ai_node.node_name.clone(),
@@ -9526,6 +9547,7 @@ mod tests {
             tasks: None,
             cases: None,
             org_chart: None,
+            system_mailbox: None,
         }
     }
 

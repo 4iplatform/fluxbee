@@ -17,8 +17,9 @@ family, provider or technology crate):
 - in packaging/base-nodes.json, a channel IO runtime is io.<function>.<provider or technology>, built
   from that node in nodes/io;
 - in packaging/solutions, every IO a package launches runs io.<function>.<provider or technology>
-  and is named IO.<provider or technology>.<short id> (its middle name part), and a connection
-  package is <function>-<provider or technology>, of the family <function>.
+  and is named IO.<provider or technology>.<short id> (its middle name part; SY.deploy adds the
+  address its order carries, R8), and a connection package is <function>-<provider or technology>,
+  of the family <function>.
 
 A word is lowercase letters and digits, a letter first.
 

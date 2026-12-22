@@ -13,9 +13,13 @@
 //!   `{"tenants": ["tnt:..."]}`, a custom package's one tenant; for a capability, `"eds": "all"` or
 //!   the short ids of the EDs it is offered to);
 //! - `blanks`: each with a name, a type that carries its check, and whether it is optional;
-//! - `founds` (an executive only): the person it founds, its names and its email from the blanks
-//!   (an ED is born with its email and no connector, docs/digital-executive-v1.md §61), and its
-//!   document;
+//! - `founds` (an executive only): the person it founds, its names from the blanks and its email,
+//!   its mailbox's address (`mailbox.address`), and its document;
+//! - `mailbox` (an executive only, always): the ED's system mailbox, made at its birth
+//!   (docs/ed-system-mailbox-v1.md): the blank that holds its name, the part before the `@`, which
+//!   Fluxbee Cloud gives as it chooses, and the role of the package's IO that reads and sends it
+//!   (`io.email.imap`, one per mailbox). SY.deploy fills the `mailbox.*` refs from the
+//!   installation's mail server, and gives that IO the mailbox's credential;
 //! - `responsibilities` (a capability only): its particular responsibilities, each `{id, text,
 //!   limits}`, which SY.deploy writes as the document of its door's ILK, the limits filled
 //!   (`capability_document`; docs/digital-executive-v1-layer-3.md §14, step 4);
@@ -32,8 +36,10 @@
 //! Its configs, its document, its assets and its WF definitions are templates: an object
 //! `{"$blank": "<name>[.<field>]"}` stands for a blank's value (with `"optional": true`, a missing
 //! value drops its key), and an object `{"$ref": "<name>"}` for a name or an id SY.deploy makes
-//! concrete (`REF_*`, `nodes.<role>.node_name|ilk_id`, `assets.<role>.role|personality`); one it
-//! does not know refuses the package. In a WF definition, which uses `$ref` itself (`input.*`,
+//! concrete (`REF_*`, `nodes.<role>.node_name|ilk_id`, `assets.<role>.role|personality`, an
+//! executive's `mailbox.*`; with `"optional": true`, one with no value drops its key, as an
+//! installation's mail server that names no port); one it does not know refuses the package. In a
+//! WF definition, which uses `$ref` itself (`input.*`,
 //! `state.*`, `event.*`), only a `$ref` whose path starts with `grouping.`, `deployment.`, `nodes.`
 //! or `assets.` is SY.deploy's: every other one stays exactly as written, for the WF engine.
 
@@ -63,6 +69,7 @@ const PACKAGE_SECTIONS: &[&str] = &[
     "description",
     "blanks",
     "founds",
+    "mailbox",
     "responsibilities",
     "family",
     "address",
@@ -99,8 +106,41 @@ pub const REF_GROUPING_CONSCIOUS: &str = "grouping.conscious";
 /// the history of its channel ends for the ED (io.email.imap's `email.take_since`).
 pub const REF_DEPLOYMENT_CREATED_AT: &str = "deployment.created_at";
 
-/// The family of an email connection: an ED's carries the email the ED was born with (stage 4
-/// §2.4, docs/digital-executive-v1.md §61).
+/// The refs of an executive's system mailbox (docs/ed-system-mailbox-v1.md), filled by SY.deploy
+/// from the order and the installation's mail server: its address (the name its blank holds, `@`,
+/// the server's domain), the tenant's vault key that holds its password (`{password}`, of
+/// `MAILBOX_RESOURCE_TYPE`), and the server's IMAP and SMTP data. The ports, the securities and
+/// the certificate's fingerprint are the installation's to name or not: a template names them
+/// with `"optional": true`.
+pub const REF_MAILBOX_ADDRESS: &str = "mailbox.address";
+pub const REF_MAILBOX_CREDENTIAL_KEY: &str = "mailbox.credential_key";
+pub const REF_MAILBOX_IMAP_HOST: &str = "mailbox.imap_host";
+pub const REF_MAILBOX_IMAP_PORT: &str = "mailbox.imap_port";
+pub const REF_MAILBOX_IMAP_SECURITY: &str = "mailbox.imap_security";
+pub const REF_MAILBOX_SMTP_HOST: &str = "mailbox.smtp_host";
+pub const REF_MAILBOX_SMTP_PORT: &str = "mailbox.smtp_port";
+pub const REF_MAILBOX_SMTP_SECURITY: &str = "mailbox.smtp_security";
+pub const REF_MAILBOX_TLS_FINGERPRINT: &str = "mailbox.tls_fingerprint";
+
+/// Every `mailbox.*` ref, in the order above.
+pub const MAILBOX_REFS: &[&str] = &[
+    REF_MAILBOX_ADDRESS,
+    REF_MAILBOX_CREDENTIAL_KEY,
+    REF_MAILBOX_IMAP_HOST,
+    REF_MAILBOX_IMAP_PORT,
+    REF_MAILBOX_IMAP_SECURITY,
+    REF_MAILBOX_SMTP_HOST,
+    REF_MAILBOX_SMTP_PORT,
+    REF_MAILBOX_SMTP_SECURITY,
+    REF_MAILBOX_TLS_FINGERPRINT,
+];
+
+/// The resource type of a system mailbox's password in the tenant's vault: what io.email.imap
+/// reads its password as.
+pub const MAILBOX_RESOURCE_TYPE: &str = "imap";
+
+/// The family of an email connection (stage 4 §2.4): a customer's own mailbox, with its own
+/// address (docs/ed-system-mailbox-v1.md §1.8).
 pub const FAMILY_EMAIL: &str = "email";
 
 /// The node kinds a package deploys.
@@ -192,7 +232,10 @@ impl PackageKind {
     /// The work roles of its nodes, each with the node kind that plays it.
     fn roles(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            PackageKind::Executive => &[(WORK_ROLE_CONSCIOUS, NODE_AI)],
+            // Its conscious, and the IO of its system mailbox (`mailbox.node`).
+            PackageKind::Executive => {
+                &[(WORK_ROLE_CONSCIOUS, NODE_AI), (WORK_ROLE_CHANNEL, NODE_IO)]
+            }
             PackageKind::Capability => &[
                 (WORK_ROLE_AGENT, NODE_AI),
                 (WORK_ROLE_CONNECTOR, NODE_IO),
@@ -367,6 +410,10 @@ pub enum BlankType {
     Choice,
     /// A certificate's fingerprint: 64 lowercase hex, the SHA-256 of its DER.
     Fingerprint,
+    /// The name of an ED's system mailbox, the part before the `@` (docs/ed-system-mailbox-v1.md
+    /// §1.6): 1 to 64 of `[a-z0-9._-]`, starting with a letter or a digit, no `..`, not ending in
+    /// `.`, as the mail server's service takes it.
+    MailboxName,
 }
 
 impl BlankType {
@@ -382,6 +429,7 @@ impl BlankType {
             BlankType::Port => "port",
             BlankType::Choice => "choice",
             BlankType::Fingerprint => "fingerprint",
+            BlankType::MailboxName => "mailbox_name",
         }
     }
 }
@@ -468,8 +516,8 @@ pub struct FoundsSpec {
 }
 
 /// The person an executive founds: its names and its email, each a template. Its email is exactly
-/// `{"$blank": "<name>"}` of a blank of type email that is not optional
-/// (docs/digital-executive-v1.md §61): one that names none (`null` here) is refused with that form.
+/// `{"$ref": "mailbox.address"}`, its system mailbox's (docs/ed-system-mailbox-v1.md): one that
+/// names none (`null` here) is refused with that form.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PersonSpec {
@@ -478,6 +526,18 @@ pub struct PersonSpec {
     pub company_name: Option<Value>,
     #[serde(default)]
     pub email: Value,
+}
+
+/// An executive's system mailbox (docs/ed-system-mailbox-v1.md): the blank that holds its name
+/// (exactly `{"$blank": "<a mailbox_name blank, not optional>"}` in the package) and the role of
+/// the package's IO that reads and sends it, a channel. SY.deploy makes the mailbox first at the
+/// birth, gives that IO its credential, and deletes the mailbox with the ED.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxSpec {
+    /// The blank that holds its name.
+    pub name: String,
+    /// The role of its IO.
+    pub node: String,
 }
 
 /// A particular responsibility a capability brings (docs/digital-executive-v1-layer-3.md §14, step
@@ -570,6 +630,8 @@ pub struct Package {
     pub description: String,
     pub blanks: Vec<BlankSpec>,
     pub founds: Option<FoundsSpec>,
+    /// An executive's system mailbox (an executive only, always).
+    pub mailbox: Option<MailboxSpec>,
     /// A capability's particular responsibilities (a capability only; none for every other kind).
     pub responsibilities: Vec<ResponsibilitySpec>,
     /// A connection's family, address, credential and status (a connection only).
@@ -598,6 +660,22 @@ impl Package {
                 .door()
                 .and_then(|door| door.workflow.as_ref())
                 .is_some_and(|definition| definition["start_from"] == json!([consciouses_marker()]))
+    }
+
+    /// The role of the node an address names (FINDINGS A-516): an executive's system mailbox's IO,
+    /// or a connection's IO, its one node, when its order carries its address. `None` for every
+    /// other package, and for a connection whose channel learns its address once connected (a
+    /// Slack app), whose IO keeps the name its short id gives.
+    pub fn addressed_role(&self) -> Option<&str> {
+        if let Some(mailbox) = &self.mailbox {
+            return Some(mailbox.node.as_str());
+        }
+        match &self.connection {
+            Some(connection) if connection.address.is_some() => {
+                self.nodes.first().map(|node| node.role.as_str())
+            }
+            _ => None,
+        }
     }
 
     /// The kind of grouping it deploys into: an executive a new ED grouping; a capability of one
@@ -722,6 +800,8 @@ struct RawPackage {
     #[serde(default)]
     founds: Option<FoundsSpec>,
     #[serde(default)]
+    mailbox: Option<Value>,
+    #[serde(default)]
     responsibilities: Option<Vec<ResponsibilitySpec>>,
     #[serde(default)]
     family: Option<String>,
@@ -814,6 +894,7 @@ fn read_package(raw: RawPackage) -> Result<Package, String> {
         }
         responsibilities => responsibilities.unwrap_or_default(),
     };
+    let mailbox = read_mailbox(kind, raw.mailbox)?;
     let mut nodes = Vec::with_capacity(raw.nodes.len());
     for node in raw.nodes {
         nodes.push(read_node(node)?);
@@ -828,11 +909,90 @@ fn read_package(raw: RawPackage) -> Result<Package, String> {
         description: raw.description,
         blanks: raw.blanks,
         founds: raw.founds,
+        mailbox,
         responsibilities,
         connection,
         nodes,
         vault: raw.vault,
     })
+}
+
+/// How an executive names its system mailbox (docs/ed-system-mailbox-v1.md).
+const MAILBOX_FORM: &str = "an executive names its system mailbox: {\"name\": {\"$blank\": \"<a mailbox_name blank>\"}, \"node\": \"<the role of its IO>\"}";
+
+/// An executive's `mailbox` (docs/ed-system-mailbox-v1.md), which every executive names and no
+/// other kind: `name`, exactly `{"$blank": "<blank>"}`, and `node`, a role. The blank's type and
+/// the node's kind are `check_mailbox`'s.
+fn read_mailbox(kind: PackageKind, mailbox: Option<Value>) -> Result<Option<MailboxSpec>, String> {
+    let Some(mailbox) = mailbox else {
+        return match kind {
+            PackageKind::Executive => Err(format!(
+                "an executive is born with its system mailbox: {MAILBOX_FORM}"
+            )),
+            _ => Ok(None),
+        };
+    };
+    if kind != PackageKind::Executive {
+        return Err("only an executive names a system mailbox".to_string());
+    }
+    let fields = mailbox.as_object().ok_or(MAILBOX_FORM)?;
+    if fields.keys().any(|key| key != "name" && key != "node") {
+        return Err(MAILBOX_FORM.to_string());
+    }
+    let name = fields
+        .get("name")
+        .and_then(Value::as_object)
+        .filter(|name| name.len() == 1)
+        .and_then(|name| name.get("$blank"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or(MAILBOX_FORM)?;
+    let node = fields
+        .get("node")
+        .and_then(Value::as_str)
+        .filter(|node| !node.trim().is_empty())
+        .ok_or(MAILBOX_FORM)?;
+    Ok(Some(MailboxSpec {
+        name: name.to_string(),
+        node: node.to_string(),
+    }))
+}
+
+/// An executive's system mailbox checked (docs/ed-system-mailbox-v1.md): its name's blank is a
+/// `mailbox_name`, whole and not optional; its node is the package's one channel, an IO, which
+/// carries the ED (its config's `io.person_ilk` is the ED's ILK, as a connection's IO's), so the
+/// mailbox's mail reaches its ED from the first.
+fn check_mailbox(package: &Package, mailbox: &MailboxSpec) -> Result<(), String> {
+    if !package.blank(&mailbox.name).is_some_and(|blank| {
+        blank.name == mailbox.name && blank.blank_type == BlankType::MailboxName && !blank.optional
+    }) {
+        return Err(format!(
+            "an executive's mailbox names its name's blank, of type mailbox_name and not optional: not '{}'",
+            mailbox.name
+        ));
+    }
+    let channels: Vec<&NodeSpec> = package
+        .nodes
+        .iter()
+        .filter(|node| node.work_role == WORK_ROLE_CHANNEL)
+        .collect();
+    match channels.as_slice() {
+        [node] if node.role == mailbox.node => {}
+        _ => {
+            return Err(format!(
+                "an executive's one channel is its mailbox's IO, the node '{}'",
+                mailbox.node
+            ))
+        }
+    }
+    let node = channels[0];
+    if node.config["io"]["person_ilk"] != json!({"$ref": REF_GROUPING_ILK}) {
+        return Err(format!(
+            "the mailbox's IO '{}' carries its ED: its config's io.person_ilk is {{\"$ref\": \"{REF_GROUPING_ILK}\"}}",
+            node.role
+        ));
+    }
+    Ok(())
 }
 
 /// A connection's own sections (stage 4 §2.1), refused on any other kind: `family`, a token;
@@ -996,6 +1156,9 @@ fn check_package(package: &Package) -> Result<(), String> {
     if let Some(connection) = &package.connection {
         check_connection(package, connection)?;
     }
+    if let Some(mailbox) = &package.mailbox {
+        check_mailbox(package, mailbox)?;
+    }
     check_responsibilities(package)?;
     if package.for_every_ed() && package.offer.eds != Audience::All {
         return Err(
@@ -1013,7 +1176,7 @@ fn check_package(package: &Package) -> Result<(), String> {
             if let Some(company) = &founds.person.company_name {
                 check(company, "the person's company_name")?;
             }
-            check_person_email(package, &founds.person.email)?;
+            check_person_email(&founds.person.email)?;
             check(&founds.person.email, "the person's email")?;
             if !founds.document.is_object() {
                 return Err("the person's document is an object".to_string());
@@ -1122,23 +1285,13 @@ fn check_vault_entry<'a>(
     Ok(())
 }
 
-/// How an executive's person names its email (docs/digital-executive-v1.md §61).
-const PERSON_EMAIL_FORM: &str = "an executive's person names its email, the blank of type email it is born with, whole and not optional: {\"$blank\": \"<blank>\"}";
+/// How an executive's person names its email (docs/ed-system-mailbox-v1.md).
+const PERSON_EMAIL_FORM: &str = "an executive's person names its email, its system mailbox's address: {\"$ref\": \"mailbox.address\"}";
 
-/// The email an executive's person names (docs/digital-executive-v1.md §61): exactly one `$blank`
-/// of a blank of type email, whole and not optional, as a connection's address is
-/// (`check_connection`): an ED is born with its email, which no one else in the installation holds.
-fn check_person_email(package: &Package, email: &Value) -> Result<(), String> {
-    let named = match placeholder(email, TemplateKind::Plain) {
-        Ok(Some(Placeholder::Blank {
-            path,
-            optional: false,
-        })) => package.blank(path).filter(|blank| {
-            blank.name == path && blank.blank_type == BlankType::Email && !blank.optional
-        }),
-        _ => None,
-    };
-    if named.is_none() {
+/// The email an executive's person names: exactly its system mailbox's address
+/// (docs/ed-system-mailbox-v1.md), which the system makes, so no one else holds it.
+fn check_person_email(email: &Value) -> Result<(), String> {
+    if *email != json!({"$ref": REF_MAILBOX_ADDRESS}) {
         return Err(PERSON_EMAIL_FORM.to_string());
     }
     Ok(())
@@ -1151,7 +1304,7 @@ const RESPONSIBILITY_LIMITS_FORM: &str = "a text, \"\" for none, or exactly {\"$
 /// contract, point 1): at most `RESPONSIBILITIES_MAX`; each id of the structure's form, once; its
 /// text within its bounds once trimmed (`responsibility_text`); its limits such a text, `""`, or
 /// exactly `{"$blank": "<name>"}`, whole and not optional, of a declared blank of type `value` that
-/// is not optional, as an executive's person names its email's blank (`check_person_email`). Then
+/// is not optional, as an executive names its mailbox's blank (`check_mailbox`). Then
 /// the door's document at its largest, each blank's limits filled with text at their bound, within
 /// `CAPABILITY_DOCUMENT_MAX_BYTES`: one that may pass it would be refused by SY.identity at a
 /// deployment's step, so the release refuses it first.
@@ -1608,6 +1761,9 @@ fn known_refs(package: &Package) -> BTreeSet<String> {
     .iter()
     .map(|name| name.to_string())
     .collect();
+    if package.mailbox.is_some() {
+        refs.extend(MAILBOX_REFS.iter().map(|name| name.to_string()));
+    }
     if package.deploys_into() == GROUPING_ED {
         refs.insert(REF_GROUPING_ILK.to_string());
         // The ED's conscious is known to what deploys into an ED it did not found.
@@ -1677,7 +1833,10 @@ enum Placeholder<'a> {
         path: &'a str,
         optional: bool,
     },
-    Ref(&'a str),
+    Ref {
+        name: &'a str,
+        optional: bool,
+    },
     /// A value kept as it is: a WF's own `$ref`.
     Literal,
 }
@@ -1706,10 +1865,15 @@ fn placeholder(value: &Value, kind: TemplateKind) -> Result<Option<Placeholder<'
         if kind == TemplateKind::Workflow && !is_package_ref(name) {
             return Ok(Some(Placeholder::Literal));
         }
-        if object.len() != 1 {
-            return Err("a $ref takes nothing beside it".to_string());
+        let optional = match object.get("optional") {
+            None => false,
+            Some(Value::Bool(optional)) => *optional,
+            Some(_) => return Err("a $ref's optional is true or false".to_string()),
+        };
+        if object.keys().any(|key| key != "$ref" && key != "optional") {
+            return Err("a $ref takes only optional beside it".to_string());
         }
-        return Ok(Some(Placeholder::Ref(name)));
+        return Ok(Some(Placeholder::Ref { name, optional }));
     }
     if kind == TemplateKind::Plain && object.keys().any(|key| key.starts_with('$')) {
         return Err("a template's only placeholders are $blank and $ref".to_string());
@@ -1740,7 +1904,7 @@ fn check_template(
             }
             Ok(())
         }
-        Some(Placeholder::Ref(name)) => {
+        Some(Placeholder::Ref { name, .. }) => {
             if !refs.contains(name) {
                 return Err(format!(
                     "{what} names the ref '{name}', which is none of this package's"
@@ -1789,11 +1953,19 @@ fn collect_template_blanks(template: &Value, paths: &mut Vec<String>) {
     }
 }
 
-/// The blanks whose values go into the person an executive founds: its names, its email, and its
-/// document's (docs/deployment-versions-v1.md D4). Identity holds that person once it is born, and
-/// an edit changes it there (docs/digital-executive-v1-cloud-asks.md §1), never a version.
-pub fn person_blanks(founds: &FoundsSpec) -> Vec<String> {
-    let mut paths = Vec::new();
+/// The blanks whose values go into the person an executive founds: its names, its mailbox's name
+/// (its email's), and its document's (docs/deployment-versions-v1.md D4). Identity holds that
+/// person once it is born, and an edit changes it there (docs/digital-executive-v1-cloud-asks.md
+/// §1), never a version; its mailbox is made once, at its birth.
+pub fn person_blanks(package: &Package) -> Vec<String> {
+    let mut paths: Vec<String> = package
+        .mailbox
+        .iter()
+        .map(|mailbox| mailbox.name.clone())
+        .collect();
+    let Some(founds) = &package.founds else {
+        return paths;
+    };
     let person = &founds.person;
     for template in [
         Some(&person.display_name),
@@ -1870,11 +2042,11 @@ fn resolve_inner(
             None if optional => Ok(None),
             None => Err(format!("the blank '{path}' has no value")),
         },
-        Some(Placeholder::Ref(name)) => refs
-            .get(name)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| format!("the ref '{name}' has no value yet")),
+        Some(Placeholder::Ref { name, optional }) => match refs.get(name) {
+            Some(value) => Ok(Some(value.clone())),
+            None if optional => Ok(None),
+            None => Err(format!("the ref '{name}' has no value yet")),
+        },
         Some(Placeholder::Literal) => Ok(Some(template.clone())),
         None => match template {
             Value::Object(fields) => {
@@ -2117,7 +2289,32 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
                 ))
             }
         }
+        BlankType::MailboxName => {
+            if value.as_str().is_some_and(is_mailbox_name) {
+                Ok(())
+            } else {
+                Err(blank_error(
+                    name,
+                    "is a mailbox's name, the part before the @: 1 to 64 of [a-z0-9._-], starting with a letter or a digit, no '..', not ending in '.'",
+                ))
+            }
+        }
     }
+}
+
+/// A system mailbox's name, the part before the `@` (docs/ed-system-mailbox-v1.md §1.6): 1 to 64
+/// of `[a-z0-9._-]`, starting with a letter or a digit, with no `..` and not ending in `.`, the
+/// names the mail server's service makes (platform/ed-mailbox's `valid_name`).
+pub fn is_mailbox_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+        && !name.contains("..")
+        && !name.ends_with('.')
 }
 
 /// An email address's shape: one `@`, a local part of at most 64 bytes and a domain with a dot,
@@ -2234,13 +2431,12 @@ pub fn key_requirements(package: &Package, blanks: &Value) -> Vec<KeyRequirement
     out
 }
 
-/// The email an executive's person is born with (`founds.person.email`), as its blanks hold it,
-/// trimmed; `None` for a package that founds no person, or blanks that do not hold it. Letter
-/// case is the caller's to ignore, as for an address.
-pub fn person_email(package: &Package, blanks: &Value) -> Option<String> {
-    let template = &package.founds.as_ref()?.person.email;
-    let path = template.get("$blank")?.as_str()?;
-    let text = blank_value(blanks, path)?.as_str()?.trim();
+/// The name of an executive's system mailbox, as its blanks hold it (docs/ed-system-mailbox-v1.md
+/// §1.6): the part before the `@`, taken as given; `None` for a package with no mailbox, or blanks
+/// that do not hold it.
+pub fn mailbox_name(package: &Package, blanks: &Value) -> Option<String> {
+    let path = &package.mailbox.as_ref()?.name;
+    let text = blank_value(blanks, path)?.as_str()?;
     (!text.is_empty()).then(|| text.to_string())
 }
 
@@ -2359,7 +2555,7 @@ pub mod tests {
 
     /// The plain ED, as the .deb ships it: born with its email and no connector
     /// (docs/digital-executive-v1.md §61).
-    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/6.json");
+    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/7.json");
 
     /// The mailbox on a mail server, as the .deb ships it (docs/io/io-email-imap-v1.md §3): the
     /// generic connection's checks read it.
@@ -2625,7 +2821,7 @@ pub mod tests {
         let parsed = plain_ed();
         let package = &parsed.package;
         assert_eq!(package.id, "plain-ed");
-        assert_eq!(package.version, "6");
+        assert_eq!(package.version, "7");
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
@@ -2644,22 +2840,21 @@ pub mod tests {
         assert_eq!(agent_providers(package), ["anthropic"]);
         // The same bytes always give the same hash; a change gives another.
         assert_eq!(plain_ed().hash, parsed.hash);
-        let changed = PLAIN_ED.replace("\"version\": \"6\"", "\"version\": \"7\"");
-        assert_ne!(parse_package(&changed).expect("v7").hash, parsed.hash);
+        let changed = PLAIN_ED.replace("\"version\": \"7\"", "\"version\": \"8\"");
+        assert_ne!(parse_package(&changed).expect("v8").hash, parsed.hash);
     }
 
     #[test]
     fn an_executive_s_person_blanks_are_those_its_founds_name() {
         let parsed = plain_ed();
-        let founds = parsed.package.founds.as_ref().expect("founds");
-        let mut named = person_blanks(founds);
+        let mut named = person_blanks(&parsed.package);
         named.sort();
         assert_eq!(
             named,
             [
                 "company_name",
                 "display_name",
-                "email",
+                "mailbox_name",
                 "personality.country_code",
                 "personality.deals_with",
                 "personality.primary_language",
@@ -2679,7 +2874,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_plain_ed_founds_its_person_with_its_email_and_no_connector() {
+    fn the_plain_ed_founds_its_person_with_its_system_mailbox() {
         let package = plain_ed().package;
         let sheet: Vec<(&str, &str, bool)> = package
             .blanks
@@ -2691,20 +2886,52 @@ pub mod tests {
             [
                 ("display_name", "name", false),
                 ("company_name", "name", false),
-                ("email", "email", false),
+                ("mailbox_name", "mailbox_name", false),
                 ("personality", "personality", false),
             ]
         );
         let founds = package.founds.as_ref().expect("founds");
-        assert_eq!(founds.person.email, json!({"$blank": "email"}));
+        assert_eq!(founds.person.email, json!({"$ref": "mailbox.address"}));
+        assert_eq!(
+            package.mailbox,
+            Some(MailboxSpec {
+                name: "mailbox_name".to_string(),
+                node: "mailbox".to_string(),
+            })
+        );
         assert!(
             founds.document.get("channels").is_none(),
             "{}",
             founds.document
         );
-        // Its conscious alone: no channel, no key.
-        let roles: Vec<&str> = package.nodes.iter().map(|n| n.work_role.as_str()).collect();
-        assert_eq!(roles, ["conscious"]);
+        // Its conscious, which names its system mailbox's node, and that mailbox's IO, which
+        // carries the ED and sends to its conscious; no key of the package's own, no connection.
+        let roles: Vec<(&str, &str, &str)> = package
+            .nodes
+            .iter()
+            .map(|n| (n.role.as_str(), n.work_role.as_str(), n.runtime.as_str()))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("conscious", "conscious", "ai.generic"),
+                ("mailbox", "channel", "io.email.imap")
+            ]
+        );
+        assert_eq!(
+            package.nodes[0].config["system_mailbox"],
+            json!({"$ref": "nodes.mailbox.node_name"})
+        );
+        let io = &package.nodes[1].config;
+        assert_eq!(io["io"]["person_ilk"], json!({"$ref": "grouping.ilk_id"}));
+        assert_eq!(
+            io["io"]["dst_node"],
+            json!({"$ref": "nodes.conscious.node_name"})
+        );
+        assert_eq!(
+            io["email"]["password"]["key"],
+            json!({"$ref": "mailbox.credential_key"})
+        );
         assert!(package.vault.is_empty() && package.connection.is_none());
         // The ED's settings are in its document alone, its personality asset has none
         // (docs/digital-executive-v1-cloud-asks.md §1.3).
@@ -2731,18 +2958,15 @@ pub mod tests {
             .and_then(|assets| assets.personality.as_ref())
             .expect("its personality");
         assert!(personality.get("system_fields").is_none(), "{personality}");
-        // Its email, as the blanks hold it, trimmed.
-        let blanks = json!({"display_name": "Laura", "email": " Laura@Acme.example "});
-        assert_eq!(
-            person_email(&package, &blanks),
-            Some("Laura@Acme.example".to_string())
-        );
-        assert_eq!(person_email(&package, &json!({})), None);
+        // Its mailbox's name, as the blanks hold it, taken as given.
+        let blanks = json!({"display_name": "Laura", "mailbox_name": "psosa"});
+        assert_eq!(mailbox_name(&package, &blanks), Some("psosa".to_string()));
+        assert_eq!(mailbox_name(&package, &json!({})), None);
         let capability = parse_package_value(&billing()).expect("billing");
-        assert_eq!(person_email(&capability.package, &blanks), None);
-        // Its blank is filled, an email address.
+        assert_eq!(mailbox_name(&capability.package, &blanks), None);
+        // Its blank is filled, a mailbox's name.
         let filled = json!({
-            "display_name": "Laura", "company_name": "Acme", "email": "laura@acme.example",
+            "display_name": "Laura", "company_name": "Acme", "mailbox_name": "laura.gomez",
             "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
         });
         assert_eq!(check_blanks(&package, &filled), Ok(()));
@@ -2766,55 +2990,135 @@ pub mod tests {
                 "personality"
             );
         }
-        for bad in [json!("laura"), Value::Null] {
+        for good in ["pepita", "psosa", "a", "laura.g-1_x", "0ana"] {
             let mut blanks = filled.clone();
-            blanks["email"] = bad;
+            blanks["mailbox_name"] = json!(good);
+            assert_eq!(check_blanks(&package, &blanks), Ok(()), "{good}");
+        }
+        for bad in [
+            json!("laura@acme.example"),
+            json!("Laura"),
+            json!(".ana"),
+            json!("ana."),
+            json!("an..a"),
+            json!("ana gomez"),
+            json!(""),
+            json!("x".repeat(65)),
+            json!(7),
+            Value::Null,
+        ] {
+            let mut blanks = filled.clone();
+            blanks["mailbox_name"] = bad.clone();
             assert_eq!(
                 check_blanks(&package, &blanks).expect_err("refused").blank,
-                "email"
+                "mailbox_name",
+                "{bad}"
             );
         }
     }
 
     #[test]
-    fn an_executive_names_its_person_s_email_a_blank_of_type_email() {
+    fn an_executive_names_its_system_mailbox_and_its_person_s_email_is_its_address() {
+        let change = |edit: &dyn Fn(&mut Value)| {
+            let mut value = json_of(PLAIN_ED);
+            edit(&mut value);
+            value
+        };
+        // The person's email is its mailbox's address, exactly.
         let mut no_email = json_of(PLAIN_ED);
         no_email["founds"]["person"]
             .as_object_mut()
             .expect("person")
             .remove("email");
         assert!(refused(&no_email).contains("names its email"));
-        let change = |edit: &dyn Fn(&mut Value)| {
-            let mut value = json_of(PLAIN_ED);
-            edit(&mut value);
-            value
-        };
-        let cases: Vec<Value> = vec![
-            // An optional $blank, or an optional blank: an ED is always born with its email.
-            change(&|v| {
-                v["founds"]["person"]["email"] = json!({"$blank": "email", "optional": true})
-            }),
-            change(&|v| {
-                v["blanks"][2]["optional"] = json!(true);
-                v["founds"]["person"]["email"] = json!({"$blank": "email", "optional": true});
-            }),
-            change(&|v| v["blanks"][2]["optional"] = json!(true)),
-            // A blank of another type, a field of one, one not declared, a literal, a $ref.
-            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "display_name"})),
-            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "personality.timezone"})),
-            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "nobody"})),
-            change(&|v| v["founds"]["person"]["email"] = json!("laura@acme.example")),
-            change(&|v| v["founds"]["person"]["email"] = json!({"$ref": "grouping.short_id"})),
-            change(&|v| v["founds"]["person"]["email"] = json!({"address": {"$blank": "email"}})),
-        ];
-        for value in cases {
-            let err = refused(&value);
-            assert!(
-                err.contains("names its email") || err.contains("optional"),
-                "{err}: {}",
-                value["founds"]["person"]
-            );
+        for email in [
+            json!({"$blank": "mailbox_name"}),
+            json!("laura@acme.example"),
+            json!({"$ref": "grouping.short_id"}),
+            json!({"$ref": "mailbox.address", "optional": true}),
+        ] {
+            let value = change(&|v| v["founds"]["person"]["email"] = email.clone());
+            assert!(refused(&value).contains("names its email"), "{email}");
         }
+        // Every executive names its mailbox; no other kind does.
+        let no_mailbox = change(&|v| {
+            v.as_object_mut().expect("package").remove("mailbox");
+        });
+        assert!(refused(&no_mailbox).contains("system mailbox"));
+        let mut capability = billing();
+        capability["mailbox"] = json!({"name": {"$blank": "x"}, "node": "x"});
+        assert!(refused(&capability).contains("only an executive"));
+        // Its name is a mailbox_name blank, whole, not optional; its node the one channel, an IO
+        // that carries the ED.
+        let cases: Vec<(Value, &str)> = vec![
+            (
+                change(&|v| v["mailbox"] = json!({"name": "pepita", "node": "mailbox"})),
+                "names its system mailbox",
+            ),
+            (
+                change(&|v| v["mailbox"]["extra"] = json!(1)),
+                "names its system mailbox",
+            ),
+            (
+                change(&|v| v["mailbox"]["name"] = json!({"$blank": "display_name"})),
+                "mailbox_name",
+            ),
+            (
+                change(&|v| v["mailbox"]["name"] = json!({"$blank": "nobody"})),
+                "mailbox_name",
+            ),
+            (
+                change(&|v| v["blanks"][2]["optional"] = json!(true)),
+                "mailbox_name",
+            ),
+            (
+                change(&|v| v["mailbox"]["node"] = json!("conscious")),
+                "one channel",
+            ),
+            (
+                change(&|v| v["nodes"][1]["config"]["io"]["person_ilk"] = json!("ilk:somebody")),
+                "carries its ED",
+            ),
+            (
+                change(&|v| {
+                    let mut second = v["nodes"][1].clone();
+                    second["role"] = json!("other");
+                    second["middle"] = json!("other");
+                    v["nodes"].as_array_mut().expect("nodes").push(second);
+                }),
+                "one channel",
+            ),
+        ];
+        for (value, says) in cases {
+            let err = refused(&value);
+            assert!(err.contains(says), "{err}: {}", value["mailbox"]);
+        }
+        // An optional $ref drops its key when the ref has no value; a required one is an error.
+        let refs: BTreeMap<String, Value> =
+            BTreeMap::from([("mailbox.imap_host".to_string(), json!("mail.example"))]);
+        assert_eq!(
+            resolve_template(
+                &json!({"h": {"$ref": "mailbox.imap_host"}, "p": {"$ref": "mailbox.imap_port", "optional": true}}),
+                &json!({}),
+                &refs
+            ),
+            Ok(json!({"h": "mail.example"}))
+        );
+        assert!(resolve_template(
+            &json!({"p": {"$ref": "mailbox.imap_port"}}),
+            &json!({}),
+            &refs
+        )
+        .is_err());
+        let bad_optional = change(&|v| {
+            v["nodes"][1]["config"]["email"]["imap_port"] =
+                json!({"$ref": "mailbox.imap_port", "optional": "yes"})
+        });
+        assert!(refused(&bad_optional).contains("optional is true or false"));
+        // The mailbox's refs are an executive's alone.
+        let mut connection = json_of(EMAIL_IMAP);
+        connection["nodes"][0]["config"]["email"]["address"] = json!({"$ref": "mailbox.address"});
+        assert!(refused(&connection).contains("mailbox.address"));
     }
 
     #[test]
@@ -2988,7 +3292,7 @@ pub mod tests {
                     v["nodes"][2]["definition"]["description"] =
                         json!({"$ref": "grouping.short_id", "default": "x"})
                 }),
-                "nothing beside it",
+                "a $ref takes only optional beside it",
             ),
         ];
         for (value, expected) in cases {
@@ -3272,13 +3576,14 @@ pub mod tests {
         let mut no_founds = plain.clone();
         no_founds.as_object_mut().expect("o").remove("founds");
         assert!(refused(&no_founds).contains("founds"));
-        // One conscious, and no other role: an ED's channel is a connection's (stage 4 §2).
+        // One conscious, its mailbox's IO, and no other role: a customer's channel is a
+        // connection's (stage 4 §2); a second channel is refused with the mailbox's check.
         let mut two = plain.clone();
         let mut second = plain["nodes"][0].clone();
         second["role"] = json!("second");
         two["nodes"].as_array_mut().expect("nodes").push(second);
         assert!(!refused(&two).is_empty());
-        for (kind, work_role) in [("IO", "channel"), ("AI", "agent"), ("IO", "connector")] {
+        for (kind, work_role) in [("AI", "agent"), ("IO", "connector")] {
             let mut other = plain.clone();
             let mut node = plain["nodes"][0].clone();
             node["role"] = json!("other");
@@ -3471,7 +3776,7 @@ pub mod tests {
         let blanks = json!({
             "display_name": "Laura Gómez",
             "company_name": "Acme",
-            "email": "laura@acme.example",
+            "mailbox_name": "laura",
             "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
         });
         assert_eq!(check_blanks(&package, &blanks), Ok(()));
@@ -3492,8 +3797,12 @@ pub mod tests {
             "display_name",
         );
         refused(&|b| b["personality"]["mood"] = json!("x"), "personality");
-        refused(&|b| b["email"] = json!("laura at acme"), "email");
-        // An executive names no key: the tenant holds none for it.
+        refused(
+            &|b| b["mailbox_name"] = json!("laura at acme"),
+            "mailbox_name",
+        );
+        // An executive names no key: the tenant holds none for it (its mailbox's is made at its
+        // birth).
         assert_eq!(key_requirements(&package, &blanks), []);
         let billing = parse_package_value(&billing()).expect("billing").package;
         assert_eq!(

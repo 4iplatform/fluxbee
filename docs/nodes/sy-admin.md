@@ -294,7 +294,7 @@ caller and the action; a command with no stamped caller is refused too.
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
 | `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`, and the writes of a tenant's legal entity and a person's data, `set_legal_entity`, `set_position`, `remove_position`, `update_person`; `MeshAccess::Cloud`); it reads the legal entity (`get_legal_entity`) | `authorize_llm_usage_scope` |
 | `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders, an ED's settings, and a tenant's legal entity and a person's data among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts`, `refuse_cloud_identity_write` |
-| `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document (`set_capability_document`, its alone), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
+| `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document (`set_capability_document`, its alone), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`), its tenant's keys (`vault_list`, `vault_assign`) and an ED's system mailbox (`ed_mailbox_status`, `ed_mailbox_make`, `ed_mailbox_delete`, the last two its alone); nothing else ([SY.deploy's orders](#sydeploys-orders), [The EDs' system mailboxes](#the-eds-system-mailboxes)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
 | `IO.*@H` | `externalize` and `unexternalize` of a channel it owns; `list_externalized` shows only its rows | `authorize_channel_command`, `filter_externalized_channels_for_caller` |
@@ -512,6 +512,7 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `web_status` | answered by SY.admin from what it holds (the exposures registry, the edge's and SY.web's last answers, the ACME client), plus two reads of SY.web: `SY.orchestrator@motherbee` and `SY.web@motherbee` | `get_node_status` (`msg_type: admin`), `NODE_STATUS_GET` ([The web door's status](#the-web-doors-status)) |
 | `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link` | `SY.vault@motherbee` (an enable's key), the public edge (a publish's and an unpublish's routes) and `SY.web@motherbee` | `VAULT_PUT`, `EDGE_WEB_ROUTES`, `IO_WEB_EXPOSURES`, `IO_WEB_ACCESS_LINK`, each waited 5 s ([The exposures](#the-exposures)) |
 | `list_exposures` | answered by SY.admin from its registry | |
+| `ed_mailbox_status`, `ed_mailbox_make`, `ed_mailbox_delete` | answered by SY.admin, which asks the EDs' mail server's service over HTTP and SY.vault | `VAULT_GET`, `VAULT_PUT` ([The EDs' system mailboxes](#the-eds-system-mailboxes)) |
 | `cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`, `cd_forget`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
 | catalog, help, `list_recent_commands` | answered by SY.admin | |
 
@@ -795,7 +796,7 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
 - **Who asks:** the operator's HTTP API, the executor, Archi (`MeshAccess::Archi`), and Fluxbee Cloud
   through its door, SY.cloud, the eight in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
   `CLOUD_DEPLOY_OP_PARAMS` (an upgrade and a going back of its own tenant's deployments,
-  docs/deployment-versions-v1.md §3.8). An ED is born with its email and no connection: `cd_deploy` names no
+  docs/deployment-versions-v1.md §3.8). An ED is born with its system mailbox and no connection: `cd_deploy` names no
   `connections`, and SY.deploy refuses one that does, whoever asks
   ([digital-executive-v1](../digital-executive-v1.md) §61). SY.deploy's housekeeping, `cd_forget`,
   is Archi's, the HTTP API's and the executor's alone (not in `CLOUD_EXPOSED_ACTIONS`). SY.deploy
@@ -819,11 +820,13 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
   ([notes](../digital-executive-v1.md) §61, [stage 4](../digital-executive-v1-stage-4.md) §2.4)
   `ADDRESS_TAKEN` (another deployment's: SY.deploy reads no address in identity, so an email
   another ILK holds there fails the accepted birth at `create_virtual_person`, with identity's
-  `ADDRESS_TAKEN` or `ILK_DELETED` in the deployment's `failure`, which `cd_get` shows),
-  `ONE_EMAIL_PER_ED` and `ADDRESS_NOT_THE_EDS` `409`. Up to 0.1.188 a connection that
+  `ADDRESS_TAKEN` or `ILK_DELETED` in the deployment's `failure`, which `cd_get` shows; up to
+  0.1.223 a second email connection of one ED was `ONE_EMAIL_PER_ED`, gone in 0.1.224, FINDINGS
+  A-516), and an ED's birth's `MAILBOX_NOT_CONFIGURED` (no `ed_mailbox` in hive.yaml),
+  `MAILBOX_TAKEN` and `MAILBOX_DOMAIN_CHANGED` `409` ([The EDs' system mailboxes](#the-eds-system-mailboxes)). Up to 0.1.188 a connection that
   did not connect failed its deployment, and its order sent again answered `CONNECTION_FAILED`
   `422`; from 0.1.189 no connection fails (its run records what its check read,
-  [sy-deploy.md](sy-deploy.md)). An ED is born with its email and no connection: `cd_deploy` takes
+  [sy-deploy.md](sy-deploy.md)). An ED is born with its system mailbox and no connection: `cd_deploy` takes
   no `connections`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
   `payload.retryable: true` (`deploy_error_http_status`, `DEPLOY_RETRYABLE_CODES`): SY.deploy's
   `BUSY` is a `503`, where SY.wf-rules' is a `409`. SY.deploy not answering within 10 s, or not
@@ -855,6 +858,55 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
   SY.deploy as the node's launcher (`launcher_carried_by_wf_rules`), as it carries `operator` and
   `archi`. A compile alone, an apply, a rollback, a check and the list of workflows stay out of the
   row.
+
+## The EDs' system mailboxes
+
+Every ED is born with a mailbox of its own on Fluxbee's mail server ([ed-system-mailbox-v1](../ed-system-mailbox-v1.md)),
+which a small service on that server (`fb-ed-mailbox`) makes and deletes at SY.admin's word, over HTTP on
+the internal network, as SY.admin asks the ACME CA ([ed_mailbox.rs](../../src/bin/sy_admin/ed_mailbox.rs)).
+
+- **The configuration:** hive.yaml's `ed_mailbox`, read at each call (a change is an update's,
+  [hive-config-update-v1](../hive-config-update-v1.md)):
+
+  ```yaml
+  ed_mailbox:
+    service_url: http://10.10.10.70:8790
+    domain: ed.fluxbee.ai
+    imap_host: mail.ed.fluxbee.ai
+    imap_port: 993            # optional, as the rest below
+    imap_security: tls
+    smtp_host: mail.ed.fluxbee.ai
+    smtp_port: 465
+    smtp_security: tls
+    tls_fingerprint: <64 hex> # a self-signed certificate's SHA-256
+  ```
+
+  A field it does not know, a URL that is not http(s), a domain not in lowercase with a dot, or a host
+  missing leaves it off, with why (`ed_mailbox_status` says it).
+- **Its key to the service:** `ed_mailbox_service` in the root tenant's vault, owned by SY.admin, made at
+  random (64 hex) the first time a status or a make needs it; its SHA-256 is logged and shown by
+  `ed_mailbox_status`, and the operator registers it on the mail server (`fb-ed-mailbox installation add
+  <name> <sha256>`, then a restart). The admin API neither reads nor writes it (`403 RESERVED_KEY` for
+  `vault_put`, `vault_get`, `vault_rotate`, `vault_rollback`, `vault_assign` and `vault_delete` on it), and
+  Fluxbee Cloud cannot (a reserved prefix, as `ed_mailbox:`).
+- **`ed_mailbox_status`** (Archi, SY.deploy; `{}`): `configured` (or `reason`), `domain`, `server` (the IMAP
+  and SMTP data), `service_url`, `key_sha256`, and `service`, a 2 s look: `reachable`, `authorized`,
+  `installation`, `mailboxes_active`, `mailboxes_held`, `detail`. SY.deploy reads it at each executive's
+  order.
+- **`ed_mailbox_make`** (SY.deploy alone; `{tenant_id, address, credential_key, assigned_ilk}`, the key
+  `ed_mailbox:<short id>`): a password made at random (64 hex) goes once to the service (20 s), then to the
+  tenant's vault under the key, `{"password"}` as io.email.imap reads it, resource type `imap`, assigned to
+  that ILK alone. Its answer `{address, credential_key}`; its codes: `MAILBOX_NOT_CONFIGURED`,
+  `MAILBOX_DOMAIN_CHANGED` (the address is not of hive.yaml's domain) and `MAILBOX_TAKEN` (the service holds
+  it: another installation's, or one of this one's active) `409`; `MAILBOX_NAME_INVALID` and
+  `INVALID_REQUEST` `400`; `MAILBOX_KEY_NOT_REGISTERED` (the service does not know SY.admin's key: the detail
+  names its SHA-256) and `MAILBOX_SERVICE_REFUSED` `502`; and, with `payload.retryable: true`,
+  `MAILBOX_SERVICE_UNAVAILABLE`, `MAILBOX_PASSWORD_NOT_STORED` (the vault refused the put: the mailbox was
+  deleted on the service first) and `VAULT_UNAVAILABLE` `503`.
+- **`ed_mailbox_delete`** (SY.deploy alone; `{tenant_id, address}`): the mailbox and its mail go, the address
+  stays held by this installation; `{address, deleted: true}`, or `MAILBOX_NOT_FOUND` `404`,
+  `MAILBOX_NOT_YOURS` `403`, and the key's and the service's codes as above.
+- No answer and no log line holds a key or a password; the make and the delete are in the command log.
 
 ## A node's self-description
 
@@ -2432,6 +2484,7 @@ Times are RFC 3339. A read, so it is not in the audit log; over the mesh only Ar
 | `admin.listen` | HTTP address (env `JSR_ADMIN_LISTEN` wins) |
 | `admin.public_edge_node`, `admin.public_base_url` | public artifacts and the ACME client; the host of `public_base_url` is the certified name (env `SY_ADMIN_PUBLIC_EDGE_NODE`, `SY_ADMIN_PUBLIC_BASE_URL` win) |
 | `acme` | the ACME client ([The ACME client](#the-acme-client)) |
+| `ed_mailbox` | the EDs' mail server: its service's URL, the mailboxes' domain, the IMAP and SMTP data ([The EDs' system mailboxes](#the-eds-system-mailboxes)); none, no ED is born |
 | `web` | retired (io-web-v2 stage 2.1, Q2 (a)): ignored, with one warning at boot; the web hosts are the published exposures ([The web routes](#the-web-routes)) |
 | `ai` | executor provider and model while the hive holds no installation file; ignored once it holds one |
 | `dist.path` | where the installation file is: `<dist.path>/installation/installation.json`, default `/var/lib/fluxbee/dist` |
@@ -2531,7 +2584,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 38, 145 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 39, 148 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2661,6 +2714,9 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `timer_convert` | `POST /hives/{hive}/timer/convert` | Convert one UTC instant through SY.timer for a hive. |
 | `timer_parse` | `POST /hives/{hive}/timer/parse` | Parse a date/time string through SY.timer for a hive. |
 | `timer_format` | `POST /hives/{hive}/timer/format` | Format a UTC instant through SY.timer for a hive. |
+| `ed_mailbox_status` | — (no HTTP route) | Archi's and SY.deploy's read of the EDs' mail server as this installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain and the IMAP and SMTP data the EDs' mailbox IOs connect with, the SHA-256 of SY.admin's key to its service (to register on the mail server), and whether the service answers, knows the key and how many mailboxes it holds for this installation. |
+| `ed_mailbox_make` | — (no HTTP route) | SY.deploy's alone, the first step of an ED's birth: make the ED's system mailbox on the EDs' mail server, with a password SY.admin mints and puts in the ED's key in the tenant's vault, assigned to the mailbox's IO alone. |
+| `ed_mailbox_delete` | — (no HTTP route) | SY.deploy's alone, a step of an ED's removal: delete the ED's system mailbox on the EDs' mail server, its mail with it; its address stays held there, and its key stays in the vault. |
 | `acme_status` | `GET /acme/status` | Read the ACME client of the public edge's certificate: its configuration (and why it is off), the terms URL, the accounts, the edge's live status, the order in flight, the last attempt and test, the next check and renewal point, the last issued certificates and the open certificate conditions. |
 | `acme_renew` | `POST /acme/renew` | Order the public edge's certificate now (forced: no backoff, no cap). |
 | `acme_test` | `POST /acme/test` | Run a test order against the staging directory with the real names: issued and checked, never stored or installed. |
@@ -2673,7 +2729,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `issue_exposure_link` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged. |
 | `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states. |
 | `close_all_exposures` | `POST /web/exposures/close` | The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms. |
-| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
+| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its system mailbox (the blank mailbox_name, at the installation's mail domain) and the IO that reads it; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
 | `cd_upgrade` | `POST /cd/deployments/{deployment_id}/upgrade` | Upgrade one deployment in place through SY.deploy: to a version of its package offered to it, or to the version it runs with other blanks. The same nodes and ILKs: new configs live or with a restart, a role added launched, one dropped retired. Answers 202 at once; cd_get follows it to active on a new version, or failed with its version kept. |
 | `cd_rollback` | `POST /cd/deployments/{deployment_id}/rollback` | Take one deployment back in place through SY.deploy, to one of its last three versions (the previous one by default), as a new version with that one's package, on SY.deploy's copy, and its blanks. Answers 202 at once, with a warning when that version is no longer offered; cd_get follows it. |
 | `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection what its run's check read of it. |

@@ -1852,13 +1852,17 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 - **Deployments are SY.deploy's to run.** SY.admin forwards the `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED (`plain-ed` 6), born with its email (a blank of its own) and no
-    connection (docs/digital-executive-v1.md §61). The email must be free in the whole
-    installation. One another deployment holds refuses the order (`ADDRESS_TAKEN`). One another
-    ILK holds in identity (another ED, a Fluxbee Cloud account, a person of any tenant) does not:
-    the order is accepted, and `cd_get` shows it `failed` at `create_virtual_person` with
-    identity's `ADDRESS_TAKEN` (`ILK_DELETED` while a marked ILK keeps it), no person made.
-    `cd_remove` ends that deployment; a new order takes a free email and a new `request_key`.
+    grouping id it founds a new ED (`plain-ed` 7), born with its system mailbox on Fluxbee's mail
+    server and the IO that reads it (docs/ed-system-mailbox-v1.md): the blank `mailbox_name` is
+    the name before the `@` (lowercase), and the address, `<name>@<the installation's mail
+    domain>`, is the ED's email. The mailbox is the birth's first step (`ed_mailbox_make`): a name
+    the mail server holds already fails the birth there (`MAILBOX_TAKEN`), nothing made; an
+    installation with no mail server configured refuses the order (`MAILBOX_NOT_CONFIGURED`). One
+    address another deployment holds refuses the order (`ADDRESS_TAKEN`). One another ILK holds in
+    identity does not: the order is accepted, and `cd_get` shows it `failed` at
+    `create_virtual_person` with identity's `ADDRESS_TAKEN` (`ILK_DELETED` while a marked ILK
+    keeps it). `cd_remove` ends that deployment, its mailbox with it; a new order takes another
+    name and a new `request_key`.
     With an ED's id, a capability or a connection of that ED,
     each an order of its own: a connection's IO comes first, then its key and its check, which
     records the IO's first state that is not `connecting`, within 90 s; the deployment goes
@@ -1900,8 +1904,15 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     (`GET /cd/catalog`, the sources ready to deploy, with their blanks) and `cd_tree`
     (`GET /cd/tree?tenant_id=`, a tenant's EDs, their parts and deployments).
   - `cd_remove` (`POST /cd/deployments/{deployment_id}/remove` or
-    `POST /cd/groupings/{grouping_id}/remove`): retires the nodes it made and marks the ED's ILK.
-    It answers *accepted*; nothing is purged.
+    `POST /cd/groupings/{grouping_id}/remove`): retires the nodes it made, marks the ED's ILK and
+    deletes its system mailbox (its key stays in the vault). It answers *accepted*; nothing is
+    purged.
+  - `ed_mailbox_status` (no HTTP route; a read you may run yourself): the EDs' mail server as this
+    installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain, the
+    SHA-256 of SY.admin's key to its service (the operator registers it on the mail server), and
+    whether the service answers and knows that key (`service.authorized`). With none configured,
+    or a key not registered, no ED is born. `ed_mailbox_make` and `ed_mailbox_delete` are
+    SY.deploy's alone.
   - `cd_forget` (`DELETE /cd/deployments/{deployment_id}`): SY.deploy's housekeeping (below). It
     does not undo itself.
 - **Only as the operator's SCMD:** never a plan step, never `fluxbee_system_get` for the
@@ -1914,12 +1925,16 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 - **An ED is born by `cd_deploy` and ends by `cd_remove`,** each journaled by SY.deploy: do not
   assemble one step by step with `run_node`, `create_virtual_person` and the relations below.
 
-**An ED's mailbox** (since 0.1.189; docs/io/io-email-imap-v1.md §4, Cloud's contract
-docs/io-cloud-api.md §5.9). One `io.email.imap` per ED, its connection `email-imap` 2, after the
-ED's birth: it reads the ED's mail by IMAP and sends its answers by SMTP.
+**A customer's mailbox** (since 0.1.189; docs/io/io-email-imap-v1.md §4, Cloud's contract
+docs/io-cloud-api.md §5.9). Every ED reads its system mailbox from its birth; a customer's own
+mailbox is one more `io.email.imap`, its connection `email-imap` 2, after the ED's birth: it reads
+that mail by IMAP and sends answers by SMTP, and the ED writes first by it. Each mailbox's node is
+named by its address, the system mailbox's too: `IO.imap.<short id>.<local part>_<domain>@<hive>`
+(`IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`), in lowercase, each character a node name does
+not take turned into `-`.
 
-- **What the operator brings:** the ED, `active`; its mailbox, whose address is the ED's email
-  (`ADDRESS_NOT_THE_EDS` otherwise); the IMAP and SMTP hosts, and the ports, the security and the
+- **What the operator brings:** the ED, `active`; the customer's mailbox, with its own address,
+  never the ED's system mailbox (`ADDRESS_TAKEN`); the IMAP and SMTP hosts, and the ports, the security and the
   login where they are not the defaults (`cd_catalog` lists the package's blanks, each
   description naming its default); and the name of a vault key for the password (the blank
   `credential_key`), one of its own: a key another deployment of the tenant holds answers
@@ -1928,7 +1943,8 @@ ED's birth: it reads the ED's mail by IMAP and sends its answers by SMTP.
   `SCMD: curl -X POST /cd/deployments -d '{"tenant_id": "tnt:…", "request_key": "…",
   "source": {"id": "email-imap", "version": "2"}, "grouping": {"kind": "ed", "id": "<the ED's
   grouping id or short id>"}, "blanks": {"address": "…", "imap_host": "…", "smtp_host": "…",
-  "credential_key": "…"}}'`. One email connection per ED (`ONE_EMAIL_PER_ED`).
+  "credential_key": "…"}}'`. An ED holds one per address, as many as the customer has: the same
+  address twice, or two that give one node name, answer `ADDRESS_TAKEN`.
 - **The password, before the order or after it,** by `vault_put`, a plan step with the
   operator's CONFIRM: `key` the blank's `credential_key`, `value` `{"password": "…"}`, `metadata`
   `{"resource_type": "imap", "tenant_id": "<the ED's tenant>"}`, with neither `owner_node` nor
@@ -2800,8 +2816,8 @@ hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: only the core is 
 blobs' curator are SY services, `SY.cloud`, `SY.web` and `SY.blob`: the package installs them and
 they always run on the motherbee, so you never launch them. The orchestrator refuses any IO node
 in the root tenant with `TENANT_ROOT_NOT_ALLOWED`. Every binding is its own instance of its
-runtime, and an ED's channel is SY.deploy's to name (§4.4.7): `IO.imap.ed4qm7k2xa@worker1` is
-the mailbox of the ED whose grouping is `ed4qm7k2xa`.
+runtime, and an ED's channel is SY.deploy's to name (§4.4.7): `IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`
+is the mailbox `pepita@ed.fluxbee.ai` of the ED whose grouping is `ed4qm7k2xa`.
 
 ---
 

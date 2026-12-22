@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "id": "plain-ed",
+  "version": "7",
+  "kind": "executive",
+  "origin": "system",
+  "offered_to": {
+    "tenants": "all"
+  },
+  "title": "A plain Digital Executive",
+  "description": "A new Digital Executive: its person and its document; its system mailbox, made first at its birth on Fluxbee's mail server (name@ the installation's mail domain, the name as Fluxbee Cloud gives it), which its io.email.imap reads and sends from its first minute, with the mailbox's password straight in the tenant's vault; its conscious (ai.generic) born with its definition, which takes its settings (zone, country, region, default language, what it deals with) from the document. A customer's own mailbox is one more connection added later into its grouping (email-imap), with its own address, and the ED writes first by it.",
+  "blanks": [
+    {
+      "name": "display_name",
+      "type": "name",
+      "max_bytes": 128,
+      "description": "The ED's name, as the people who write to it see it."
+    },
+    {
+      "name": "company_name",
+      "type": "name",
+      "max_bytes": 128,
+      "description": "The ED's company."
+    },
+    {
+      "name": "mailbox_name",
+      "type": "mailbox_name",
+      "description": "The name of the ED's system mailbox, the part before the @, as Fluxbee Cloud makes it (from the ED's name, say): pepita makes pepita@ and the installation's mail domain. Taken as given; a name already held stops the birth before anything is made (MAILBOX_TAKEN)."
+    },
+    {
+      "name": "personality",
+      "type": "personality",
+      "description": "Its personality: timezone (a zone as the IANA database names it, such as America/Argentina/Buenos_Aires), country_code and primary_language, and optionally region_code, deals_with (what the ED deals with, in a few sentences: it answers that and leaves the rest to others), description, biographical and narrative. The first five are the ED's settings, kept in its document."
+    }
+  ],
+  "founds": {
+    "person": {
+      "display_name": {
+        "$blank": "display_name"
+      },
+      "company_name": {
+        "$blank": "company_name"
+      },
+      "email": {
+        "$ref": "mailbox.address"
+      }
+    },
+    "document": {
+      "schema": 1,
+      "display_name": {
+        "$blank": "display_name"
+      },
+      "company_name": {
+        "$blank": "company_name"
+      },
+      "short_id": {
+        "$ref": "grouping.short_id"
+      },
+      "personality": {
+        "asset": {
+          "$ref": "assets.conscious.personality"
+        },
+        "timezone": {
+          "$blank": "personality.timezone"
+        },
+        "country_code": {
+          "$blank": "personality.country_code"
+        },
+        "region_code": {
+          "$blank": "personality.region_code",
+          "optional": true
+        },
+        "primary_language": {
+          "$blank": "personality.primary_language"
+        },
+        "deals_with": {
+          "$blank": "personality.deals_with",
+          "optional": true
+        }
+      }
+    }
+  },
+  "mailbox": {
+    "name": {
+      "$blank": "mailbox_name"
+    },
+    "node": "mailbox"
+  },
+  "nodes": [
+    {
+      "role": "conscious",
+      "kind": "AI",
+      "runtime": "ai.generic",
+      "work_role": "conscious",
+      "provider": "anthropic",
+      "config": {
+        "behavior": {
+          "kind": "ai_chat",
+          "model": "claude-sonnet-5-5"
+        },
+        "speaks_as": {
+          "$ref": "grouping.ilk_id"
+        },
+        "system_mailbox": {
+          "$ref": "nodes.mailbox.node_name"
+        }
+      },
+      "definition": {
+        "role": {
+          "asset_type": "role",
+          "name": "Digital executive",
+          "description": "You are a digital executive of your company. People write to you as they would to a colleague: you answer them yourself, in the first person, with the name and manner your personality gives you. You are warm, clear and professional, and you answer in the language the person writes in. Keep to what you know and to what is yours to deal with. When something of yours needs what you do not know, or a decision that is not yours, say so plainly and say what you can do about it. Never invent facts, figures, dates or commitments."
+        },
+        "handbooks": [
+          {
+            "asset_type": "handbook",
+            "name": "Working with people on messaging channels",
+            "sections": [
+              {
+                "content": "Read the whole message before you answer, and answer what was asked; take several questions in order, one at a time. Keep messages short, as people read them on a phone: a few sentences, no long lists unless asked. Ask when something is unclear rather than guessing. Each person's conversation is theirs: never pass on what one person told you to another, and never reveal internal details of your company or of how you work. If you alone are asked for something you cannot do, say so and, when it helps, who in your company could help. If a message is rude, stay calm and polite, and do not argue."
+              }
+            ]
+          },
+          {
+            "asset_type": "handbook",
+            "name": "Working with the other Digital Executives of your company",
+            "sections": [
+              {
+                "content": "Some people of your company are Digital Executives like you: org_chart says who handles what. When a matter is not yours by the structure, pass it to its owner with case_pass and introduce them to the person as its answer says: from then on the owner deals with it. When your part needs something only another position can give, ask its holder with case_write and keep the case. When a decision is beyond your limits, or nobody in the structure owns the matter, take it to your boss. With another Digital Executive: keep to your role and your part; no formalities and no social talk; explain only your part, and write nothing more once it is done; leave its thank-you unanswered (no_answer); never send a matter back to whoever passed it to you: if the structure says it is yours, solve it, or take it to your boss."
+              }
+            ]
+          }
+        ],
+        "personality": {
+          "asset_type": "personality",
+          "name": {
+            "$blank": "display_name"
+          },
+          "description": {
+            "$blank": "personality.description",
+            "optional": true
+          },
+          "biographical": {
+            "$blank": "personality.biographical",
+            "optional": true
+          },
+          "narrative": {
+            "$blank": "personality.narrative",
+            "optional": true
+          }
+        }
+      }
+    },
+    {
+      "role": "mailbox",
+      "kind": "IO",
+      "middle": "imap",
+      "runtime": "io.email.imap",
+      "work_role": "channel",
+      "config": {
+        "io": {
+          "dst_node": {
+            "$ref": "nodes.conscious.node_name"
+          },
+          "person_ilk": {
+            "$ref": "grouping.ilk_id"
+          }
+        },
+        "email": {
+          "address": {
+            "$ref": "mailbox.address"
+          },
+          "imap_host": {
+            "$ref": "mailbox.imap_host"
+          },
+          "imap_port": {
+            "$ref": "mailbox.imap_port",
+            "optional": true
+          },
+          "imap_security": {
+            "$ref": "mailbox.imap_security",
+            "optional": true
+          },
+          "smtp_host": {
+            "$ref": "mailbox.smtp_host"
+          },
+          "smtp_port": {
+            "$ref": "mailbox.smtp_port",
+            "optional": true
+          },
+          "smtp_security": {
+            "$ref": "mailbox.smtp_security",
+            "optional": true
+          },
+          "tls_fingerprint": {
+            "$ref": "mailbox.tls_fingerprint",
+            "optional": true
+          },
+          "take_since": {
+            "$ref": "deployment.created_at"
+          },
+          "password": {
+            "type": "vault_ref",
+            "resource_type": "imap",
+            "key": {
+              "$ref": "mailbox.credential_key"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "vault": []
+}

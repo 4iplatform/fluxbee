@@ -1312,12 +1312,15 @@ work for it:
 - its **connections**, each one IO node with one credential, which carries the ED's messages on
   one channel: its mailbox.
 
-An ED is born with its email and no connection (from 0.1.180): the email is a field of its own,
-the ED's alone in the whole installation (no other ED, Fluxbee Cloud account or person of any
-tenant may hold it), and **Cloud proves the user holds it** (a code sent to that address) before
-it orders the birth: the hive trusts the order. Each connection (its mailbox) is an order of its
-own, added later into the ED. Up to 0.1.179 a birth carried exactly one email connection, whose
-address became the ED's email. The hive's deployer, SY.deploy, makes all of it from the
+An ED is born with a mailbox of its own on Fluxbee's mail server (from 0.1.224,
+[ed-system-mailbox-v1](ed-system-mailbox-v1.md)): Cloud gives the name before the `@`, made as
+Cloud chooses, and the hive makes `<name>@ed.fluxbee.ai` as the birth's first step, puts its
+password in your tenant's vault, and launches the node that reads it. That address is the ED's
+email, the ED's alone in the whole installation; nobody proves it with a code, since it is the
+system's by construction. A customer's own mailbox is a connection, an order of its own added later
+into the ED, with its own address. Up to 0.1.223 an ED was born with an email Cloud proved and no
+mailbox; up to 0.1.179 a birth carried exactly one email connection, whose address became the ED's
+email. The hive's deployer, SY.deploy, makes all of it from the
 **packages** of its catalog and your **blanks** (what the user fills in Cloud's forms), and keeps a
 record of each **deployment**. An ED is one **grouping** of deployments: the executive's, which
 founds it, and one for each connection (and each capability) it has. Its `grouping.id` is the ED's
@@ -1403,20 +1406,20 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 
 | package | kind | versions | what |
 |---|---|---|---|
-| `plain-ed` | `executive` | `6` | the ED: its names, its email and its personality (below). From 0.1.213 in place of `5`: an order of an older version answers `SOURCE_NOT_FOUND`, and the EDs born from it keep running |
-| `email-imap` | `connection` | `2` | from 0.1.189: the ED's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
+| `plain-ed` | `executive` | `7` | the ED: its names, its system mailbox's name and its personality (below). From 0.1.224 in place of `6`: an order of an older version answers `SOURCE_NOT_FOUND` |
+| `email-imap` | `connection` | `2` | from 0.1.189: a customer's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
 connection package: the email's first. The others of 0.1.168–0.1.179 (io.wapp, io.slack, io.api)
 are still being written again.
 
-`plain-ed` 6's blanks:
+`plain-ed` 7's blanks:
 
 | blank | type | optional | what |
 |---|---|---|---|
 | `display_name` | `name`, at most 128 bytes | no | the ED's name, as the people who write to it see it |
 | `company_name` | `name`, at most 128 bytes | no | the ED's company |
-| `email` | `email` | no | the ED's email, unique in the installation; Cloud proves the user holds it before the order. An email connection added later carries it |
+| `mailbox_name` | `mailbox_name` | no | the name of the ED's system mailbox, before the `@`: 1 to 64 of `[a-z0-9._-]`, starting with a letter or a digit, no `..`, not ending in `.`. Taken as given: `pepita` makes `pepita@ed.fluxbee.ai`. Its address is the ED's email |
 | `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `deals_with`, `description`, `biographical`, `narrative`. The first five are the ED's settings, kept in its document: `set_ed_settings` changes them later; the last three are its personality, set at its birth, which no version changes |
 
 **A blank** is `{name, type, description, optional, max_bytes?, resource_type?, options?}`:
@@ -1442,6 +1445,7 @@ The first one wrong answers `BLANK_INVALID`, its `error_detail` naming it and wh
 | `port` | number | a whole number from 1 to 65535, a JSON number (`"993"` is refused) |
 | `choice` | string | one of `options` |
 | `fingerprint` | string | 64 lowercase hex characters: the SHA-256 of a certificate's DER, as a connection's check names it |
+| `mailbox_name` | string | from 0.1.224: an ED's system mailbox's name before the `@`, 1 to 64 of `[a-z0-9._-]`, starting with a letter or a digit, no `..`, not ending in `.` |
 | `vault_key` | string | the name of a credential of your tenant of the blank's `resource_type`, as `put_token` takes a key |
 
 The format has two more types, which no shipped package uses: `tenant_ilk` (an `ilk:<uuid>`) and
@@ -1471,17 +1475,16 @@ A connection without TLS is never made.
 
 #### Creating an ED, step by step
 
-1. **The email, proven by Cloud:** send a code to the address the user gives and check it, as for a
-   signup, before anything. Ask `get_ilk` by that email first: it finds another ED or a Fluxbee
-   Cloud account that holds it. An email any other identity holds (a person one tenant knows by
-   it, a contact who wrote in from it) the hive refuses only when it makes the ED: the birth fails
-   at `create_virtual_person` with `ADDRESS_TAKEN` (`cd_deploy`, below).
+1. **The mailbox's name, Cloud's:** made as Cloud chooses (`pepita`, `psosa`); the address is that
+   name `@ed.fluxbee.ai`. The mail server decides whether it is free: one it holds already fails
+   the birth at its first step, `ed_mailbox_make`, with `MAILBOX_TAKEN`, and nothing is made. One
+   another deployment of the installation holds is refused at once (`ADDRESS_TAKEN`).
 2. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
    *general* credential of your tenant: `put_token` with `resource_type: "anthropic"`, the value
    `{"api_key": "…"}`, and neither `owner_node` nor `nodes`. Without one, `cd_deploy` answers
    `AI_KEY_MISSING`.
 3. **`cd_deploy`** of `plain-ed` into `{"kind": "ed"}`, with a new `request_key` and the ED's
-   blanks, its email among them. No connection goes in this order.
+   blanks, its mailbox's name among them. No connection goes in this order.
 4. **`cd_get`** of the answered `deployment_id`, every few seconds, until `state` is `active` or
    `failed`. On PROD a birth takes about 5 s.
 5. **Its connections**, each an order of its own (below, in "An ED's connections").
@@ -1490,10 +1493,10 @@ A connection without TLS is never made.
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
  "params": {
    "request_key": "cloud-ed-laura-1",
-   "source": {"id": "plain-ed", "version": "6"},
+   "source": {"id": "plain-ed", "version": "7"},
    "grouping": {"kind": "ed"},
    "blanks": {"display_name": "Laura Gómez", "company_name": "Acme",
-              "email": "laura@acme.example",
+              "mailbox_name": "laura",
               "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR",
                               "primary_language": "es", "deals_with": "Invoices and payments.",
                               "description": "…"}}}}
@@ -1503,22 +1506,28 @@ A connection without TLS is never made.
 {"status": "ok", "op": "cd_deploy", "result": {
   "status": "ok", "accepted": true, "deployment_id": "dp7xk3m2qa",
   "grouping": {"kind": "ed", "id": "ilk:…", "short_id": "ed4qm7k2xa"},
-  "source": {"id": "plain-ed", "version": "6", "hash": "sha256:…"},
-  "state": "deploying", "email": "laura@acme.example"}}
+  "source": {"id": "plain-ed", "version": "7", "hash": "sha256:…"},
+  "state": "deploying", "email": "laura@ed.fluxbee.ai"}}
 ```
 
 One deployment, the executive's, which founds the ED. `grouping.id` is the ED's `ilk_id`, and
-`email` its email, lowercased.
+`email` its system mailbox's address.
 
 **What the hive does**, as `cd_get`'s `progress` shows it:
 
 | steps | what |
 |---|---|
+| `ed_mailbox_make` | its system mailbox on the mail server, its password in your tenant's vault under `ed_mailbox:<short_id>`, assigned to its node. A name the server holds fails the birth here, nothing made (`MAILBOX_TAKEN`) |
 | `create_virtual_person`, `set_person_document` | the ED, with its email (identity keeps it as the ED's, unique in the installation) and its document. An email another identity holds fails the birth here (`ADDRESS_TAKEN`, `ILK_DELETED`: `cd_deploy`, below) |
 | `write_assets:conscious`, `run_node:conscious`, `set_ilk_works_for:conscious`, `set_ilk_definition:conscious` | its conscious |
+| `run_node:mailbox`, `set_ilk_works_for:mailbox`, `vault_assign:mailbox`, `check_person:mailbox` | its mailbox's node, named by its address, `IO.imap.<short_id>.<name>_<domain>@<hive>` (`IO.imap.ed4qm7k2xa.pepita_ed.fluxbee.ai@worker1`), which logs in and takes the ED's mail |
 | `record_active` | the deployment goes `active` |
 
-The ED is then `active`, with no channel: nobody can write to it until a connection is added.
+The ED is then `active`, with its system mailbox as its channel: people write to its email from
+the first minute. A birth that fails after its first step resumes with the same order and makes no
+second mailbox; `cd_remove` of the ED deletes the mailbox, and its key stays in your tenant's vault,
+as every secret does. The `ed_mailbox:` keys are the hive's: `put_token` and `delete_token` refuse
+them; `list_tokens` lists them, as any key, by name.
 
 #### A certificate the hive does not trust
 
@@ -1570,7 +1579,8 @@ and the pin went in a new order; from 0.1.189 nothing fails, and the pin is an u
 into the ED's grouping, `{"kind": "ed", "id": "<its grouping.id>"}` (its short id works too), with
 a `request_key` of its own and, in the blank `credential_key`, the key of its credential:
 `{"password": …}` with `resource_type: "imap"`, which you `put_token` before the order or after it
-(below). Its address is the ED's email (`ADDRESS_NOT_THE_EDS` otherwise). Its IO comes first, then
+(below). Its address is the customer's own, never the ED's system mailbox (`ADDRESS_TAKEN`); with
+it, the ED writes first by this mailbox. Its IO comes first, then
 its key and its check (`run_node:mailbox`, `vault_assign:mailbox`, `check_connection:mailbox`, for
 up to 90 s); then it works for the ED, and the mailbox is the ED's channel:
 
@@ -1591,8 +1601,14 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
 - The ED's founding deployment must be `active` (`INVALID_REQUEST` while it is not), with no other
   run of the ED under way (`BUSY`).
 - **One connection of each package per ED:** the same package again, while the ED runs it, answers
-  `INVALID_REQUEST`, naming the deployment that runs it.
-- **One email connection per ED:** a second answers `ONE_EMAIL_PER_ED`.
+  `INVALID_REQUEST`, naming the deployment that runs it; but a connection whose order carries its
+  address (`email-imap`) runs again with another address, one per mailbox, as many as the ED has
+  (from 0.1.224). Each mailbox's node is named by its address,
+  `IO.imap.<short_id>.<local part>_<domain>@<hive>`: in lowercase, each character a node name does
+  not take turned into `-`. The same address twice, or two addresses that give one node name
+  (`ventas+ed@` and `ventas-ed@` of one domain), answer `ADDRESS_TAKEN`; an address whose node name
+  passes 128 bytes answers `BLANK_INVALID`. A Slack app (`chat-slack`) carries no address in its
+  order: one per ED, its node `IO.slack.<short_id>@<hive>`.
 - **One credential key per connection:** SY.deploy gives a key to its connection's IO alone (the
   assignment replaces who uses it). From 0.1.172 an order whose blanks name a key another
   deployment of your tenant holds, or one key twice, answers `CREDENTIAL_IN_USE` before anything
@@ -1695,8 +1711,7 @@ credential stays, yours to delete once no connection names it.
 
 **Adding it again** (from 0.1.170): the same package into the same ED, under a new `request_key`.
 The hive takes back the removed IO's identity (`restore_ilk:mailbox`, then `run_node:mailbox` on
-it) and runs its steps again, its check included. An email connection added again carries the ED's
-email (`ADDRESS_NOT_THE_EDS` otherwise).
+it) and runs its steps again, its check included.
 
 #### A new password, another server
 
@@ -1877,8 +1892,7 @@ identities, never a new deployment.
   the connection again, and `connection_check` says what it read.
 - **Checked before anything moves,** as a new order is: `NOT_FOUND`, `SOURCE_NOT_FOUND` (a version
   not offered), `BLANK_INVALID`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE`, `RESOURCE_TYPE_MISMATCH`,
-  `AI_KEY_MISSING`, `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `ADDRESS_NOT_THE_EDS`,
-  `REQUEST_KEY_REUSED`;
+  `AI_KEY_MISSING`, `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `REQUEST_KEY_REUSED`;
   `INVALID_REQUEST` for an order that changes nothing, or a deployment that is neither `active`
   nor `failed` by an upgrade or a going back (a failed birth resumes with its own `cd_deploy`);
   `BUSY` while another run of its ED is under way.
@@ -2016,9 +2030,8 @@ as it was, in one step: two edits never lose each other.
 | `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection. From 0.1.189 also an upgrade or a going back that changes a connection's address | fix the blank; a new address is a new connection |
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
 | `REQUEST_KEY_REUSED` | deploy | the `request_key` was given before with other content | a new key, or the same content |
-| `ONE_EMAIL_PER_ED` | deploy | an email connection into an ED that holds one | one email per ED |
-| `ADDRESS_TAKEN` | deploy | another deployment holds the ED's email or the connection's address. An email another identity holds is not refused here: the birth fails when the ED is made (`cd_deploy`, the address check) | another address |
-| `ADDRESS_NOT_THE_EDS` | deploy | an email connection into an ED, with another address than the ED's email | the ED's email |
+| `ADDRESS_TAKEN` | deploy | another deployment holds the ED's email or the connection's address (from 0.1.224 the same ED's other mailboxes too), a connection names its ED's system mailbox, or (from 0.1.224) the address gives the node name another of the ED's mailboxes holds. An email another identity holds is not refused here: the birth fails when the ED is made (`cd_deploy`, the address check) | another name or address |
+| `MAILBOX_NOT_CONFIGURED` | deploy | from 0.1.224: the installation names no mail server for the EDs' mailboxes, so no ED is born. Nothing was done | tell the operator |
 | `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count, nor, from 0.1.189, one with no value | `put_token` a general one |
 | `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` and, from 0.1.189, a value. Never for a connection's own credential, which may come after its order | `put_token` it first |
 | `RESOURCE_TYPE_MISMATCH` | deploy | from 0.1.189: a connection's credential key you hold with another `resource_type` than the connection's credential; `error_detail` names the blank, never the key. Nothing was done | another key, or the key with that type |
@@ -2498,6 +2511,34 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.224
+
+Every ED is born with a mailbox of its own on Fluxbee's mail server
+([ed-system-mailbox-v1](ed-system-mailbox-v1.md)).
+
+- **`plain-ed` 7 in place of 6.** Its blank `email` is gone, and with it the code Cloud sent to prove
+  it; the blank `mailbox_name` comes in: the name before the `@`, made as Cloud chooses and taken as
+  given (`pepita` makes `pepita@ed.fluxbee.ai`). The answer's `email` is that address.
+- **The birth makes the mailbox first** (`ed_mailbox_make`), its password straight to your tenant's
+  vault under `ed_mailbox:<short_id>`, then the ED and its conscious, then the mailbox's node, which
+  logs in. A name the mail server holds fails the birth at that step with `MAILBOX_TAKEN`, nothing
+  made; `cd_remove` ends it. An installation with no mail server for the EDs answers
+  `MAILBOX_NOT_CONFIGURED` at the order.
+- **A customer's mailbox** is the `email-imap` connection with its own address, added after the
+  birth as before; with it, the ED writes first by it. `ADDRESS_NOT_THE_EDS` is gone: a connection
+  that names the ED's system mailbox answers `ADDRESS_TAKEN`.
+- **As many customer's mailboxes as the ED has.** `ONE_EMAIL_PER_ED` is gone: `email-imap` runs
+  again in one ED with another address. Each mailbox's node, the system mailbox's included, is named
+  by its address: `IO.imap.<short_id>.<local part>_<domain>@<hive>`, in lowercase, each character a
+  node name does not take turned into `-` (`Ventas+ED@acme.com` is
+  `IO.imap.ed4qm7k2xa.ventas-ed_acme.com@worker1`). The same address again, or one that gives the
+  node name another of the ED's mailboxes holds, answers `ADDRESS_TAKEN`; an address whose node
+  name passes 128 bytes, `BLANK_INVALID`. A removed mailbox added again takes back its own node.
+  A Slack app stays one per ED (`IO.slack.<short_id>@<hive>`), its order carrying no address.
+- **`cd_remove` of an ED deletes its mailbox** with its mail; its key stays in your tenant's vault,
+  which `put_token` and `delete_token` refuse (an `ed_mailbox:` key is the hive's).
+- **The EDs born before have no mailbox:** the operator removes them and they are made again.
 
 ### 0.1.220
 

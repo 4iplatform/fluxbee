@@ -228,6 +228,20 @@ pub struct RecordConnection {
     pub address: Option<String>,
 }
 
+/// A founding deployment's system mailbox (docs/ed-system-mailbox-v1.md), as its order fixed it:
+/// its name (the part before the `@`, as Fluxbee Cloud gave it), its address, the tenant's vault
+/// key its password goes to (`ed_mailbox:<short id>`, made by SY.admin at the birth's first step,
+/// given to its IO alone), and the installation's mail server as SY.admin named it then
+/// (`{imap_host, imap_port?, imap_security?, smtp_host, smtp_port?, smtp_security?,
+/// tls_fingerprint?}`), which its IO's config takes. A restart computes the same.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RecordMailbox {
+    pub name: String,
+    pub address: String,
+    pub credential_key: String,
+    pub server: Value,
+}
+
 /// A removal under way: whether it ends the whole grouping (and marks its person).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Removal {
@@ -262,10 +276,14 @@ pub struct DeploymentRecord {
     pub source: SourceRef,
     /// Whether this deployment founded its grouping (made its person).
     pub founding: bool,
-    /// A founding deployment's: the email that identifies its ED, its executive's blank of type
-    /// email (docs/digital-executive-v1.md §61), which an email connection added later carries.
+    /// A founding deployment's: the email that identifies its ED, its system mailbox's address
+    /// (docs/ed-system-mailbox-v1.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// A founding deployment's system mailbox (docs/ed-system-mailbox-v1.md), made at its birth's
+    /// first step and deleted with its ED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailbox: Option<RecordMailbox>,
     /// A connection's: its family and its address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<RecordConnection>,
@@ -821,7 +839,7 @@ pub mod tests {
     fn a_record_holds_the_copies_of_its_last_three_versions() {
         let mut record = crate::desired::tests::founding_record();
         record.version_made(1);
-        for (n, version) in ["7", "8", "9"].into_iter().enumerate() {
+        for (n, version) in ["8", "9", "10"].into_iter().enumerate() {
             let package = SourceRef {
                 id: "plain-ed".to_string(),
                 version: version.to_string(),
@@ -849,8 +867,9 @@ pub mod tests {
                 .map(|(_, version)| version)
                 .collect()
         };
-        // Version 1 ran plain-ed 6: no longer among the last three.
-        assert_eq!(held(&record), ["7", "8", "9"]);
+        // Version 1 ran plain-ed 7: no longer among the last three. (A set of (id, version) texts:
+        // "10" sorts before "8".)
+        assert_eq!(held(&record), ["10", "8", "9"]);
         assert_eq!(
             record
                 .earlier_versions()
@@ -861,8 +880,8 @@ pub mod tests {
         record.target = Some(RunTarget {
             package: SourceRef {
                 id: "plain-ed".to_string(),
-                version: "10".to_string(),
-                hash: "hash-10".to_string(),
+                version: "11".to_string(),
+                hash: "hash-11".to_string(),
             },
             blanks: record.blanks.clone(),
             how: HOW_UPGRADE.to_string(),
@@ -870,13 +889,12 @@ pub mod tests {
             update_id: None,
             by: "operator".to_string(),
             at_ms: 9,
-            request_key: "up-10".to_string(),
+            request_key: "up-11".to_string(),
             request_hash: "h".to_string(),
             assets: BTreeMap::new(),
             vault: Vec::new(),
         });
-        // A set of (id, version) texts: "10" sorts before "7".
-        assert_eq!(held(&record), ["10", "7", "8", "9"]);
+        assert_eq!(held(&record), ["10", "11", "8", "9"]);
     }
 
     /// A record written before versions does not read (D1, §9): SY.deploy leaves it alone.

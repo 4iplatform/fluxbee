@@ -148,6 +148,11 @@ mesh_only = {
     # A capability's door's document: SY.deploy's alone, a step of its deployments
     # (docs/digital-executive-v1-layer-3.md §14, step 4).
     "set_capability_document",
+    # The EDs' system mailboxes (docs/ed-system-mailbox-v1.md §3): their status, Archi's and
+    # SY.deploy's read; the make and the delete, SY.deploy's alone.
+    "ed_mailbox_status",
+    "ed_mailbox_make",
+    "ed_mailbox_delete",
 }
 extra_in_registry = sorted(set(extra_in_registry) - mesh_only)
 stale_mesh_only = sorted(mesh_only - registry_actions)

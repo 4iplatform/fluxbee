@@ -1184,6 +1184,9 @@ struct CaseAccess {
     chart: Option<Arc<OrgChartSource>>,
     /// What the turn's messages to a contact are copied to after a pass.
     copies: Arc<TurnCopies>,
+    /// The IO node of the ED's system mailbox, which writes first only when the ED has no mailbox
+    /// of a customer's (docs/ed-system-mailbox-v1.md §1.8).
+    system_mailbox: Option<String>,
 }
 
 impl CaseAccess {
@@ -1612,6 +1615,7 @@ impl CaseToolsProvider {
                 files,
                 chart: None,
                 copies: Arc::default(),
+                system_mailbox: None,
             },
         }
     }
@@ -1626,6 +1630,16 @@ impl CaseToolsProvider {
     /// The turn's copies, which the node reads as it sends the turn's answer.
     pub fn with_copies(mut self, copies: Arc<TurnCopies>) -> Self {
         self.access.copies = copies;
+        self
+    }
+
+    /// The IO node of the ED's system mailbox, its config's `system_mailbox`
+    /// (docs/ed-system-mailbox-v1.md §1.8): writing first goes through a customer's mailbox, a
+    /// connection's, and through this one only when the ED has none.
+    pub fn with_system_mailbox(mut self, node: Option<String>) -> Self {
+        self.access.system_mailbox = node
+            .map(|node| node.trim().to_string())
+            .filter(|node| !node.is_empty());
         self
     }
 }
@@ -2043,20 +2057,22 @@ impl AgentTool for CaseWriteTool {
                         .map(|chart| chart.positions_of(ilk).join(", "))
                         .filter(|place| !place.is_empty())
                 };
-                let found = mailbox_of(&directory, &ed).and_then(|mailbox| {
-                    match of_the_case {
-                        Some(recipient) => Ok(recipient),
-                        None => resolve_to(
-                            &directory,
-                            &ed,
-                            &mailbox,
-                            &to,
-                            access.origin.written.as_deref(),
-                            known,
-                        ),
-                    }
-                    .map(|recipient| (mailbox, recipient))
-                });
+                let found = mailbox_of(&directory, &ed, access.system_mailbox.as_deref()).and_then(
+                    |mailbox| {
+                        match of_the_case {
+                            Some(recipient) => Ok(recipient),
+                            None => resolve_to(
+                                &directory,
+                                &ed,
+                                &mailbox,
+                                &to,
+                                access.origin.written.as_deref(),
+                                known,
+                            ),
+                        }
+                        .map(|recipient| (mailbox, recipient))
+                    },
+                );
                 match found {
                     Ok((mailbox, recipient)) => WriteTarget::Mail { mailbox, recipient },
                     Err(refusal) => return Ok(refused(to_error(refusal))),
@@ -3219,7 +3235,7 @@ impl AgentTool for CasePassTool {
             // A person is named by ILK: the mailbox's node finds their declared mail
             // (docs/ich-and-identifiers-v1.md §7.2), or says it has none.
             let recipient = Recipient::person(&member.ilk, &label);
-            let mailbox = match mailbox_of(&directory, &ed) {
+            let mailbox = match mailbox_of(&directory, &ed, access.system_mailbox.as_deref()) {
                 Ok(mailbox) => mailbox,
                 Err(refusal) => return Ok(refused(refused_by(tool, refusal))),
             };
