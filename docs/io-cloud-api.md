@@ -3450,6 +3450,22 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.225:** on PROD, 2026-12-22 from 07:03Z (`lab/DEPLOYMENTS.md`, 0.1.225). An ED removed and ordered again
+with its name, with no purge: its `cd_remove` accepted in 0.76 s and removed 2.6 s after, its person holding no
+address and its `ed_mailbox:` key gone from `list_tokens`; the same `mailbox_name` ordered again accepted in
+0.88 s and active 7.8 s after under a new short id, a mail to the address answered from it in 19.1 s. A
+connection whose mail server refused the login: active 6.9 s after its order with `connection_check.state`
+`auth_failed`, its address written on nobody; the same value put again (`changed: false`) began nothing in
+30 s. The order to try again (§5.9): accepted in 1.28 s, active 7.6 s after with `connected`, its run's three
+steps `done` and `current` one more; the same `request_key` again answered `accepted: false`; a mail to that
+mailbox was answered from it in 8.9 s. A connection whose address a registered person held: active 6.8 s after
+its order with `address_refused`, its IO never `connected` in 180 readings over 50 s; with that person purged,
+the same order to try again connected it in 7.4 s. An ED with two connections removed in 9.9 s, each of its
+three addresses free after it. `list_cloud_actions` answered its 46 ops in 0.81 s; `cd_catalog` offered
+`chat-slack` 1, `email-imap` 2, `oeeasy-support` 1, 2 and 3 and `plain-ed` 7 in 0.70 s; an order of `plain-ed`
+6 answered `SOURCE_NOT_FOUND` in 0.69 s, nothing recorded. Not checked live: a freed name ordered by another
+tenant, and the removal of an ED born of `plain-ed` 6.
+
 **0.1.224:** on PROD, 2026-12-22 from 01:12Z (`lab/DEPLOYMENTS.md`, 0.1.224). An ED born of `plain-ed` 7 with
 its system mailbox: its order accepted in 0.77 s, active 7.0 s after, its mailbox's IO connected 2.2 s later; a
 mail to its address was answered from it in under 10 s. A name another deployment holds answered

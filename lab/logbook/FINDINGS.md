@@ -105,57 +105,15 @@ no change required
   `handler_node` in its shared memory (`copy_bytes_with_len`, sy_identity.rs), while the router takes
   names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
   by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
-- A-532 🟡 Archi cannot read `ed_mailbox_status`: the action is Archi's by the mesh and has no path, and
-  Archi's tools reach SY.admin by path alone (`unsupported SCMD path`). Found in 0.1.224's gate. FIX
-  CODED 2026-12-22 (`GET /ed-mailbox/status`, the catalog, Archi's row, the docs; commit f0ab6c15 in
-  `daily_onworking_coa`, CI green); NOT LIVE: it rides the next release. The same gap in three more reads:
-  A-534.
 - A-542 🟢 Each order to try again is a version of the same content: three in a row leave `cd_rollback`
   nothing to go back to (the way back is a `cd_upgrade` with the earlier values). Found 2026-12-22 coding
-  A-538, read in the code; the contract says it. Not for now (low).
-- A-541 🟢 SY.vault's start makes every IO that waits for a fix try its login again: the skeleton takes the
-  boot's re-announcement of its key as "saved", against A-441's rule that nothing tries a refused login by
-  itself. Read in the code 2026-12-22, not seen live. DECIDED 2026-12-22 with A-538: the `saved` path is
-  deleted. To build in 0.1.225.
-- A-540 🟢 A removed ED's mailbox key stays in its tenant's vault with its value, for good: the removal
-  deletes the mailbox and not its key, Cloud may not delete a hive's key, and no step of the operator's is
-  named. Seen on 8.x 2026-12-22: three keys of removed EDs in pruebas. DECIDED 2026-12-22 (the operator): the
-  removal deletes it, its last step. To build in 0.1.225 with A-535.
-- A-539 🟡 A mailbox's address is written on its ED before its login proves it: io.email.imap's address is
-  in its config, so the skeleton writes its channel with no login, and the design says an identifier is
-  "proven by its node's login, and written when it connects". Seen on 8.x 2026-12-22 (`auth_failed`, and the
-  address on the ED). Since 0.1.224 any address may be ordered, so one order with any password holds an
-  address in the whole installation. DECIDED 2026-12-22 (the operator), with A-537: one order in the skeleton,
-  logged in, channel written, `connected`. To build in 0.1.225.
-- A-538 🟡 A credential put again with the same value tells no node: SY.vault answers `changed: false`
-  and sends no notice, so *"the same one saved again"* (A-441's way to say "try again", the skeleton's
-  message, the Cloud contract) starts nothing. Seen on 8.x 2026-12-22 (a refused address, 183 s, no log
-  line). DECIDED 2026-12-22 (the operator): "try again" is an order,
-  `cd_upgrade` of the connection to what it runs; the same value saved again starts nothing, and the skeleton's
-  `saved` path goes (A-541). To build in 0.1.225.
-- A-537 🟡 A connection's check records `connected` before identity answers on its channel: the IO says
-  `connected` once its server took the login, and writes its channel a moment later. Seen on 8.x
-  2026-12-22: the check read `connected` 1.1 s before identity refused the channel, and `cd_get` went on
-  saying so while the IO took and sent nothing. DECIDED 2026-12-22 with A-539: `connected` is said once
-  identity took the channel. To build in 0.1.225.
+  A-538; live as built in 0.1.225, the contract says it. Not for now (low).
 - A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
   and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
   code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
-- A-535 🟡 An ED made again with the mailbox name a removed ED had fails at its person (`ILK_DELETED`),
-  after its mailbox was made again: the removed ED's marked person keeps the address until the operator
-  purges it, and the design said the same ED made again takes its address back. Seen on 8.x 2026-12-22.
-  To talk, one point: left as built, the address freed at the removal, the person taken back, or refused
-  before the mailbox is made (which reopens a decision: SY.deploy reads no address in identity).
-  Corrected 2026-12-22: the marked person keeps the address it was born with alone; a connection's
-  address goes with its node (seen), so only an ED of `plain-ed` 6 leaves its mailbox taken.
-  DECIDED 2026-12-22 (the operator), four points, not coded: an ED's removal frees every address it was born
-  with; a freed name is any tenant's (whom it is given to is Cloud's rule); the removal deletes the mailbox's
-  key (A-540). To build in 0.1.225.
 - A-534 🟡 Archi's path translation is kept by hand, apart from SY.admin's catalog, with no guard between
-  them: three more reads that are Archi's have a route and no translation (`list_streams`,
-  `list_tenant_nodes`, `list_exposures`). Found 2026-12-22 fixing A-532, read in the code. The three
-  rows CODED (commit 5d8bd4b3 in `daily_onworking_coa`, CI green); NOT LIVE: they ride the next release.
-  Open, a point to talk: one list for both, or a guard.
+  them. The three reads that lacked a row (`list_streams`, `list_tenant_nodes`, `list_exposures`) are
+  LIVE in 0.1.225, each asked of Archi in its gate. Open, a point to talk: one list for both, or a guard.
 - A-533 🟢 `email-imap` 2's `address` blank says the address is "the ED's email", which since A-515 and
   A-516 it is not (the ED's email is its system mailbox). Found in 0.1.224's gate. Pending, low: the
   text of the package's next version.
@@ -236,6 +194,10 @@ no change required
   any node's name on the router (the socket is 0600 since 0.1.83), the apt repo is unsigned and the
   spokes trust their manifest (O9), the egress's SSH door is a switch (D31), and the managed nodes
   run as root.
+- A-539's limit 🟡 (told to the operator 2026-12-22, not built unless asked): since 0.1.225 a channel's
+  address is written once its node's login is taken, and the login proves a mailbox on the server the
+  order names, not that the address is the customer's: an order naming a server of its own still writes
+  any address. The whole proof is a code the system sends to the address and the node reads.
 
 ### Infrastructure and the lab (section B)
 
@@ -1337,16 +1299,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-542 🟢 [SY.deploy, the order to try again] pending — Each try again is a version of the same content, and three in a row leave the going back nothing
+### A-542 🟢 [SY.deploy, the order to try again] pending, low (live as built in 0.1.225) — Each try again is a version of the same content, and three in a row leave the going back nothing
 
 **Found 2026-12-22 coding A-538; read in the code, not seen live.**
 
 - **In the code:** the order to try again is a `cd_upgrade` that changes nothing, and it ends as every upgrade does: a new version of the deployment (`version_made`), here with the content the one before had. `cd_rollback` goes back among the last three versions (`KEPT_VERSIONS`) to one whose content is another (`earlier_versions`). So after three tries in a row the three kept versions all hold what the deployment runs, and `rollback_to` is empty.
 - **What it costs:** a connection whose credentials or hosts were changed by an upgrade, and then tried again three times, cannot be taken back to its earlier values by `cd_rollback`. The way back is a `cd_upgrade` with those values, which Cloud holds. Nothing is lost.
 - **Ways:** leave it (the contract says it, docs/io-cloud-api.md §5.9); or a try again makes no version (its run recorded in the history alone), which changes what an upgrade's end writes; or the kept versions count contents, not tries. Not for now: to see whether Cloud meets it.
+- **Live as built with 0.1.225 (2026-12-22):** the gate's two tries each made version 2 of the same content (`current` 1 to 2, the history's last `upgraded`). Three in a row and a `cd_rollback` after them were not exercised.
 - **Severity:** 🟢. A going back that is not offered; another order does it.
 
-### A-541 🟢 [the IO skeleton, SY.vault] pending, with A-538 — SY.vault's start makes every IO that waits for a fix try its login again
+### A-541 ✅ LIVE 0.1.225 (2026-12-22) [the IO skeleton, SY.vault] — SY.vault's start makes every IO that waits for a fix try its login again
 
 **Found 2026-12-22 reading the code for A-538's talk; not seen live.**
 
@@ -1355,9 +1318,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Way:** it follows A-538's decision. If "try again" becomes an order, the skeleton's `saved` path is deleted and a notice only brings a new value. If saving again stays the way, the skeleton reads the boot's mark (`is_vault_bootstrap`, as SY.identity does) and takes that notice as not saved.
 - **DECIDED 2026-12-22 with A-538 (the operator, on the order):** the `saved` path is deleted. To build in 0.1.225.
 - **Coded 2026-12-22** (4c858444): the skeleton's `saved` path is gone; a refused login waits for a new value or its config given again (`REFUSED_LOGIN_WAITS`). fb-build: the IO workspace's clippy and its 165 tests green. Not released: 0.1.225's gate restarts SY.vault beside a waiting IO.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py sameput`): with a connection waiting in `auth_failed`, SY.vault restarted on the motherbee (07:16:17Z) and 40 s later the IO still said `auth_failed`, its address on nobody. The control with the same step on 0.1.224 (06:45:30Z): the IO logged in by itself and said `connected`, the first time this was seen live.
 - **Severity:** 🟢. One login per start of SY.vault; a lockout needs a SY.vault that restarts in a loop.
 
-### A-540 🟢 [SY.deploy, SY.vault] pending, with A-535 — A removed ED's mailbox key stays in its tenant's vault with its value
+### A-540 ✅ LIVE 0.1.225 (2026-12-22) [SY.deploy, SY.vault] — A removed ED's mailbox key stays in its tenant's vault with its value
 
 **Found 2026-12-22 after A-535's probe, listing what it left; read in the code and seen on 8.x.**
 
@@ -1367,9 +1331,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Way, the operator's call between two of their rules:** the removal's last step deletes the key, after the mailbox (a removal resumed after it reads no value and skips, as for a birth that made none): *what is not used gets deleted*. Against it, the rule of 2026-11-11: no automatic deletion of ILKs or secrets, which is why the design says *"The key stays"* (docs/ed-system-mailbox-v1.md §3). That rule was said of the secrets Fluxbee Cloud loads and of what holds history; this key is the hive's own, of a mailbox the same removal deleted. To ask with A-535, which changes the same steps.
 - **DECIDED 2026-12-22, the operator:** *"si vamos por 1"*, the removal deletes the key, as its last step. The rule of 2026-11-11 stands for what Fluxbee Cloud loads and for what holds history; this key is neither.
 - **Coded 2026-12-22** (5fdf7356): the key's delete lives inside SY.admin's `ed_mailbox_delete` (SY.deploy's mesh row has no `vault_delete`, and it stays so): the mailbox, then `VAULT_DELETE` of `credential_key`, which the action takes only with the `ed_mailbox:` prefix; a mailbox or a key that is gone is done, and a key the vault did not delete is the retryable `MAILBOX_KEY_NOT_DELETED`. Not released.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py removal`, `marked`, `clean`): three EDs removed, each key `ed_mailbox:<short id>` gone from Cloud's `list_tokens` at the removal's end (its run's last step `ed_mailbox_delete`, done); a birth that made no mailbox holds no key and its removal ends `removed`. On 0.1.224 the control's key stayed. The four keys left from before (three approved by the operator, and the control's) were deleted by the operator's route: the tenant's vault holds the two live EDs' keys alone. Not exercised live: the vault refusing the delete (`MAILBOX_KEY_NOT_DELETED`, in the tests).
 - **Severity:** 🟢. A leftover, no access.
 
-### A-539 🟡 [the IO skeleton, identity] pending, to talk with A-537 — A mailbox's address is written on its ED before its login proves it
+### A-539 ✅ LIVE 0.1.225 (2026-12-22; its limit parked) [the IO skeleton, identity] — A mailbox's address is written on its ED before its login proves it
 
 **Found 2026-12-22 on 8.x (0.1.224), proving A-535's connection side (`scratchpad/gate-tools/a535_probe.py`); checked in the code.**
 
@@ -1381,9 +1346,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Ways, the operator's to OK (the skeleton's rule):** the skeleton writes a channel after its first `connected` alone, the login being the proof, for an address from the config as for a told one. With A-537's way (`connected` is said once identity took the channel) the order is one: logged in, channel written, `connected`. A node that proved its address once keeps it while it lives, also through a later `auth_failed`.
 - **What that way does not cover:** the login proves a mailbox on the server the order names, not that the address is the customer's. An order naming a server of its own that takes any login still writes any address. A whole proof is a code the system itself sends to the address and the node reads; the decided rule is the login (docs/ich-and-identifiers-v1.md §5, 2026-12-19: *"proven by its node's login… None rests on Fluxbee Cloud's word alone"*). Told to the operator once; not built unless asked.
 - **Coded 2026-12-22** (4c858444): `watch_person` and `watch_own_channel` write the channel only once the login is taken and the address told; until identity took it the status says `connecting` (*its server took the login; identity has not taken the node's channel yet*). Not released: 0.1.225's gate orders a mailbox whose account the server blocks and reads who holds its address.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py blocked`, `retry`): a mailbox whose account the server blocks (the vault's password the right one): the connection active 6.9 s after its order with the check `auth_failed`, and nobody holds its address in identity; the ED holds its system address and its one channel. After the order to try again the IO's log has its config applied at 07:17:13.75Z and its channel written on the person 0.32 s later, after the login. The control on 0.1.224: the ED already held the address at `auth_failed`. The six IOs of the EDs born before the release came back on the new skeleton, each `connected`, Slack's too. **The limit stays as told** (a login on the server the order names is the proof): on the board under "Security, parked by decision".
 - **Severity:** 🟡. Reachable by any tenant with one order since 0.1.224; nothing crosses between tenants but the refusals and the name. To ride 0.1.225 with A-537 if the operator OKs the rule.
 
-### A-538 🟡 [SY.vault, the IO skeleton, the Cloud contract] pending, to talk — A credential put again with the same value tells no node
+### A-538 ✅ LIVE 0.1.225 (2026-12-22) [SY.vault, the IO skeleton, the Cloud contract] — A credential put again with the same value tells no node
 
 **Found 2026-12-22 on 8.x (0.1.224), making the standing ED again (`r224_remake.py again`, `same_put`); checked in the code.**
 
@@ -1402,9 +1368,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **DECIDED 2026-12-22, the operator, on (b):** *"si, vamos con reintentar como una orden"*. "Try again" is an order: `cd_upgrade` of a connection to the version it runs, nothing changed, is taken, its IO starts its channel again, one login, and its check is recorded again. A credential saved again with the same value starts nothing. It withdraws A-441's *"the same one saved again"* (2026-12-05); the rest of A-441 stands (a refused login is never tried again by itself). The skeleton's `saved` path goes (A-541), and its messages, nodes/io/README.md, the skeleton's doc and the Cloud contract say the order. To build in 0.1.225.
 - **The docs were corrected as built** (docs/io-cloud-api.md §5.9's two rows, nodes/io/README.md is left: it states the design). The build writes the order in both.
 - **Coded 2026-12-22** (5fdf7356, 4c858444): SY.deploy takes a connection's `cd_upgrade` that changes nothing (`start_in_place`'s `try_again`: what its IO was last given is forgotten, so the run gives it its config once, and checks again); the skeleton's `saved` path is gone. Each try is a version of the same content (A-542). Not released.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py sameput`, `retry`, `freed`): the same value put again answers `changed: false` and 30 s later the IO still says `auth_failed`. The order to try again, through Cloud's door: accepted in 1.28 s, the deployment active 7.6 s after with the check `connected`, its run `node_control_config_set:mailbox`, `check_connection:mailbox`, `record_active`, `current` from 1 to 2 with the same content; the same `request_key` again answers `accepted: false`; a mail to the mailbox answered from it in 8.9 s. The same order heals a refused address once the address is free (accepted in 0.77 s, `connected` 7.4 s after). The control on 0.1.224: `INVALID_REQUEST the order changes nothing`. Not exercised: a try again on a connection with no credential yet; three in a row before a `cd_rollback` (A-542).
 - **Severity:** 🟡. A documented heal that does nothing; another way exists and no data is lost.
 
-### A-537 🟡 [the IO skeleton, SY.deploy's check] pending — A connection's check records `connected` before identity answers on its channel
+### A-537 ✅ LIVE 0.1.225 (2026-12-22) [the IO skeleton, SY.deploy's check] — A connection's check records `connected` before identity answers on its channel
 
 **Found 2026-12-22 on 8.x (0.1.224), making the standing ED again (`r224_remake.py connect`); checked in the code.**
 
@@ -1413,6 +1380,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it does:** Fluxbee Cloud reads `connection_check` to say whether a mailbox is connected: it shows connected a mailbox that takes and sends nothing. So for every refusal of a channel (`ADDRESS_TAKEN`, `ICH_ID_CONFLICT`, `ILK_DELETED`). The node's own status says the truth, and so does its health.
 - **Ways:** the skeleton says `connecting` until identity took its channel: connected is "logged in, and its channel written", and SY.deploy's check waits for it with no change. Or the check reads the state a second time. The first is the skeleton's definition of a state, so it is the operator's to OK.
 - **Its cause had a second half, found coding it (2026-12-22):** SY.deploy checked a connection BEFORE its IO's relation (`push_connection_io` then `push_connection_relations`), and an IO writes its channel for the ED it works for: so the check read the IO before its channel could even be written, which is why it fell in the window every time. With `connected` said only once identity holds the channel, that order would have read `connecting` for the whole wait. **Coded** (5fdf7356, 4c858444): the check comes after the relation (`push_connection_check`), and the skeleton says `connecting` until identity took the channel, a refusal going straight to `address_refused`. Not released.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py refused`): a mailbox whose address a registered person holds, its password the right one. A watcher beside SY.admin read the IO's status 180 times in 50.1 s, from 4 s before the order: no node, `STARTING`, then `address_refused` 1.18 s after the order, and `connected` never. The deployment active 6.8 s after with the check `address_refused` (`ADDRESS_TAKEN`); its run has the relation before the check. The control on 0.1.224: the check recorded `connected`.
 - **Severity:** 🟡. A wrong "connected" where Cloud looks; only when identity refuses a channel.
 
 ### A-536 🟢 [SY.admin, the EDs' mail server] pending — Two first calls at once can each mint SY.admin's key to the mail service
@@ -1424,7 +1392,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Ways:** a lock around the first mint in SY.admin, or a put that refuses a key that is there (a vault option) and a read again.
 - **Severity:** 🟢. A window of milliseconds, once per installation, and the status says the truth.
 
-### A-535 🟡 [SY.deploy, identity, the mail service] to talk, one point — An ED made again with the name a removed ED had fails at its person, after its mailbox was made again
+### A-535 ✅ LIVE 0.1.225 (2026-12-22) [SY.deploy, identity, the mail service] — An ED made again with the name a removed ED had fails at its person, after its mailbox was made again
 
 **Found 2026-12-22 reading stage 2's code again after 0.1.224's gate; seen live on 8.x (`r224_gate.py again`, `again_remove`).**
 
@@ -1453,9 +1421,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **DECIDED 2026-12-22, the operator, on the key (A-540):** *"si vamos por 1"*: the removal deletes the mailbox's key too, its last step. **The talk is closed, four decisions; to build in 0.1.225:** (1) an ED's removal frees its name; (2) a freed name is any tenant's of the installation, and whom it is given to is Fluxbee Cloud's rule; (3) the removal frees every address the ED was born with; (4) the removal deletes its mailbox's key. In docs/ed-system-mailbox-v1.md §6.
 - **Corrected 2026-12-22, before this section was committed:** it first said way (1) was cheap because SY.deploy read identity at the order, and that it could ship alone. It does not read it, by decision; read again in `check_address`. My note for the talk: (3) is the one that makes *"remove it and make it again"* work, which is what a developer and a demo do; it does for the address the ED was born with what identity already does for the ones its IOs wrote.
 - **Coded 2026-12-22** (5fdf7356): `delete_ilk` takes the reason `ed_removed`, which SY.identity takes from the operator's SY.admin alone and SY.admin from SY.deploy alone; with it the mark clears every identifier of the ED's person's record (the ones its nodes wrote went with each node already), one marked `direct` before too, its reason then `ed_removed`. SY.deploy sends the mark whether the SHM holds the person or not. Whom a freed name goes to is not checked: Cloud's rule, written in its contract. fb-build: clippy clean, every test green but one of SY.deploy's whose expected order was the old one (fixed), identity's database test green. Not released.
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py removal`, `marked`, `again`, `clean`): Gate Libre (gate225@ed.fluxbee.ai) removed 2.6 s after its order: its person marked with the reason `ed_removed` and no address, the address held by nobody in identity, the mail service holding it for the installation. The same `mailbox_name` ordered again with no purge: accepted in 0.88 s, active 7.8 s after under a new short id, its mailbox active again, a mail answered from the address in 19.1 s; the removed person stays marked with no address. A person the operator had marked by the plain route (`direct`, its address still reserved) is freed by its ED's removal. An ED with two connected mailboxes of the customer's removed: its person holds none of its three addresses (one written by SY.admin, two by its IOs). The control on 0.1.224: the removed person kept its address. Gate Buzon's leftover of 0.1.224 (its marked person holding gate224@ed.fluxbee.ai) purged on the operator's word. Not exercised live: the removal of an ED born with `plain-ed` 6 (the email of its birth freed: read in the code, the same clearing of the person's record), and a freed name taken by another tenant.
 - **Severity:** 🟡. A likely stumble for Cloud's developer and for a customer; a clear answer, nothing lost.
 
-### A-534 🟡 [Archi, SY.admin's catalog] pending: three rows, and one point to talk — Archi's path translation is kept by hand, with no guard against SY.admin's catalog
+### A-534 🟡 [Archi, SY.admin's catalog] the three rows LIVE 0.1.225 (2026-12-22); one point to talk — Archi's path translation is kept by hand, with no guard against SY.admin's catalog
 
 **Found 2026-12-22 while fixing A-532, read in the code; not seen live.**
 
@@ -1463,6 +1432,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What is missing today:** of the catalog's GET examples, four have no row in `translate_scmd`. One is right so (`vault_get`, which answers a secret). Three are reads whose mesh access is Archi's (`mesh_access`): `list_streams` (`GET /hives/{hive}/streams`), `list_tenant_nodes` (`GET /hives/{hive}/identity/tenants/{tenant_id}/nodes`) and `list_exposures` (`GET /web/exposures`, which docs/nodes/sy-admin.md calls *"Archi's"*). Archi reads the catalog (`GET /admin/actions`), finds their paths there, and would get `unsupported SCMD path` asking for them. Archi's handbook names none of the three. A change with a route and no row is not a gap: a change goes through a plan, whose steps name actions.
 - **Ways:** (1) the three rows, each with its test, as A-532's; (2) so that it does not come back, either a test in Archi that walks the catalog's GET examples and expects each to translate to its action (a short list of the ones left out, with why), or one list of routes both binaries read. The second is a design: to talk.
 - **The three rows coded 2026-12-22** (commit 5d8bd4b3, in `daily_onworking_coa` with A-532's): each translates to its action with the params SY.admin's own route sends (`the_streams_a_tenants_nodes_and_the_exposures_are_reads_archi_runs`, seen `ok` in GitHub CI's job log; every check green). Not released, not seen live: the next release's gate asks Archi for each. Way (2) stays open.
+- **The three rows LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py archi`, by SCMD in a session of Archi's): `GET /hives/worker1/streams` `ok` in 1.91 s, a tenant's nodes `ok` in 3.78 s (16 nodes, no hive unreachable), `GET /web/exposures` `ok` in 3.27 s; on 0.1.224 each answered `unsupported SCMD path`. **Open, the point to talk:** way (2), one list for both or a guard, so that it does not come back.
 - **Severity:** 🟡. Three reads the operator cannot ask Archi for; each has its HTTP route.
 
 ### A-533 🟢 [the package email-imap] pending — The `address` blank still calls a connection's address "the ED's email"
@@ -1474,7 +1444,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Way:** the text of the package's next version (a version's content does not change once deployments hold it).
 - **Severity:** 🟢. A text, read by Fluxbee Cloud's developer.
 
-### A-532 🟡 [SY.admin, Archi] pending, a small fix — Archi cannot read `ed_mailbox_status`: the action has no path, and Archi's tools reach SY.admin by path alone
+### A-532 ✅ LIVE 0.1.225 (2026-12-22) [SY.admin, Archi] — Archi cannot read `ed_mailbox_status`: the action has no path, and Archi's tools reach SY.admin by path alone
 
 **Found 2026-12-22 in 0.1.224's gate (seen live), read in the code after.**
 
@@ -1483,6 +1453,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** the operator cannot ask Archi whether the mail server is configured, reachable and authorized, nor for the key's SHA-256 to register. On 8.x the SHA-256 came from the failed birth's detail (`MAILBOX_KEY_NOT_REGISTERED` names it and the command) and from SY.admin's journal. Births, removals and SY.deploy's own read are not touched.
 - **Way, as its peers:** a read route `GET /ed-mailbox/status` in SY.admin (the operator's API and Archi's), its pattern and example in the catalog, its row in `translate_scmd`, a line in Archi's handbook; the two writes stay SY.deploy's alone, with no route.
 - **Fix coded 2026-12-22** (commit f0ab6c15, in `daily_onworking_coa`): that way, with a test on each side (`the_ed_mailbox_status_is_a_read_with_its_route` in SY.admin, `the_eds_mail_servers_status_is_a_read_archi_runs` in Archi, both seen `ok` in GitHub CI's job log; every check green); the catalog-parity guard counts 138 HTTP actions (137). Not released: it rides the next release, whose gate asks Archi for the status. Its peers were not all as I had read them: three other reads of Archi's have a route and no translation either (A-534).
+- **LIVE 0.1.225 (2026-12-22), validated on 8.x** (`r225_gate.py archi`): by SCMD, `GET /ed-mailbox/status` answers `ok` in 2.01 s (configured, the domain, the key's SHA-256, the server, the service authorized); asked in words for the mail server's status, Archi read it with its tool and answered in 6.9 s (configured, reachable, authorized, 3 mailboxes active and 4 held). On 0.1.224: `unsupported SCMD path`.
 - **Severity:** 🟡. The feature works; the operator's read of it does not reach Archi, which is the operator's interface.
 
 ### A-531 🟢 [SY.identity, its shared memory] pending — A node's name past 128 bytes is cut without a word in an ILK's entry
