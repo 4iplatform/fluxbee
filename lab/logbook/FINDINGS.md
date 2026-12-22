@@ -112,7 +112,8 @@ no change required
   A-534.
 - A-541 🟢 SY.vault's start makes every IO that waits for a fix try its login again: the skeleton takes the
   boot's re-announcement of its key as "saved", against A-441's rule that nothing tries a refused login by
-  itself. Read in the code 2026-12-22, not seen live. Pending, with A-538's decision.
+  itself. Read in the code 2026-12-22, not seen live. DECIDED 2026-12-22 with A-538: the `saved` path is
+  deleted. To build in 0.1.225.
 - A-540 🟢 A removed ED's mailbox key stays in its tenant's vault with its value, for good: the removal
   deletes the mailbox and not its key, Cloud may not delete a hive's key, and no step of the operator's is
   named. Seen on 8.x 2026-12-22: three keys of removed EDs in pruebas. DECIDED 2026-12-22 (the operator): the
@@ -126,8 +127,9 @@ no change required
 - A-538 🟡 A credential put again with the same value tells no node: SY.vault answers `changed: false`
   and sends no notice, so *"the same one saved again"* (A-441's way to say "try again", the skeleton's
   message, the Cloud contract) starts nothing. Seen on 8.x 2026-12-22 (a refused address, 183 s, no log
-  line). Pending, to talk: it is SY.vault's contract with every node. Today: a new value, the connection
-  removed and ordered again, or the node restarted.
+  line). DECIDED 2026-12-22 (the operator): "try again" is an order,
+  `cd_upgrade` of the connection to what it runs; the same value saved again starts nothing, and the skeleton's
+  `saved` path goes (A-541). To build in 0.1.225.
 - A-537 🟡 A connection's check records `connected` before identity answers on its channel: the IO says
   `connected` once its server took the login, and writes its channel a moment later. Seen on 8.x
   2026-12-22: the check read `connected` 1.1 s before identity refused the channel, and `cd_get` went on
@@ -1339,6 +1341,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **In the code:** at its start SY.vault sends one `VAULT_SECRET_CHANGED` for each secret it holds, marked as the boot's re-announcement (`emit_bootstrap_secret_broadcasts`, src/bin/sy_vault.rs). The skeleton takes every notice of a key its config names as "saved" (`is_vault_secret_changed` and `concerns`, nodes/io/skeleton/src/runtime.rs; `credentials_loop`: `saved = notified`), with the boot's mark not read, and `refresh_credentials(saved)` starts a new instance when the running one waits for a fix (`waits_for_a_fix`: a refused login, a refused address).
 - **What it is:** A-441's decision (2026-12-05) is that a refused login is never tried again by itself, so that no server's lockout is fed: *"the 15-minute check and a router reconnect start none"*. SY.vault's start is a third thing that happens by itself, at every release, at a motherbee's reboot, and at each start of a SY.vault that fails and is started again: each makes every waiting IO of the installation log in once more.
 - **Way:** it follows A-538's decision. If "try again" becomes an order, the skeleton's `saved` path is deleted and a notice only brings a new value. If saving again stays the way, the skeleton reads the boot's mark (`is_vault_bootstrap`, as SY.identity does) and takes that notice as not saved.
+- **DECIDED 2026-12-22 with A-538 (the operator, on the order):** the `saved` path is deleted. To build in 0.1.225.
 - **Severity:** 🟢. One login per start of SY.vault; a lockout needs a SY.vault that restarts in a loop.
 
 ### A-540 🟢 [SY.deploy, SY.vault] pending, with A-535 — A removed ED's mailbox key stays in its tenant's vault with its value
@@ -1381,7 +1384,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - An order is the other path. Cloud may not start or stop a deployment's node (`NODE_NOT_FOUND`: an ED's nodes are SY.deploy's), so whatever is done to a connection is a `cd_*` order. `cd_upgrade` of an active deployment to the version it runs with the blanks it has is refused (`start_in_place`, src/bin/sy_deploy/service.rs: *"the order changes nothing"*), and is taken when its last run failed. Taken, its run would only read the IO's status again: a run in place gives a node its config when it differs alone (`push_config`, src/bin/sy_deploy/steps.rs), so the run needs a step that starts the IO's channel again (`restart_node` is one SY.deploy already uses).
   - Way (2) is dropped: the door does not know a key's nodes, and SY.vault's notice is the only word a node hears of its key.
 - **The two ways put to the operator:** (a) saving it again tries again, as decided on 2026-12-05: SY.vault's notice for every put, saying whether it changed, SY.identity and SY.storage reading that; (b) "try again" is an order: `cd_upgrade` of a deployment to what it runs is taken when it holds an IO that reports a connection, the IO starts its channel again, one login, and the check is recorded again; a credential saved with the same value starts nothing, and the skeleton's messages and the docs say so. With (b) the skeleton's `saved` path goes (A-541).
-- **The docs were corrected as built** (docs/io-cloud-api.md §5.9's two rows, nodes/io/README.md is left: it states the design). The fix puts them back.
+- **DECIDED 2026-12-22, the operator, on (b):** *"si, vamos con reintentar como una orden"*. "Try again" is an order: `cd_upgrade` of a connection to the version it runs, nothing changed, is taken, its IO starts its channel again, one login, and its check is recorded again. A credential saved again with the same value starts nothing. It withdraws A-441's *"the same one saved again"* (2026-12-05); the rest of A-441 stands (a refused login is never tried again by itself). The skeleton's `saved` path goes (A-541), and its messages, nodes/io/README.md, the skeleton's doc and the Cloud contract say the order. To build in 0.1.225.
+- **The docs were corrected as built** (docs/io-cloud-api.md §5.9's two rows, nodes/io/README.md is left: it states the design). The build writes the order in both.
 - **Severity:** 🟡. A documented heal that does nothing; another way exists and no data is lost.
 
 ### A-537 🟡 [the IO skeleton, SY.deploy's check] pending — A connection's check records `connected` before identity answers on its channel
