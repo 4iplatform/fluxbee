@@ -142,7 +142,9 @@ está la nota de crédito?". When the WF's last message of the cycle reaches io.
     tenga la acción de asignar identidad o no cuando lo apruebe"*.
     - Once it decides, its entry says `identity_assigned` or `identity_not_assigned`, with its
       result's code (`registered`, `merged`, `register_failed`…).
-    - While it collects the data, the code alone (`in_conversation`).
+    - While a handoff lacks data, the code alone (`missing_required_fields`). A registration a
+      capability asks for answers nobody: what the frontdesk sends for it (its question, its
+      `registration_result`) are messages of their own.
 
 ---
 

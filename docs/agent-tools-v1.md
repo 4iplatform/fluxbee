@@ -155,8 +155,10 @@ The starting point for consolidating them one by one (the operator, 2026-10-27).
 | `get_current_time` (0.1.87) | The time now, in UTC or an IANA zone, from SY.timer on the agent's hive. |
 | `publish_html_page` | A page at a public link that expires in 24 h (SY.admin's `publish_artifact`). |
 
-**B. The frontdesk's own tools (`SY.frontdesk.gov`, T10):** `ilk_register`, plus
-`thread_state_get` and `thread_state_put`.
+**B. The frontdesk's own tool (`SY.frontdesk.gov`, T10):** `ilk_register`, given to the model
+only on the call that reads a person's answer to a registration's question
+([sy-frontdesk-gov](nodes/sy-frontdesk-gov.md)). Its `thread_state_get` and `thread_state_put`
+went with the chat that used them.
 
 **C. Archi's tools (`src/bin/sy_architect.rs`, 19, plain definitions, no cards):**
 

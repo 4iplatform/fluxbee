@@ -119,8 +119,9 @@ Rules:
 - `temporary`: created by `ILK_PROVISION` (`provision_temporary_ilk`). The person wrote in, and
   nobody has registered them yet.
 - `registering`: the frontdesk took the person to register them, and has not ended
-  ([registration-by-capability-v1](../registration-by-capability-v1.md): its stage 1; nothing sends
-  them until its stage 2). Two messages write it, one transition each, both the frontdesk's alone
+  ([registration-by-capability-v1](../registration-by-capability-v1.md)). The frontdesk sends them
+  for a person a capability's door asks it to register; no door asks yet, which is the second part
+  of that document's stage 2. Two messages write it, one transition each, both the frontdesk's alone
   (§7.1):
   - `ILK_BEGIN_REGISTRATION {ilk_id}` (`begin_registration`): `temporary` to `registering`. On a
     person already `registering` it answers ok with `changed: false` and writes nothing: a second
@@ -303,19 +304,22 @@ phone. It is no channel and has no `ich:` id.
      through `case_tenant_to_register` and `read_ilk_tenant`: the SHM read again while it cannot
      be read, or holds nothing SY.identity wrote yet, then `IDENTITY_UNAVAILABLE`, which may pass,
      never the final `TENANT_UNRESOLVED` (since 0.1.139, FINDINGS A-303;
-     [sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md#case-tenant-rules)). The root-tenant check and
-     the usage account read it once (`case_tenant_of`).
+     [sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md#case-tenant-rules)). The usage account reads
+     it once (`case_tenant_of`).
    - Two methods. A structured `frontdesk_handoff` runs deterministically, with no model call. A
-     person chatting is the conversational method, driven by the frontdesk's LLM.
+     capability's `registration_request` starts the other: the frontdesk takes the person to
+     `registering`, asks their name once in their conversation, and its LLM reads the one answer
+     ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md#a-registration-a-capability-asks-for)). A
+     message of a person nobody asked it to register is refused.
    - A handoff is taken only from an IO node or from Fluxbee Cloud's door: the router-stamped
      `src_l2_name` must start with `IO.` or be `SY.cloud@motherbee`
      (`frontdesk_handoff_sender_allowed` in `nodes/gov/common/src/frontdesk_contract.rs`).
    - Its `subject.email` is vouched (its sender answers for it) and goes in the request's
      `identification.email`, which SY.identity takes out and writes as the person's `email`
-     identifier (step 5). An email the person typed in the conversation is a claim and goes in
-     `identification.claimed_email`, also when a later handoff brings no email
+     identifier (step 5). An email the person adds to their answer is a claim and goes in
+     `identification.claimed_email`, as one a handoff takes from its case's state does
      (`person_identification`).
-   - A case of the root tenant is answered at once: nobody registers there
+   - A case of the root tenant is refused: nobody registers there
      (`TENANT_ROOT_NOT_REGISTRABLE`), and the ILK stays temporary.
 5. **SY.identity registers** (`register_ilk`):
    - The tenant must exist and not be marked (`INVALID_TENANT`, `TENANT_DELETED`).

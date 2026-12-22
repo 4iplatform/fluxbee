@@ -216,18 +216,20 @@ The contract (`frontdesk_contract.rs`):
 
 `handle_frontdesk_handoff` runs it with no LLM, no `CONFIGURED` state and no `thread_id`:
 
-- The sender must be an IO node (above), else `INVALID_REQUEST`.
+- The sender must be an IO node or Fluxbee Cloud's door (above), else `INVALID_REQUEST`.
 - `operation` must be `complete_registration`, else `INVALID_REQUEST`.
 - The case tenant is checked first, the identity SHM read again while it cannot be read (Case
   tenant rules).
-- A field the handoff lacks is taken from the case's thread state, but an email taken that way
-  stays a claim, since the thread state is the LLM's to write. The handoff's own `subject.email` is
-  vouched, and the case keeps it apart until it registers, under `vouched_email:<src_ilk>` in the
-  same store. The LLM's state tools never reach that key (they are scoped to `src_ilk`), so a
-  later turn (a handoff without an email, or the conversation) still registers it as vouched.
+- A field the handoff lacks is taken from the case's state, what an earlier handoff of the case
+  left, but an email taken that way stays a claim. The handoff's own `subject.email` is vouched,
+  and the case keeps it apart until it registers, under `vouched_email:<src_ilk>` in the same
+  store, which only the frontdesk's code writes. So a later registration of the case (a handoff
+  without an email, or the person's answer to a registration's question) still registers it as
+  vouched.
 - Missing name or email: `needs_input` / `MISSING_REQUIRED_FIELDS`, and the partial data is kept.
 - Otherwise it calls `ilk_register`. Success: `REGISTERED` (or `MERGED`, which only a vouched
-  email can give) and the thread state is deleted. Failure: the state is kept, as
+  email can give), the case's state is deleted, and a registration open for the person ends as
+  `registered`. Failure: the state is kept, as
   `awaiting_confirmation` after a failure that may pass (`IDENTITY_UNAVAILABLE`), else as
   `completed_error`; the journal line says which (`case_status`). Sending the handoff again
   retries either way.
@@ -291,17 +293,18 @@ if ilk_tenant == fluxbee_sdk::DEFAULT_ROOT_TENANT_ID {
   costs about 0.75 s, before the registration's 8 s. Then nothing is sent and the answer is one
   that may pass: `retryable: true`, `IDENTITY_UNAVAILABLE` / `identity_unavailable` with
   `error_code` `identity_shm_unreadable` (`identity_error_is_transient` counts it). A handoff sent
-  again, or the person's next confirmation, retries it; in a conversation it is the turn's attempt
-  (see ILK_REGISTER), and the case stays `awaiting_confirmation`. A handoff reads the region once:
+  again retries it; in a registration a capability asked for it is the answer's attempt (see
+  ILK_REGISTER), and the registration ends `failed`. A handoff reads the region once:
   its registration takes the tenant the handoff read (`IlkRegisterTool::case_tenant`), so it
   spends those 0.75 s once before the 8 s, under io.api's 10 s.
-- **Root-tenant case: stop.** `root_tenant_case_result` answers before any LLM, identity call or
-  state write: `TENANT_NOT_REGISTRABLE` / `TENANT_ROOT_NOT_REGISTRABLE`, "I cannot complete the
-  registration through this channel: it does not belong to any organization." The ILK stays
-  temporary. It reads the region once: unreadable, the conversation goes on.
-- **No tenant, or a mismatched one.** The conversation goes on; `ilk_register` refuses without
-  sending anything (`case_tenant_error_payload`). In a handoff the answer is immediate
-  (`TENANT_UNRESOLVED` or `INVALID_REQUEST`). Both are final.
+- **Root-tenant case: stop.** A handoff is answered before any identity call or state write:
+  `TENANT_NOT_REGISTRABLE` / `TENANT_ROOT_NOT_REGISTRABLE`, "I cannot complete the registration
+  through this channel: it does not belong to any organization." The ILK stays temporary.
+  `ilk_register` refuses the same, so a registration a capability asked for in the root tenant
+  ends `failed` once the person answers (no ED runs there).
+- **No tenant, or a mismatched one.** `ilk_register` refuses without sending anything
+  (`case_tenant_error_payload`). In a handoff the answer is immediate (`TENANT_UNRESOLVED` or
+  `INVALID_REQUEST`); a registration a capability asked for ends `failed`. Both are final.
 - **Usage.** `usage_account` charges the case tenant with source `case`, from one read; when
   `case_tenant_of` fails (an unreadable read included), `AiAccount::charge` charges the root tenant
   as `fallback_root` (`crates/fluxbee_ai_sdk/src/usage.rs`).
@@ -319,7 +322,7 @@ if ilk_tenant == fluxbee_sdk::DEFAULT_ROOT_TENANT_ID {
     tenant and the system ILKs (its own, and those its replicas publish), with no person in it.
     With no database at all it answers a provision and a registration `DB_NOT_READY`, so what
     meets this is a case provisioned before that start: an io.api handoff for a subject io.api
-    keeps in its cache, or a conversation's turn, which closes its case as `completed_error`.
+    keeps in its cache, or a person's answer to a registration's question, which ends it `failed`.
 - The frontdesk never creates a tenant and takes none from the person, the LLM or its config
   (doc comment of `resolve_case_tenant`).
 
@@ -327,7 +330,8 @@ if ilk_tenant == fluxbee_sdk::DEFAULT_ROOT_TENANT_ID {
 
 `IlkRegisterTool::call` acts only on the case's own ILK, the message's `src_ilk`
 (`scoped_src_ilk`), never on one the model names: a message without one registers nobody
-(`missing_src_ilk`). It checks a name and an email, and the case tenant, then sends:
+(`missing_src_ilk`). It checks a name (the only datum it requires: a handoff asks for the email
+before it calls the tool) and the case tenant, then sends:
 
 ```json
 { "ilk_id": "<src_ilk>", "ilk_type": "human", "tenant_id": "<case tenant>",
@@ -350,14 +354,14 @@ Each retry logs `ILK_REGISTER failed for a reason that may pass; sending it agai
 failure `ILK_REGISTER failed` with its `attempts`. The tool's error answer says `retryable`.
 Registering again is safe: SY.identity replaces the identification of an ILK registered twice.
 
-A conversational turn sends at most one `ILK_REGISTER`, whatever the model does
-(`IlkRegisterTool::call`): a later `ilk_register` in the same turn gets the answer of the turn's
-registration, kept in `BehaviorContext::register_answer`, and sends nothing, with a WARN `ilk_register
-called again in the same turn`. A call that sent nothing (no name or email, no ILK, no tenant to
-register into) does not count. One whose case's tenant could not be read, after reading the identity
-SHM again (see Case tenant rules), counts as the turn's attempt that may pass, as a transient
-`ILK_REGISTER` failure does: the turn answers `IDENTITY_UNAVAILABLE`, and a later call in the turn
-reads nothing again.
+The model call that reads a person's answer sends at most one `ILK_REGISTER`, whatever the model
+does (`IlkRegisterTool::call`): a later `ilk_register` in the same call gets the answer of its
+registration, kept in `BehaviorContext::register_answer`, and sends nothing, with a WARN
+`ilk_register called again in the same turn`. A call that sent nothing for what the model gave (no
+name, no ILK) does not count. One whose case has no tenant to register into, or whose tenant could
+not be read after reading the identity SHM again (see Case tenant rules), is kept as the attempt,
+as an `ILK_REGISTER` that failed is. What the registration ends as is read from that kept answer,
+never from the model's text: ok is `registered`, an error is `failed`, none is `not_given`.
 
 The email goes in exactly one of the two keys (`person_identification`, with the tool's
 `email_vouched`):
@@ -365,13 +369,14 @@ The email goes in exactly one of the two keys (`person_identification`, with the
 | Path | Key |
 | --- | --- |
 | A handoff's own `subject.email` (io.api, SY.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity keeps it as the person's `email` identifier, in the tenant's scope unless the ILK holds it in the installation's already, as a Cloud signup does. When a registered person of the tenant already has it, the case's ILK merges into them (`MERGED`); a contact of the tenant who wrote from it, a temporary person, merges into the case's ILK. A Digital Executive's is refused, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
-| An email typed in the conversation, or one a handoff takes from the thread state, when it is not the vouched one | `claimed_email`: stored and shown, never indexed, looked up or merged. |
+| An email the person adds to their answer, or one a handoff takes from the case's state, when it is not the vouched one | `claimed_email`: stored and shown, never indexed, looked up or merged. |
 
 On the identity side `ILK_REGISTER` is accepted only from names starting with
 `SY.frontdesk.gov@` or `SY.orchestrator@` (an orchestrator only for its own hive's nodes), plus
 the configured frontdesk name and SY.identity's own (`src/bin/sy_identity.rs`; otherwise
-`UNAUTHORIZED_REGISTRAR`). The frontdesk registers people and writes no channel: SY.identity
-refuses its `ILK_ADD_CHANNEL` the same way.
+`UNAUTHORIZED_REGISTRAR`). `ILK_BEGIN_REGISTRATION` and `ILK_CANCEL_REGISTRATION` are the
+frontdesk's alone. The frontdesk registers people and writes no channel: SY.identity refuses its
+`ILK_ADD_CHANNEL` the same way.
 SY.identity's own error code is kept. The frontdesk maps outcomes to `REGISTERED`, `MERGED`,
 `IDENTITY_UNAVAILABLE` (the failures that may pass), `TENANT_UNRESOLVED`,
 `TENANT_NOT_REGISTRABLE`, `INVALID_REQUEST` or `REGISTER_FAILED`. Logs show which fields were
@@ -388,8 +393,9 @@ present, never their values.
 - **Usage**: `UsageRecorder` appends one record per model call to the router stream subject
   `storage.usage`, with tenant source `case` (or `fallback_root`), the node's ILK, the sender as
   counterpart, the trace and the thread. SY.storage accepts `case` only from the frontdesk
-  (`check_usage_record` in `src/bin/sy_storage.rs`). Handoffs and root-tenant answers use no LLM
-  and leave no record.
+  (`check_usage_record` in `src/bin/sy_storage.rs`). A registration a capability asked for makes
+  two model calls, the question and the reading of the answer. Handoffs use no LLM and leave no
+  record.
 
 ## Config
 
@@ -402,7 +408,7 @@ There is nothing to configure. `handle_control_plane` answers:
 | `CONFIG_SET` | refuses every field under `config` (`config_not_accepted`), the prompt (`behavior`) and `runtime` included; an empty `config` re-reads the key from the vault. Nothing is persisted |
 | `PING`, `STATUS` | `PONG`, `STATUS_RESPONSE` |
 | a notice or a reply: no `src_l2_name` (the router's `UNREACHABLE`, `TTL_EXCEEDED`), `HELLO`, `ANNOUNCE`, `WITHDRAW`, any `*_RESPONSE`, `NOT_TAKEN`, an error answer `<msg>.error` | nothing; it is logged, a router notice as a WARN with its reason (`is_infrastructure_message`, FINDINGS A-112: an answer to the router's notice bounced between the two forever). A `NOT_TAKEN`, a node's word that it took nowhere a message the frontdesk sent (nothing of it ran there), is a WARN that names that node (`refused_by`), its `reason` and `retryable`; the frontdesk does not send the message again (since 0.1.142, FINDINGS A-339; before, it answered a `NOT_TAKEN` or a `<msg>.error` with `unknown_system_msg`) |
-| a tap copy (`meta.via_tap`), of any kind, a conversation's included | nothing: the AI SDK's runtime takes it to no handler (FINDINGS A-248); it counts in `tap_copies_ignored`, in the `ai runtime metrics` line, and its own line is at debug |
+| a tap copy (`meta.via_tap`), of any kind, a person's message included | nothing: the AI SDK's runtime takes it to no handler (FINDINGS A-248); it counts in `tap_copies_ignored`, in the `ai runtime metrics` line, and its own line is at debug |
 
 The router delivers `CONFIG_GET` and `CONFIG_SET` only from `SY.admin@motherbee`
 (`policy/system.rego` rule (2)); SY.admin sends them for
@@ -414,57 +420,65 @@ Environment: `RUST_LOG`; `GOV_IDENTITY_TARGET`, `GOV_IDENTITY_FALLBACK_TARGET`,
 
 ## State on disk
 
-- `/var/lib/fluxbee/state/ai-nodes/SY.frontdesk.gov_<hive>/lancedb/threads/`: one JSON file per
-  person (`src_ilk`) in registration (`LanceDbThreadStateStore::path_for_node`). It holds the
-  collected name, email, phone and company until a handoff succeeds. An email kept there is only
-  ever registered as a claim. Beside it, `vouched_email:<src_ilk>` keeps the email a handoff
-  vouched for until the case registers; only the frontdesk's code writes it.
+- `/var/lib/fluxbee/state/ai-nodes/SY.frontdesk.gov_<hive>/lancedb/threads/`
+  (`LanceDbThreadStateStore::path_for_node`), JSON files only the frontdesk's code writes:
+  - `<src_ilk>`: a handoff's case, the name, email, phone and company it gave, until a handoff
+    succeeds. An email kept there is only ever registered as a claim;
+  - `vouched_email:<src_ilk>`: the email a handoff vouched for, until the case registers;
+  - `registration:<person ilk>`: a registration a capability asked for, from its request to its
+    ending: the conversation, the question asked and who asked. One that does not read as a
+    registration is deleted and taken as none.
 - `/var/lib/fluxbee/state/nodes/`: the node UUID.
 - Reads `/etc/fluxbee/hive.yaml` and the identity SHM.
 
 ## Failure behavior
 
-- **No AI key**: `UNCONFIGURED`. Conversations get `node_not_configured`; handoffs still work.
-  A later `VAULT_SECRET_CHANGED` for the key turns the conversation on.
+- **No AI key**: `UNCONFIGURED`. Handoffs still work. A registration a capability asks for cannot
+  write its question and ends `never_asked`, so its ED answers the person; an answer to a question
+  already asked ends its registration `failed`. A later `VAULT_SECRET_CHANGED` for the key turns
+  the model on.
 - **Invalid hive.yaml, installation file or `ai` section**: `FAILED_CONFIG` with the reason;
   handoffs still work. An installation file no reader can use is never a fallback to hive.yaml.
 - **SY.identity down, restarting or slow**: `ilk_register` retries for a few seconds, never past
-  its 8 s deadline (see ILK_REGISTER); if it still fails, `IDENTITY_UNAVAILABLE`, and the case stays
-  `awaiting_confirmation`: the handoff sent again, or the person's next confirmation, retries it.
-  A case closed as `completed_error` on such a failure (by an earlier version) is reopened when
-  the person writes again.
+  its 8 s deadline (see ILK_REGISTER); if it still fails, a handoff answers `IDENTITY_UNAVAILABLE`
+  and its case stays `awaiting_confirmation`: the handoff sent again retries it. In a registration
+  a capability asked for: an `ILK_BEGIN_REGISTRATION` that fails ends it `never_asked`; an
+  `ilk_register` that still fails ends it `failed`; an `ILK_CANCEL_REGISTRATION` that fails
+  leaves the person `registering` with no registration here, and their next message, which the
+  router brings, cancels it and is given back. Begin and cancel are sent once.
 - **Identity SHM unreadable** (since 0.1.139, FINDINGS A-303): a registration reads it again after
   50 ms, 200 ms and 500 ms. Still unreadable, it sends nothing and answers `IDENTITY_UNAVAILABLE`
-  (`identity_shm_unreadable`, `retryable: true`), and the case stays open: the handoff sent again,
-  or the person's next confirmation, retries it. Up to 0.1.138 it answered the final
-  `TENANT_UNRESOLVED`. A region created again empty, before SY.identity writes it, reads the same.
-  The root-tenant check and the usage account read it once: the conversation goes on, and usage
-  goes to `fallback_root`. A region SY.identity wrote without the case's ILK (its write of it
+  (`identity_shm_unreadable`, `retryable: true`), and a handoff's case stays open: the handoff
+  sent again retries it. Up to 0.1.138 it answered the final `TENANT_UNRESOLVED`. A region created
+  again empty, before SY.identity writes it, reads the same. A `registration_request` that finds
+  it unreadable on every read is dropped with a WARN: whether its sender is a capability of its ED
+  is unknown. The usage account reads it once: usage goes to `fallback_root`. A region SY.identity wrote without the case's ILK (its write of it
   failed, or a primary without its database) still answers the final `TENANT_UNRESOLVED` (Case
   tenant rules, not told apart).
 - **Handler errors**: each message runs once under the AI runtime
-  (`crates/fluxbee_ai_sdk/src/runtime.rs`): up to 47 min per conversation turn, each model call
-  bounded at 5 min, and 30 s per handoff or `system` request. When the handler fails or runs out
-  of time, a conversation or handoff gets an `ai_runtime_error` or `ai_runtime_timeout` error and
-  the message is not run again (it may already have called the model or `ILK_REGISTER`); a
-  `system` request gets no answer. The node keeps running.
-- **Conversations that keep every worker busy**: the AI runtime runs 4 conversation turns at once
-  and lets up to 128 more wait, in the order they came; the next is refused without running and
-  answered `ai_runtime_busy` (`retryable: true`). A handoff runs as it comes beside them, never
-  behind a turn, and so does every `system` or `admin` request (`NODE_STATUS_GET`, `CONFIG_GET`,
+  (`crates/fluxbee_ai_sdk/src/runtime.rs`): up to 47 min per registration's message (a door's
+  request or a person's), each model call bounded at 5 min, and 30 s per handoff or `system`
+  request. When the handler fails or runs out of time, the sender gets an `ai_runtime_error` or
+  `ai_runtime_timeout` error and the message is not run again (it may already have called the
+  model or `ILK_REGISTER`); a `system` request gets no answer. The node keeps running.
+- **Registrations that keep every worker busy**: the AI runtime runs 4 of a registration's
+  messages at once and lets up to 128 more wait, in the order they came; the next is refused
+  without running and answered `ai_runtime_busy` (`retryable: true`), on which an IO sends a
+  person's message again. A handoff runs as it comes beside them, never behind one, and so does
+  every `system` or `admin` request (`NODE_STATUS_GET`, `CONFIG_GET`,
   `CONFIG_SET`, `VAULT_SECRET_CHANGED`): io.api has its answer within the registration's 8 s
   (since 0.1.136, FINDINGS A-257; `runs_without_model`,
   [the AI SDK](../../crates/fluxbee_ai_sdk/README.md#writing-an-ai-node)).
   - Only a handoff the node parses runs that way: a message marked `frontdesk_handoff` whose
-    payload does not parse (a field of the wrong type) is a conversation's turn, as below, and
-    waits for a worker like one.
+    payload does not parse (a field of the wrong type) waits for a worker as a registration's
+    message does, and is refused there.
   - Up to 64 run at once, each within 30 s; handoffs (and the `ai_runtime_busy` answers) take at
     most 8 of those places, so SY.identity gets the registrations of at most 8 handoffs at once
     and a burst of them never stops a status or config request. Past its places a message is
     dropped unanswered, and its sender's own timeout reports it: io.api's
     `frontdesk_unavailable` after 10 s, SY.cloud's `FRONTDESK_UNAVAILABLE` after 20 s.
 - **An answer over the frame limit** (128 KiB) fails its message alone (since 0.1.142, FINDINGS
-  A-294): it is not sent, and the node goes on. A conversation's or a handoff's sender gets the
+  A-294): it is not sent, and the node goes on. A handoff's sender gets the
   error `ai_runtime_reply_too_large` (`retryable: false`) in its place, unless that does not fit
   either (the request's context, which a reply carries, is what is too large); a `system` request
   gets nothing. Before, it stopped the node's process.
@@ -474,21 +488,29 @@ Environment: `RUST_LOG`; `GOV_IDENTITY_TARGET`, `GOV_IDENTITY_FALLBACK_TARGET`,
 - `systemctl status sy-frontdesk-gov`; `journalctl -u sy-frontdesk-gov`. Lines to look for:
   `frontdesk-gov connected to router`, `AI token resolved from vault → Configured`,
   `frontdesk handoff REGISTERED (ILK_REGISTER complete)`.
+- A registration a capability asked for, each line with the person's ILK and never a name or a
+  text: INFO `frontdesk: a registration started: the person is asked their name`, `frontdesk: one
+  more ED waits for the registration's end`, `frontdesk: a registration ended: registered`,
+  `frontdesk: a registration ended: not registered` (with its `reason`), `frontdesk: an ED was
+  told its registration's result`; WARN `frontdesk: a registration_request refused: ...` (with
+  why), `frontdesk: its question never reached the person: the registration ends as never asked`,
+  `frontdesk: an ED could not be told its registration's result`, `frontdesk: a person was
+  registering with no registration here: cancelled, and the message given back`.
 - The identity SHM (FINDINGS A-303), each with the `ilk_id`: WARN `identity SHM unreadable:
   reading it again` (with `read`, `retry_in_ms` and the `reason`), INFO `identity SHM readable
   again: its answer for the case is taken` (with `reads`), WARN `identity SHM unreadable on every
   read: ...` (with the last `reason`; the answer that may pass follows: `frontdesk handoff: the
   tenant of the case could not be read for now` or, from `ilk_register`, `the tenant of the case
   could not be read for now: ILK_REGISTER not sent`), and WARN `identity SHM unreadable on one
-  read: the turn goes on ...` (the root-tenant check or the usage account).
+  read: the turn goes on ...` (the usage account).
 - Under load (since 0.1.136, FINDINGS A-257), WARN lines, each at once and then at most one every
   10 s with how many since: `ai runtime refused an LLM turn without running it` (every worker busy
-  and the queue full; its sender gets `ai_runtime_busy`), `ai runtime dropped a message, neither
+  and the queue full, a registration's message; its sender gets `ai_runtime_busy`), `ai runtime dropped a message, neither
   run nor answered` (a handoff or a request past its places), and `ai runtime sent no
   ai_runtime_busy answer to a refused LLM turn`. The `ai runtime metrics` line, every 30 s, counts
   them (`turns_refused`, `direct_dropped`, `busy_answers_dropped`) beside `turns_waiting`,
   `turns_running` and `direct_running`, and `replies_too_large`.
-- `NODE_STATUS_GET` says whether the conversation runs: `HEALTHY`, or `DEGRADED` with
+- `NODE_STATUS_GET` says whether the model runs: `HEALTHY`, or `DEGRADED` with
   `missing_secret` or `invalid_ai_config` in `last_error`. Handoffs work in every state. `CONFIG_GET`
   (through SY.admin's `node_control_config_get`) shows the same state and reason.
 - Since 0.1.142 (FINDINGS A-290) it also says whether the AI runtime keeps up:
@@ -505,7 +527,10 @@ Environment: `RUST_LOG`; `GOV_IDENTITY_TARGET`, `GOV_IDENTITY_FALLBACK_TARGET`,
 - [SY.admin](sy-admin.md): the control-plane routes that reach it.
 - [SY.orchestrator](sy-orchestrator.md): starts it; writes `government.identity_frontdesk` on workers.
 - [SY.vault](sy-vault.md): where its AI key lives.
-- [SY.identity](sy-identity.md): `ILK_REGISTER`, temporary ILKs, merges.
+- [SY.identity](sy-identity.md): `ILK_REGISTER`, `ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION`,
+  temporary ILKs, merges.
+- [Registration asked by a capability](../registration-by-capability-v1.md): the circuit a
+  `registration_request` is part of, and the decisions behind it.
 - [Control-path hardening](../control-path-hardening-v1.md) §7: vouched and claimed emails (A-42).
 - [The router](rt-gateway.md): the forced route to the frontdesk.
 - [ILK and tenant model](../ilk-tenant-model-v1.md): temporary ILKs, tenants as cost centers.

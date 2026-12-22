@@ -1120,8 +1120,8 @@ struct FrontdeskThreadState {
 struct FrontdeskCollectedState {
     #[serde(default)]
     name: Option<String>,
-    /// Only ever claimed, wherever it came from: the LLM writes this state, so an email here is
-    /// never registered as vouched.
+    /// Only ever claimed, wherever it came from: a handoff's own email is the vouched one, and it
+    /// waits apart (`vouched_email_key`).
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
@@ -4347,8 +4347,8 @@ fn build_frontdesk_result_reply(
 }
 
 /// What the frontdesk did, for its entry in the message's trace (docs/message-trace-v1.md §5):
-/// whether it assigned the person an identity, once it decided, and its result's code. While it
-/// still collects the data, the code alone.
+/// whether it assigned the person an identity, once it decided, and its result's code. While a
+/// handoff still lacks data, the code alone.
 fn frontdesk_trace_act(payload: &FrontdeskResultPayload) -> Vec<String> {
     let decision = match payload.status.as_str() {
         "ok" => Some("identity_assigned"),
@@ -4472,7 +4472,6 @@ fn frontdesk_structured_response_payload(
     } else {
         Some(match payload.result_code.as_str() {
             "MISSING_REQUIRED_FIELDS" => "missing_required_fields",
-            "IN_CONVERSATION" => "in_conversation",
             "INVALID_REQUEST" => "invalid_request",
             "IDENTITY_UNAVAILABLE" => "identity_unavailable",
             "TENANT_UNRESOLVED" => "tenant_unresolved",
@@ -4816,7 +4815,10 @@ mod tests {
             act("error", "REGISTER_FAILED"),
             ["identity_not_assigned", "register_failed"]
         );
-        assert_eq!(act("needs_input", "IN_CONVERSATION"), ["in_conversation"]);
+        assert_eq!(
+            act("needs_input", "MISSING_REQUIRED_FIELDS"),
+            ["missing_required_fields"]
+        );
     }
 
     /// A NODE_STATUS_GET from the orchestrator of the frontdesk's hive, the one that sends it.

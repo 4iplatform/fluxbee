@@ -641,7 +641,13 @@ which sent it, keeps it and acts on the word that comes back.
 - **The word of it** (`fluxbee_sdk::delivery`), on the message's own trace:
   - the router's `UNREACHABLE` or `TTL_EXCEEDED`, which no node can send in its place;
   - a `NOT_TAKEN`, or an agent's `ai_runtime_busy` (it has no room for one more turn, or it is
-    stopping), from the node the message went to (from any node when the router resolved it).
+    stopping), from the node the message went to (from any node when the router resolved it);
+  - the same from the frontdesk, by its fixed name (`SY.frontdesk.gov@motherbee`), heard as the
+    word of the node the message named. The router takes there what a person being registered
+    writes, whatever node the message named, and the frontdesk gives back one that is not for it
+    (`NOT_TAKEN` `no_registration`, retryable): it then goes again as one its node did not take,
+    and reaches that node
+    ([registration-by-capability-v1](../registration-by-capability-v1.md) §6, details 2 and 9).
 - **A whole message goes back to its channel,** while `arrived` waits for that word (rows 6 and 7). So
   a mail waits in its mailbox, unmarked, for as long as its node is down. A `NOT_TAKEN` that is not
   retryable is the node's refusal of what the message says: the arrival is taken, and its writer is
@@ -656,9 +662,9 @@ which sent it, keeps it and acts on the word that comes back.
 - **What does not pass, or not in that time, is told to its writer, once:** `send` gets a notice, which
   the node shows as its channel allows. Its reason is `unavailable`, or the one a `NOT_TAKEN` that is
   not retryable gives.
-- **Any other error for an answer** on such a trace, from the node the message went to (the operator,
-  2026-12-07, FINDINGS A-452), is told with the same notice, once, so a person whose message made the
-  agent fail is told.
+- **Any other error for an answer** on such a trace, from the node the message went to or from the
+  frontdesk (the operator, 2026-12-07, FINDINGS A-452), is told with the same notice, once, so a person
+  whose message made the agent fail is told.
   - Its reason is `unavailable` when the error says it is `retryable`, else `failed`.
   - A retryable one that comes while `arrived` waits gives a whole message back to its channel instead:
     an agent that waits for its config says so at once (`node_not_configured`).

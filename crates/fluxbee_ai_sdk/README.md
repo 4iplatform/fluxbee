@@ -966,6 +966,12 @@ A-457; `src/no_answer.rs`).
       as it reconnects.
     - Past the hour, or when the process ends first, the answer is lost, with an ERROR that names its
       trace and whom it went to. It is kept in memory alone.
+    - **The node is told of one that will not go again:** `AiNode::on_lost(lost, why)`, which by
+      default does nothing. It is called for a message the node sent that its node refused for good (a
+      `NOT_TAKEN` that is not retryable, as an IO's `not_allowed`) or did not take within the hour; a
+      process that ends first tells nobody. SY.frontdesk.gov ends so a registration whose question
+      never reached its person
+      ([registration-by-capability-v1](../../docs/registration-by-capability-v1.md) §6, detail 3).
     - A control reply is not kept: its requester reports its own timeout.
     - **Not covered:** a crash in the middle of a turn, and what is sent in the instant a connection
       ends.
