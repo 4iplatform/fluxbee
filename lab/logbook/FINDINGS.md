@@ -106,8 +106,9 @@ no change required
   ILK's status in identity, with one more status ("registering"), written by the frontdesk when it
   takes the message the door sends on its refusal; a `registering` writer's message goes to the
   frontdesk even when it names its node (the router asks the system rule there too), the rest as
-  today. Open: the way out by the ED's IO, the door's refusal, the frontdesk's minimum and its word
-  to the ED at the end, the other statuses. Not coded.
+  today; an ED's IO sends for the frontdesk too, only in a conversation of its own and only to a
+  person in `registering`. Open: the turn of the door's refusal (who writes to the person then), the
+  frontdesk's minimum and its word to the ED at the end, the other statuses. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1791,6 +1792,15 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **The IO can read a person's status:** the Rust SDK's identity reader gives `registration_status` from the shared memory (crates/fluxbee_sdk/src/identity.rs); the skeleton reads identity there already for a writer's ILK.
   - **For the build, two orders in time:** (1) the frontdesk writes `registering` on the motherbee and an ED's IO reads its own hive's shared memory, fed by identity's sync: its first message to the person can reach the IO before the status does; (2) once the frontdesk writes `complete` the IO no longer sends for it: its last word goes before that write, or the last word is the ED's.
 - **Put to the operator (waiting), who may make an ED's IO send:** (1) the IO sends for its `io.dst_node`, as today, and for the hive's frontdesk only in a conversation of its own whose person identity says is `registering`: a permission the IO checks, no routing; the frontdesk starts no conversation and writes to nobody else through it; (2) the frontdesk's answer goes to the ED's conscious, whose runtime passes it on with no turn: the IO's rule stays, and the ED's runtime enters the registration's circuit. Mine: (1), the operator's own "routea a frontdesk directo al IO".
+
+**DECIDED by the operator (2026-12-22), the way out: an ED's IO sends for the frontdesk too.** Their words: *"si, el IO envía también para el frontdesk, sigamos"*. As put: for its `io.dst_node` as today, and for the hive's frontdesk only in a conversation of its own whose person identity says is `registering`. The two orders in time stay for the build.
+
+- **Read in the code for the next point, the turn of the refusal (2026-12-22, 0.1.226):**
+  - **A request names its action in its input** (`{"action": "invoice_state", ...}`, go/pkg/wfcel/types.go `RequestAction`: a name and a description). The door's engine reads no action today: it checks the input against the definition's `input_schema` (`admitRequest`). The requirement makes the action's name a thing the engine reads, and adds a field to the action.
+  - **The door's refusal** is a `CAPABILITY_REQUEST_RESPONSE`, status error, with an `error_code` and a message (`refuseRequest`); its codes today: `INVALID_REQUEST`, `INVALID_INPUT`, `UNAUTHORIZED`, `store_unavailable`, `node_not_configured`. `ask_capability` gives the code to the model, each with its line in the tool's card (crates/fluxbee_ai_sdk/src/capabilities.rs).
+  - **A person's turn always sends its answer.** Only a notice's turn does not (`process_one`, crates/fluxbee_ai_sdk/src/runtime.rs: "a notice ran the model; its answer is never sent"). So in the turn where the door refuses, the ED writes to the person, and the frontdesk writes to them too: two messages for one moment, in no fixed order (the door's message leaves before the ED's turn ends; each is a model call).
+  - **For the build:** a request with no conversation or no person (the ED asking on its own, from a task) has nobody to register; a person already `registering` asked for again; the person checked is who writes in the conversation, not a third person the order may be for.
+- **Put to the operator (waiting), who writes to the person in that turn:** (a) both: the refusal tells the ED the person passed to registration, the ED's answer goes out and the frontdesk's first message too; two messages, order not fixed; (c) the frontdesk alone: the refusal's code makes the ED's runtime hold that turn's answer (kept in the history, not sent), as it holds a notice's; the model reads so in the tool's result; one message at that moment, the frontdesk's, from the ED's address. Mine: (c); its cost: what else the ED would have said in that turn is not sent.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
