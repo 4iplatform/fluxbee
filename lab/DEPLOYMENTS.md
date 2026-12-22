@@ -383,7 +383,8 @@
   on 0.1.225 `address_refused`, with no `connected` in 180 readings. On 0.1.224 Archi's four paths were
   `unsupported SCMD path`; on 0.1.225 each answers.
 - **What the gate found:** nothing new in the product. From the build: A-542 (low), each try again is a
-  version of the same content, so three in a row leave `cd_rollback` nothing to go back to.
+  version of the same content, so two in a row leave `cd_rollback` nothing to go back to (it said three:
+  corrected 2026-12-22, lab/logbook/2026-12-22.md, its last section).
 - **The cleanup the operator approved (17 PASS, `scratchpad/gate-tools/r225_leftovers.py`, 07:22:10Z to
   07:22:47Z):** Gate Buzon's five marked ILKs purged (its person, which held gate224@ed.fluxbee.ai, and its
   four nodes'); its three removed deployments forgotten and the two of the same gate that made nothing
@@ -408,7 +409,7 @@
   the gate freed three addresses of one person, written by SY.admin and by two IOs); a freed name taken by
   another tenant; the key's deletion failing (`MAILBOX_KEY_NOT_DELETED`) and a named reason from another
   origin (both in the tests); a Slack connection made new on this version (Laura Gate's restarted and
-  connected); a try again on a connection with no credential yet, and three in a row before a `cd_rollback`
+  connected); a try again on a connection with no credential yet, and two in a row before a `cd_rollback`
   (A-542).
 - **Rollback:** the snapshots `pre-0-1-225` (each machine at 0.1.224, on fb-pve0012), or `apt install
   fluxbee=0.1.224` and the installation update. Nothing stored changed shape: a mark's reason is a text, and

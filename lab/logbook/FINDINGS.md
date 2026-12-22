@@ -105,9 +105,10 @@ no change required
   `handler_node` in its shared memory (`copy_bytes_with_len`, sy_identity.rs), while the router takes
   names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
   by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
-- A-542 🟢 Each order to try again is a version of the same content: three in a row leave `cd_rollback`
+- A-542 🟢 Each order to try again is a version of the same content: two in a row leave `cd_rollback`
   nothing to go back to (the way back is a `cd_upgrade` with the earlier values). Found 2026-12-22 coding
-  A-538; live as built in 0.1.225, the contract says it. Not for now (low).
+  A-538; live as built in 0.1.225, the contract says it (the count corrected from three the same day:
+  Archi's handbook on 8.x says three until the next install). Not for now (low).
 - A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
   and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
   code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
@@ -1299,14 +1300,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-542 🟢 [SY.deploy, the order to try again] pending, low (live as built in 0.1.225) — Each try again is a version of the same content, and three in a row leave the going back nothing
+### A-542 🟢 [SY.deploy, the order to try again] pending, low (live as built in 0.1.225) — Each try again is a version of the same content, and two in a row leave the going back nothing
 
 **Found 2026-12-22 coding A-538; read in the code, not seen live.**
 
-- **In the code:** the order to try again is a `cd_upgrade` that changes nothing, and it ends as every upgrade does: a new version of the deployment (`version_made`), here with the content the one before had. `cd_rollback` goes back among the last three versions (`KEPT_VERSIONS`) to one whose content is another (`earlier_versions`). So after three tries in a row the three kept versions all hold what the deployment runs, and `rollback_to` is empty.
-- **What it costs:** a connection whose credentials or hosts were changed by an upgrade, and then tried again three times, cannot be taken back to its earlier values by `cd_rollback`. The way back is a `cd_upgrade` with those values, which Cloud holds. Nothing is lost.
+- **In the code:** the order to try again is a `cd_upgrade` that changes nothing, and it ends as every upgrade does: a new version of the deployment (`version_made`), here with the content the one before had. `cd_rollback` goes back among the last three versions (`KEPT_VERSIONS`) to one whose content is another (`earlier_versions`). Those three count the one it runs, so after two tries in a row (the version they repeat, the first try, the second) all three hold what the deployment runs, and `rollback_to` is empty.
+- **What it costs:** a connection whose credentials or hosts were changed by an upgrade, and then tried again twice in a row, cannot be taken back to its earlier values by `cd_rollback`. The way back is a `cd_upgrade` with those values, which Cloud holds. Nothing is lost.
 - **Ways:** leave it (the contract says it, docs/io-cloud-api.md §5.9); or a try again makes no version (its run recorded in the history alone), which changes what an upgrade's end writes; or the kept versions count contents, not tries. Not for now: to see whether Cloud meets it.
-- **Live as built with 0.1.225 (2026-12-22):** the gate's two tries each made version 2 of the same content (`current` 1 to 2, the history's last `upgraded`). Three in a row and a `cd_rollback` after them were not exercised.
+- **Live as built with 0.1.225 (2026-12-22):** the gate's two tries each made version 2 of the same content (`current` 1 to 2, the history's last `upgraded`). Two in a row on one deployment and a `cd_rollback` after them were not exercised.
+- **Corrected 2026-12-22, writing Cloud's page:** this entry, the contract (§5.9), SY.deploy's doc, Archi's handbook and the ledger said three in a row, and so did I to the operator. Read again, `earlier_versions` takes `KEPT_VERSIONS` from the newest, the one it runs among them, and drops that one and those of its content: two tries leave none. Corrected in all five (branch `coa/a542-two-tries`); Cloud's page says two. Archi's handbook is SY.admin's text: on 8.x it says three until the next install.
 - **Severity:** 🟢. A going back that is not offered; another order does it.
 
 ### A-541 ✅ LIVE 0.1.225 (2026-12-22) [the IO skeleton, SY.vault] — SY.vault's start makes every IO that waits for a fix try its login again
