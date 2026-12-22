@@ -3,8 +3,10 @@
 > **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
 > day and its four details decided (§5.1 to §5.3). Stage 1 is live since 0.1.227 (2026-12-22): SY.identity, the
 > policy, the router (§5.1, §5.2) and the IO skeleton (§5.3). Nothing of it shows yet: nothing sends its two
-> messages before stage 2. Stage 2's details were decided on 2026-12-22, one at a time (§6); its code is not
-started and waits for the operator's go. The talk, with the operator's
+> messages before stage 2. Stage 2's details were decided on 2026-12-22, one at a time (§6), and its code
+> has the operator's go since that day, in two parts (§7): the frontdesk's part is written (§5.6, "As
+> built") and installed nowhere; the door's and the ED's runtime's (§5.4, §5.5) is not written. The talk,
+> with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
@@ -246,6 +248,59 @@ stage 1. A message with no destination is asked as today, whoever sends it.
   It says no last word to the person: after its write, the next message to them is the ED's.
 - Its command (`frontdesk_handoff`), which Fluxbee Cloud's signup uses, is not touched.
 
+**As built (stage 2, part 1).** The messages' types are `fluxbee_ai_sdk::registration`; the node's own
+page is [sy-frontdesk-gov](nodes/sy-frontdesk-gov.md).
+
+- **Who may ask.** A `registration_request` is taken only when identity names its sender (the name the
+  router stamps) a capability of the ED the request names: an ILK with `work_role` `capability` whose
+  node it is, working for that ED or for every ED of its tenant. Its person must be the message's writer
+  (`meta.src_ilk`), in a conversation of an IO node that takes an answer. Any other is logged and gets no
+  answer: its door already refused its request.
+- **One registration per person,** kept under `registration:<person ilk>`: the conversation, the question
+  asked, and every request that asked (its ED, its node, its conversation, the capability and action).
+  One message of a person is worked at a time.
+- **The steps of a request,** in this order: the model writes the question (one call, no tool); identity
+  takes the person to `registering`; the registration is kept; the question goes to the IO the
+  conversation names. A step that fails means nobody was asked (detail 3). A person identity already
+  holds past `registering` (the door's copy was behind) is told to its ED as `registered` at once.
+- **What the question's call is given:** the channel, a language, and the name the medium shows when the
+  request's conversation carries one (`sender_name`, a field a door's request may add to its
+  conversation; a turn's conversation has none, so no case and no task keeps a name; the ED's runtime
+  fills it in part 2).
+- **Every message of the person in the registration's conversation ends it** (decision 12). One model
+  call with one tool, `ilk_register`, whose only required datum is the name: it registers, or it does
+  not. The frontdesk answers that message nothing.
+- **The reason of a `not_registered`** goes with it:
+
+  | Reason | When | What the ED that asked does (part 2) |
+  |---|---|---|
+  | `not_given` | The person answered and gave no name (a no, a question, anything else) | A turn on that message (decision 12) |
+  | `wrote_elsewhere` | The person wrote in another conversation (detail 2) | Kept in the history, no turn; another asker runs a turn in its own conversation (detail 5) |
+  | `never_asked` | The question could not be written, kept or sent, or was lost on its way (detail 3) | A turn: the person's message is still unanswered |
+  | `failed` | The person answered and the model or the registration failed | A turn on that message |
+
+- **`registration_result`** carries the request's reference, the ED, the capability and its action, the
+  status and its reason, the asker's own conversation, `asked_here` (the person was asked in that
+  conversation) and `carries_message` (its payload is the person's last message; otherwise a fixed line in
+  English). It goes to the ED's node with the ED's ILK as `meta.dst_ilk`.
+- **A message with no registration here** is answered `NOT_TAKEN` `no_registration` (detail 2):
+  - retryable, so its IO sends it again, when the router brought it (its entry in the message's trace says
+    `registering`), after the cancel when identity still says `registering`, and when the frontdesk cannot
+    read its registrations for the moment;
+  - not retryable when a node addressed it to the frontdesk itself: the frontdesk talks to nobody it was
+    not asked to register.
+- **A lost question** reaches the node through `AiNode::on_lost`, which the AI runtime calls for a message
+  it sent that was refused for good or not taken within its hour.
+- **A `frontdesk_handoff` that registers a person with an open registration** ends it as `registered`.
+- **Gone with it:** the chat that asked a name and an email over several turns, its state tools and its
+  confirmation step. A message of a person nobody asked the frontdesk to register is refused.
+
+Put to the operator with part 1 (the ten decisions do not say them; built as the least surprising, to be
+changed on their word): the reason `failed` and the four reasons' names; `no_registration`; the
+question's language, which is the asking ED's default language (`personality.primary_language` of its
+person's document, read on the motherbee) and English when it is not known; `sender_name` in the
+conversation of a door's request; the refusal of a person nobody asked to register.
+
 ## 6. Details the build settles
 
 Each was put to the operator at its stage, never decided here.
@@ -344,9 +399,11 @@ not from writing it.
 | Its gate on 8.x | Nothing broke (the smoke, the standing EDs), and the router's new read measured on every message: it is on the path of all of them | §2 end to end by mail with a new contact and a capability of two actions made for the gate: the price, the refusal and its one message, both endings, a message to another ED meanwhile, the status in identity at each step, the times |
 | Model calls | The standing EDs' only | Several turns for each path |
 
-Stage 1 goes alone because it touches the router's path of every message. Stage 2 can be cut in two (the
-door with the ED's runtime, then the frontdesk) if its CI or its gate says so; cut that way, a person of
-the gate's capability stays `registering` between the two, and no other.
+Stage 1 goes alone because it touches the router's path of every message. Stage 2 is written in two
+parts, each on its branch with its CI, and installed once, with both (the operator, 2026-12-22): first the
+frontdesk, the AI runtime's word of a lost message and the IO hearing the frontdesk, which alone shows
+nothing since no door sends a `registration_request`; then the door with the ED's runtime, which turns
+the circuit on.
 
 ## 8. Left for later
 

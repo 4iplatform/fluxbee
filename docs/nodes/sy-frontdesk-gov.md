@@ -1,14 +1,17 @@
 # SY.frontdesk.gov
 
-SY.frontdesk.gov is the identity frontdesk: the node that turns an unknown or temporary sender
-into a registered person. The router sends it the messages of senders with no usable identity.
-It registers a person in one of two ways: a conversation in which its LLM collects the name and
-email, or a structured `frontdesk_handoff` that it runs without an LLM. Either way the
-registration is an `ILK_REGISTER` to SY.identity, in the tenant of the case.
+SY.frontdesk.gov is the identity frontdesk: the node that turns a temporary sender into a
+registered person. It is one node, on the motherbee. It registers a person in one of two ways: when
+a capability's door asks for it (`registration_request`), by one question in the person's
+conversation whose one answer its LLM reads; or by a structured `frontdesk_handoff`, which it runs
+without an LLM. Either way the registration is an `ILK_REGISTER` to SY.identity, in the tenant of
+the case. It talks to nobody it was not asked to register
+([registration-by-capability-v1](../registration-by-capability-v1.md)).
 
 Source: `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs` (the whole node), with
-`nodes/gov/common/src/lib.rs` (case tenant, identity target) and
-`nodes/gov/common/src/frontdesk_contract.rs` (the handoff contract).
+`nodes/gov/common/src/lib.rs` (case tenant, identity target),
+`nodes/gov/common/src/frontdesk_contract.rs` (the handoff contract) and
+`crates/fluxbee_ai_sdk/src/registration.rs` (a registration's request and result).
 
 | | |
 | --- | --- |
@@ -61,8 +64,8 @@ Source: `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs` (the whole node),
    FINDINGS A-141), as SY.architect's does. Found: `CONFIGURED`. Not found: stays `UNCONFIGURED`,
    and the log says the deterministic handoff still works. A later read goes on with the last key
    the vault gave while the vault gives no verdict (`resolve_resource_or_last`, since 0.1.195,
-   FINDINGS A-466); with none yet, a conversation turn's waits the same 60 s, and any other asks
-   once.
+   FINDINGS A-466); with none yet, a registration's model call waits the same 60 s, and any other
+   asks once.
 6. Runs the AI node runtime (`NodeRuntime::run_with_config`) with its own ILK on its replies.
 
 ## Who reaches it
@@ -77,9 +80,10 @@ the baked system policy whether to force it to the frontdesk (`policy/system.reg
 
 For a message that names its node the policy says yes in one case: an IO node sends it, it is no
 notice, and its writer is `registering`
-([routing-and-policy](../reference/routing-and-policy.md) §5). The frontdesk does not write
-`registering` yet: that is stage 2 of
-[registration-by-capability-v1](../registration-by-capability-v1.md).
+([routing-and-policy](../reference/routing-and-policy.md) §5). The router notes it in the message's
+trace (`registering`), which is how the frontdesk tells a message the router brought from one a
+node addressed to it. The frontdesk writes `registering` itself, for a person a door asks it to
+register (below).
 
 `resolve_target_with_identity` and `apply_identity_pre_resolve` in `src/router/mod.rs` apply it.
 The target is `government.identity_frontdesk` from hive.yaml (with `@<hive>` added if it has
@@ -88,6 +92,10 @@ none), else `SY.frontdesk.gov@<hive>` (`src/config/mod.rs`).
 **Direct senders.**
 
 - `SY.cloud@motherbee`, Fluxbee Cloud's door, for Cloud's `register_human` (below).
+- A capability's door (a `WF.*` node), with a `registration_request`. It names no destination and
+  its writer is the person, so the router's rule for a `temporary` or `registering` writer brings
+  it. No door sends it yet: the door's check is the second part of
+  [registration-by-capability-v1](../registration-by-capability-v1.md)'s stage 2.
 - `IO.api` sent a handoff when its target was the frontdesk or its subject was not complete
   (target `IO_API_FRONTDESK_TARGET`, default `SY.frontdesk.gov@motherbee`), until 0.1.179 set the
   channel IOs aside, to be written again on the IO skeleton. An `IO.*` sender is still admitted.
@@ -95,7 +103,8 @@ none), else `SY.frontdesk.gov@<hive>` (`src/config/mod.rs`).
 A handoff is a `user` message its producer marks as one, `meta.msg` = `frontdesk_handoff`, whose
 payload parses as one (`parse_frontdesk_handoff` in `nodes/gov/common/src/frontdesk_contract.rs`).
 The payload's shape alone is not enough, since an IO node may relay a payload someone else wrote:
-an unmarked one goes to the conversation, and the log says `frontdesk: not a handoff`.
+an unmarked one is no handoff, the log says `frontdesk: not a handoff`, and it is taken as any other
+message (refused, unless it is a registration's).
 
 A handoff is taken only from an IO node or Fluxbee Cloud's door: the router-stamped
 `routing.src_l2_name` must start with `IO.` or be exactly `SY.cloud@motherbee` (`CLOUD_DOOR_NODE`,
@@ -110,57 +119,95 @@ sends, its email included ([control-path hardening](../control-path-hardening-v1
 
 1. `VAULT_SECRET_CHANGED`: re-resolve the AI key (a delete sets `UNCONFIGURED`).
 2. Control plane (`msg_type` `system` or `admin`): `handle_control_plane` (see Config).
-3. A `user` message marked and shaped as a `frontdesk_handoff` (above): the deterministic path,
-   refused unless the sender is an IO node.
-4. A `user` message of a root-tenant case: a final answer (see Case tenant rules).
-5. Everything else is the conversation. A `user` message needs the node `CONFIGURED`, else it
-   gets `{"type":"error","code":"node_not_configured","message":"AI node is not configured yet. Retry later.","retryable":true,...}`
-   (`node_not_configured_payload`), and a `meta.thread_id`, else `invalid_payload`.
+3. Anything else that is no `user` message: refused, `NOT_TAKEN` `no_registration`, not retryable.
+4. A `user` message marked and shaped as a `frontdesk_handoff` (above): the deterministic path,
+   refused unless the sender is an IO node or Fluxbee Cloud's door.
+5. A `registration_request` (`meta.msg`): a registration starts, or gains one more ED that asked
+   (next section). Its sender gets no answer.
+6. Everything else is a person's message, and belongs to a registration or is refused (next
+   section).
 
-## Conversational registration
+## A registration a capability asks for
 
-- The prompt (`FRONTDESK_DEFAULT_SYSTEM_PROMPT`) asks for `name` and `email` (required) and keeps
-  `phone` and `company_name` if given. It shows a summary, waits for a positive answer (the words
-  it lists in English and in Spanish, "yes, ok, confirm, correct, …, sí, confirmo, correcto, de
-  acuerdo, dale", or the same answer in the person's language), calls `ilk_register` at most once
-  per turn, and stops ("STRICT NO-LOOP RULE"). A failure that may pass leaves the case
-  `awaiting_confirmation`, and the person is told it could not be done right now: their next
-  confirmation retries it (FINDINGS A-216). Any other failure ends the case as `completed_error`,
-  and later turns only repeat it. The model answers in the language the person writes in, and
-  keeps replies short (FINDINGS A-214).
-- The email the person types is only their claim: `ilk_register` sends it as
-  `identification.claimed_email` (see ILK_REGISTER). So a conversation never merges into a
-  registered person on what was typed, and its outcome is the same whether or not that email is
-  known. An email an earlier handoff of the case vouched for goes as `identification.email`.
-- Tools (`build_tool_registry`): `thread_state_get` and `thread_state_put`, scoped to the sender's
-  `src_ilk` (registered only when there is one), and `ilk_register`; there is no
-  `thread_state_delete`. No tool takes an ILK from the model: `ilk_register`'s only parameter is
-  the person's data, and its description says the ILK and the tenant come with the case.
-- Memory: the immediate memory is off (`ImmediateMemorySection::default`, `enabled: false`) and
-  CONFIG_SET changes nothing, so what the model keeps between turns is the thread state, one JSON
-  file per `src_ilk`. The baked config carries no other `runtime` setting: timeouts, workers and
-  queue are the AI runtime's.
-- An answer cut at the token limit is a `provider_output_truncated` error, as in ai.generic.
-- When the provider gives no answer (no key for it in SY.vault, an error status after the AI
-  SDK's retries, no connection, none in time, an answer with no text, or the model's refusal),
-  the person gets the fixed text in English that ai.generic gives, `PROVIDER_FAILURE_TEXT`, and
-  the journal the error (`AI runtime request failed`; FINDINGS A-184).
-  - io.api and SY.cloud send a response envelope, so they get the error payload they read
-    instead, with the same text in `reply`: its codes are ai.generic's (`missing_ai_api_key`,
-    `provider_rate_limited`, `provider_auth_error`, …). The frontdesk takes no WF menu.
-- The reply to the person is the model's text. The result code
-  (`build_frontdesk_result_for_conversation`) is `IDENTITY_UNAVAILABLE` for the turn whose own
-  `ilk_register` failed for a reason that may pass (its last answer, kept in
-  `BehaviorContext::register_answer`); the code then saves that failure in the case as
-  `awaiting_confirmation`, whatever the model saved. Otherwise it comes from the thread state the
-  model wrote: `completed` → `ALREADY_COMPLETE`, `completed_error` → `REGISTER_FAILED`, otherwise
-  `MISSING_REQUIRED_FIELDS` or `IN_CONVERSATION`. So a later turn of a case awaiting
-  confirmation after such a failure is no error; the model, which reads the failure in
-  `register_error`, says the last attempt could not be done at the time and asks to confirm again.
-- A case closed as `completed_error` on a failure that may pass, by the model or by an earlier
-  version's prompt, is reopened as `awaiting_confirmation` (`load_open_frontdesk_thread_state`):
-  when the person writes, before the model reads the state, and when the turn's result is read.
-  The journal says `frontdesk: a case closed on a transient registration failure is reopened`.
+The design, with the operator's decisions, is
+[registration-by-capability-v1](../registration-by-capability-v1.md) §5.6 and §6. As built:
+
+**The request** (`take_registration_request`, `registration_request_of`):
+
+- Shape: a `user` message with `meta.msg` = `registration_request`, the person as `meta.src_ilk`,
+  and a payload `{request_id, ed_ilk, ed_node, action, conversation}`. The capability is the sender
+  the router stamps, never a field. The conversation is the one the door's request carried
+  (`CapabilityConversation`): its thread, its person, its IO node, whether it takes an answer and,
+  when the request adds it, the name the medium shows (`sender_name`).
+- It is refused, with a WARN and no answer, when a field is missing, when its person is not its
+  writer, when its conversation is not an IO node's or takes no answer, or when identity does not
+  name its sender a capability of the ED it names (`capabilities_of`: an ILK with `work_role`
+  `capability` whose `handler_node` is the sender, working for that ED or for every ED of its
+  tenant). When the identity SHM cannot be read, after reading it again, the request is dropped
+  with a WARN.
+- A person identity already holds past `registering`: the ED is told `registered` at once.
+- A person the frontdesk is already registering: the request is added to the registration's
+  askers and the person is asked nothing more; the same ED in the same conversation changes nothing.
+- Otherwise, in this order:
+  1. the model writes the question (`write_question`: one call, no tool), given the channel, the
+     name the medium shows, and the language, which is the asking ED's default language
+     (`ed_language_in`: `personality.primary_language` of its person's document in the motherbee's
+     `people` folder, named by the hash identity gives) or English when that is not known;
+  2. `ILK_BEGIN_REGISTRATION` to SY.identity: the person is `registering`;
+  3. the registration is kept (below);
+  4. the question goes to the IO node of the conversation, as a message that IO sends
+     (`Outbox::send_into`).
+  A step that fails ends it as `never_asked`: the ED is told, and after step 2 the person goes
+  back to `temporary`.
+
+**A person's message** (`take_person_message`), under one lock per person:
+
+| The message | What the frontdesk does |
+| --- | --- |
+| In the conversation of the person's registration | One model call with the one tool `ilk_register` (`read_answer`). A name, or a yes to the name offered: `ILK_REGISTER`, and the registration ends `registered`. No tool call: it ends `not_registered` / `not_given`. The model or the registration fails: `not_registered` / `failed`. The message gets no answer |
+| In another conversation, with a registration open | No model call: the registration ends `not_registered` / `wrote_elsewhere`, and the message is given back |
+| No registration, and the router brought it (its trace says `registering`) | `ILK_CANCEL_REGISTRATION` (identity refuses it when the person is no longer `registering`, which is only logged), and the message is given back |
+| No registration, and a node addressed it to the frontdesk | Refused: `NOT_TAKEN` `no_registration`, not retryable |
+| The registrations cannot be read | Given back |
+
+"Given back" is `NOT_TAKEN` `no_registration`, retryable: the IO that sent it sends it again
+([io-skeleton-v1](../io/io-skeleton-v1.md), row 9), the router no longer takes it to the frontdesk,
+and it reaches the node it named.
+
+**The endings** (`end_registered`, `end_not_registered`, `tell_asker`):
+
+- Registered: the registration is deleted, and every ED that asked is told.
+- Not registered, in this order, a failed step never stopping the next:
+  `ILK_CANCEL_REGISTRATION` (the person is `temporary` again), the registration is deleted, every
+  ED that asked is told.
+- The word to an ED is a `user` message to its node with `meta.msg` = `registration_result`, the
+  ED's ILK as `meta.dst_ilk`, the asker's own thread, and in `meta.context.registration_result`:
+  `{request_id, ed_ilk, capability, action, status, reason, asked_here, carries_message, conversation}`.
+  `status` is `registered` or `not_registered`; `reason` is `not_given`, `wrote_elsewhere`,
+  `never_asked` or `failed`. With `carries_message` (the ED of the registration's conversation, on
+  `not_given` and `failed`) the payload is the person's last message as it came; otherwise it is a
+  fixed line in English.
+- The frontdesk says no last word to the person: after its write in identity, the next message to
+  them is the ED's.
+
+**A lost question** (`on_lost`): the AI runtime sends the question again while its IO does not take
+it, for an hour, and tells the node when it is refused for good or the hour is over. The
+registration then ends `not_registered` / `never_asked`. A lost `registration_result` is only
+logged.
+
+**A handoff** that registers a person with a registration open ends it as `registered`
+(`registered_by_a_handoff`).
+
+- Tool: `ilk_register`, given to the model only on the call that reads an answer. Its only required
+  datum is the name; an email, a phone or a company the person adds go with it, the email as
+  `identification.claimed_email`. No tool takes an ILK from the model.
+- The prompt (`FRONTDESK_DEFAULT_SYSTEM_PROMPT`) names the two calls, and forbids asking for
+  anything but the name.
+- Memory: the node keeps the registration, not the conversation. The immediate memory is off
+  (`ImmediateMemorySection::default`, `enabled: false`) and CONFIG_SET changes nothing: it is code
+  no path runs (FINDINGS A-548).
+- When the provider gives no answer, or the node has no key: the question's call ends the
+  registration as `never_asked`, the answer's as `failed`. The journal has the provider's status.
 
 ## Deterministic handoff
 

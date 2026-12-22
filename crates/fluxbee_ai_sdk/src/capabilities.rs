@@ -220,9 +220,10 @@ pub struct CapabilityConversation {
     /// copied on.
     #[serde(default)]
     pub takes_answer: bool,
-    /// The name the medium shows for the person, as its IO node wrote of the message it came with
-    /// (`meta.context.io.sender.name`), when the medium shows one: the frontdesk offers it to a
-    /// person it registers (docs/registration-by-capability-v1.md §6, detail 8). Never an address.
+    /// The name the medium shows for the person, which a door's `registration_request` may carry:
+    /// the frontdesk offers it to the person it registers (docs/registration-by-capability-v1.md
+    /// §6, detail 8). Never an address. A turn's conversation has none (`of_turn`), so no case and
+    /// no task keeps a name with its conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_name: Option<String>,
 }
@@ -268,10 +269,7 @@ impl CapabilityConversation {
                 .and_then(|io| io.pointer("/message/takes_answer"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            sender_name: trimmed(
-                io.and_then(|io| io.pointer("/sender/name"))
-                    .and_then(Value::as_str),
-            ),
+            sender_name: None,
         })
     }
 }
