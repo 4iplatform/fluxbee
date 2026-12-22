@@ -349,6 +349,10 @@ hold addresses, which stay in SY.storage and reach the provider. Writing names a
 weighed and not taken: the domain is often all that says which organisation someone writes from, a person in
 `To` or `Cc` with no name could not be told apart, and the body and the signatures bring addresses all the same.
 
+**Seen after, and kept (2026-12-22, FINDINGS A-529).** What the model writes itself may repeat an address it
+read: a case's subject, a note, an alarm's text, a mail to the case's own people (the gates of 0.1.222 and
+0.1.223). The operator confirmed the head as it is; the software reads none of those lines.
+
 Decided 2026-12-19, point 5's third part.
 
 ## 7. Naming whom to write to

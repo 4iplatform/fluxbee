@@ -123,15 +123,12 @@ no change required
 - A-533 🟢 `email-imap` 2's `address` blank says the address is "the ED's email", which since A-515 and
   A-516 it is not (the ED's email is its system mailbox). Found in 0.1.224's gate. Pending, low: the
   text of the package's next version.
-- A-529 🔵 The mail's text carries its From/To/Cc lines, so the model writes addresses in what it
-  writes itself (a case's subject, a mail). The operator's to decide: keep (my recommendation:
-  three things lean on those lines) or names alone. Not blocking.
 - A-528 🔵 An IO built on the skeleton takes no WF post to a team's channel; for the talk of WF
   with the skeleton's IOs (with io.slack's stage 3).
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its four stages LIVE: 1 (identity's store) and 2 (one
   person, one ILK), with the end of a channel (A-519, A-520) and A-523, in 0.1.220; 3 (the message)
   in 0.1.222; 4 (naming whom to write to) in 0.1.223 (2026-12-21, gate 39 PASS). Open from it:
-  A-528, A-529 (the operator's), A-530. Next: A-517 (the frontdesk). The design:
+  A-528, A-530 (decided 2026-12-22, to build); A-529 closed by decision. Next: A-517 (the frontdesk). The design:
   docs/ich-and-identifiers-v1.md.
 - A-525 🔵 Publishing Cloud's door under another ICH on the same edge leaves the old ICH's URL open on
   that edge, with its secret in the vault; only a move between edges closes the old door (low; a
@@ -1507,7 +1504,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - **DECIDED by the operator (2026-12-22), the thread:** a new owner that writes first does it in a mail of its own, as today. Their words: *"si, dejamos el mail propio como hoy, deja anotado el caso"*. The case is noted as A-543.
   - **DECIDED by the operator (2026-12-22), way 3:** `case_write` is refused, with nothing sent, when the case named already has a conversation with that person, and the refusal points to `case_tell`, as its card says. Their words: *"si, vamos con el rechazo de case_write, sigamos con A-529"*. Told with it: after way 1 it is no longer what stops the double mail, it keeps one conversation from splitting in two threads; it does not touch a new owner that writes first (the passed case holds its contact and no conversation with them yet); its limit, a person with two addresses whose case talks with one is not written to at the other for that case. Not coded. **A-530's talk is closed: ways 1 and 3 to build, the thread stays (A-543).**
 
-### A-529 🔵 [io.email, the ED's cases] for stage 4 of the ICH revamp, with the copies — The mail's text carries its From/To/Cc lines, so the model writes addresses
+### A-529 ✅ CLOSED BY DECISION (2026-12-22: the head stays with its addresses) [io.email, the ED's cases] — The mail's text carries its From/To/Cc lines, so the model writes addresses
 
 **Found 2026-12-20 in 0.1.222's gate,** read in the code after. The mail node writes the mail's `Subject`, `From`, `To` and `Cc` lines, with their addresses, at the head of the message's text (`head.push(format!("From: {}", …))`, nodes/io/email/src/text.rs). Stage 3 took every address out of a message's fields; the text is the payload, and it stayed.
 
@@ -1517,6 +1514,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **To decide there:** what the mail's text shows of its people (names alone, as `sender.name` does), and how the model then names a copy.
 - **Seen again in 0.1.223's gate (2026-12-21, stage 4 live):** what Fluxbee writes names people by name alone (the cases' people, a pass's contact, the copies as ILKs in SY.storage). What the model writes still carries what it read: Laura Sur's case subject (*"Bruno (Imprenta Rumbo, rumbo79@lab.test) pide…"*) and her mail to her director hold the contact's address, read in the pass's history; and a notice's turn wrote to him by the address in a copy's head (A-530).
 - **What stage 4 found (2026-12-21, as written):** the model names no copy. The one copy Fluxbee makes is a passed case's new owner, which the software adds by ILK. So the reason above is gone, and three things now lean on the head's addresses: §7.1.1 of the record (the model names whom to write to by *"an address it read in the message"*), §7.2.3 (a pass to a person: *"the forwarded mail brings its header"*), and `names_in_head` (crates/fluxbee_ai_sdk/src/cases_tools.rs), which reads the `To` and `Cc` lines to tell whether a contact's new mail already copies the new owner. Stage 4 left the head as it is. **Still the operator's to decide:** keep it (my recommendation: the address a person wrote from is what lets the ED write to someone nobody registered, and the cost is that a line the model writes may hold an address), or show names alone and lose those three.
+- **DECIDED by the operator (2026-12-22, in the talk of A-530 with A-529):** the head stays with its addresses, as §6.3 of the record decided on 2026-12-19. Their words: *"si, cerramos A-529, el encabezado queda con direcciones"*. Known and taken: a line the model writes itself (a case's subject, a note, an alarm's text, a mail to the case's own people) may hold an address it read. The software reads none of them. Read again for it on 0.1.225: the head is `arrival_text`'s (nodes/io/email/src/text.rs: `Subject`, `From`, `To`, `Cc`, each person as `Name <address>`); what leans on it is `case_write`'s unregistered address (*"goes only if written in the message you answer"*), a pass to a person (the forwarded mail's header), and `names_in_head` (a contact's new mail that already copies the new owner, by the member's declared emails). The one harmful use seen, a copy's turn writing to the contact by the address in the copy's head, goes with A-530's way 1. Nothing to build.
 
 ### A-528 🔵 [WF, IO skeleton] to talk with the WF × skeleton-IO work — An IO built on the skeleton takes no WF post to a team's channel
 
