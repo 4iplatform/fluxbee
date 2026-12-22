@@ -99,7 +99,8 @@ no change required
   ED (R7 stays; the operator withdrew 2026-12-19's "a temporary should not enter the ED"). The
   operator's direction, being talked: a capability says when its person must be registered (a price
   is answered to a temporary; an order asks a registered person), and then the person passes to the
-  frontdesk. Open: where that is declared, what a registration asks and proves, how the person passes.
+  frontdesk. Decided too: the requirement is declared on the capability's action and checked by its
+  door before the WF runs. Open: what a registration asks and proves, how the person passes. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1720,6 +1721,16 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - A capability never talks with people (stage 3 §6.1): whatever a WF needs of a person goes back through the conscious.
 - **So it can be done as the operator says, and no routing is needed for the decision:** at the moment the conscious asks a capability, the runtime and the door both hold the person's ILK and can read its status.
 - **Put to the operator (waiting), where the requirement lives:** (1) declared on the door's action (`request_actions`), checked by the WF engine at admission, shown to the conscious in its capabilities' block: the WF's states do not change; (2) an action in the WF's program, at the step that needs it: any step, but every author builds it, the instance waits, and it still goes back through the conscious. Mine: (1). Next points: what a registration asks and proves (and `partial`); how the person passes to the frontdesk (the conversation moves to its chat, or the ED asks and the frontdesk registers by command); what more temporaries than registered people changes.
+
+**DECIDED by the operator (2026-12-22), where the requirement lives: on the capability's action, checked by the door before the WF runs (way 1).** Their words: *"si, se puede hacer como 1, la diferencia es como se dividen las capacidades, para el caso del registro seran separadas, porque el registro no queda otra que pedirlo al inicio del workflow por lo que veo, si la accion es una en la capacidad. sigamos"*.
+
+- **What follows from it, the operator's:** the check is at the start of the action, so what needs a registered person is an action of its own (a price and the order are two actions, or two capabilities). Whoever makes a capability divides it so.
+- **Read for the next point (2026-12-22, 0.1.226), what a registration asks and proves today:**
+  - `temporary` is `ILK_PROVISION`'s (the person wrote in); `complete` is `ILK_REGISTER`'s; `partial` has a code in the shared memory and nothing writes it (docs/reference/identity.md §2.3).
+  - SY.identity asks no field of a person's registration: it sets `complete` with the identification it is given. The frontdesk's chat asks a name and an email and a yes.
+  - **Vouched or claimed** (docs/reference/identity.md §2.6, docs/control-path-hardening-v1.md §7): a handoff's `subject.email` is vouched by its sender and becomes the person's `email` identifier, on which a merge may happen; an email a person typed is `identification.claimed_email`, stored and shown, never indexed nor merged. Today SY.cloud alone sends a vouched one.
+  - What an IO wrote is the one proven datum of a temporary: the identifier they write from (an address on mail, a user on Slack), `source: io`.
+- **Put to the operator (waiting), what a registration asks and proves:** (a) a fixed minimum and no new proof: the name the person confirms, and the contact they write from, which their channel already proves; a datum of another medium they type stays a claim; `partial` stays unused; (b) a proof besides: a code sent to the email or phone they declare before `complete`, `partial` being declared and not proven; (c) each capability says which data of the person it asks. Mine: (a) now, (b) noted as the reinforcement for when a sale needs it; a sale's own data (a tax id, an address) is the order's input, not identity's.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
