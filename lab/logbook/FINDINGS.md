@@ -111,8 +111,10 @@ no change required
   person (the ED's answer of that turn is held); the way back is by the ED: the frontdesk tells the
   conscious that asked, which runs a turn in the person's conversation and asks the action again;
   two endings, both on a message of the person and with no time limit: registered, or not registered
-  (back to `temporary`, the ED answering the person's last message). Open: the other statuses
-  (`partial`). Not coded.
+  (back to `temporary`, the ED answering the person's last message); after the frontdesk the person
+  is `complete`, and `partial` is defined with the first capability that asks more than the minimum.
+  THE TALK IS CLOSED (2026-12-22); its record is being written as one document, with the build's
+  size, for the operator's go. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1829,6 +1831,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **The operator's two phrases to hold together:** *"el circuito se restituye porque frontdesk cambia el estado del ILK a completo"* (this talk) and *"puede haber alguien con email y sin telefono, hasta que lo complete, por eso los estados de los ilks"* (this talk).
   - **Many temporaries:** identity's shared memory holds 1,000,000 ILKs by default (`DEFAULT_IDENTITY_MAX_ILKS`, src/shm/mod.rs); 8.x holds 54 (the motherbee's count, 15:37Z). No temporary ILK expires, and none is deleted by itself (the rule of 2026-11-11). The router's read for its rule copies the whole region at each message it resolves: with the rule asked for every message that carries an ILK it is to be a read of one ILK (the reader has such reads: `resolve_identifier`). Fluxbee Cloud's list of a tenant's ILKs carries each one's status, so it can tell them apart.
 - **Put to the operator (waiting), the levels:** (1) two for now: after the frontdesk the person is `complete` (a name confirmed and the contact they write from; no phone makes them no less registered), and `partial` keeps its place for the next step of the gathering, meaning what the first capability that asks more than the minimum needs; (2) three now: after the frontdesk the person is `partial`, and `complete` with a name, an email and a phone; an action says which level it asks, the frontdesk asks what is missing for it, identity works out the level. Mine: (1); (2) can be added when a capability asks it.
+
+**DECIDED by the operator (2026-12-22), the levels: `complete` after the frontdesk; the talk is closed.** Their words: *"si, queda completo después del frontdesk, armá el documento"*. Two levels for now: `temporary` and `complete`, with `registering` between them while the frontdesk has the person; `partial` keeps its place and is defined with the first capability that asks more than the minimum. Many temporaries: nothing to decide (the facts above). Next: the talk's record as one document with the build's size, before any code.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
