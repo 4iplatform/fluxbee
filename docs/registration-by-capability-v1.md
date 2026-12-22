@@ -261,8 +261,13 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    with no model, is not touched); the frontdesk's word to the ED is `registration_result` (`meta.msg`
    and the key in `meta.context`, as `capability_result`), its status `registered` or `not_registered`,
    which the ED's runtime takes only from the frontdesk by its fixed name.
-2. **A message that reaches the frontdesk for a person it has no open case for:** at a registration's end
-   the ED's hive can read `registering` a moment more.
+2. **A message that reaches the frontdesk for a person it has no open case for. Decided 2026-12-22:** the
+   frontdesk gives it back, not taken for the moment, and the IO sends it again as it does for its ED (a
+   mail goes back to its mailbox and is read again at the next round, a chat's message goes again after
+   5 s): the router then reads the new status and delivers it as addressed. It happens at a
+   registration's end, when the ED's hive reads `registering` a moment more, and when the frontdesk lost
+   its case while identity still says `registering`: there the frontdesk cancels the registration first,
+   so nobody stays shut in. For it the IO hears the frontdesk's word too, by its fixed name (detail 9).
 3. **The frontdesk wrote the status and could not send its message** (the IO refused it after its wait, or
    cannot be reached): the person is `registering` with no question asked. The frontdesk cancels and tells
    the ED; the order of the steps to settle.
@@ -276,7 +281,8 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    sent to hear of it from the node it sent it to (`SentMemory::may_hear`): the frontdesk's word that it
    did not run it, or its error, is from another node and is not heard today, so nothing is sent again and
    the writer is told nothing. Found reading the skeleton for stage 1; nobody is `registering` before stage
-   2, so nothing meets it yet.
+   2, so nothing meets it yet. **Settled with detail 2 (2026-12-22):** the IO hears word of a message it
+   sent from the frontdesk too, by its fixed name, and does with it what it does with its ED's.
 
 ## 7. How it ships
 
