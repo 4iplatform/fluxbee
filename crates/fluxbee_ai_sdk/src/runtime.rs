@@ -1313,8 +1313,9 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// model on the direct lane, an LLM turn on a free worker, at the end of the queue, or, with
     /// the queue full, nowhere but its answer `ai_runtime_busy`. A notice that runs (a copy, a
     /// machine's mail or a bounce, to a conscious whose ED identity confirms) is an LLM turn whose
-    /// answer is never sent (`process_one`), and with the queue full it is dropped with an INFO
-    /// line, never answered (docs/digital-executive-v1-memory.md §7). A task's fire to a node whose
+    /// answer is never sent (`process_one`), unless its node's screen keeps it or takes it as its
+    /// writer's message, and with the queue full it is dropped with an INFO line, never answered
+    /// (docs/digital-executive-v1-memory.md §7). A task's fire to a node whose
     /// config names the person it speaks as is an LLM turn too, or answered `NOT_TAKEN`
     /// (`take_task_fire`, docs/digital-executive-v1-tasks.md §3.4). A message that carries a
     /// capability's result is screened first (`screen_capability`). Word that an answer did not reach
@@ -2654,9 +2655,13 @@ pub(crate) fn running_notice_kind(msg: &Message) -> Option<String> {
 ///   thread's history when someone asks the agent there later; the dispatch loop takes it to no
 ///   lane, so no handler runs, no model is called, and nothing answers it, not even
 ///   `ai_runtime_busy`. An INFO line names its kind and its thread.
-/// - **Run** (false): a copy, a machine's mail or a bounce on a conscious whose ED identity
-///   confirms (`NOTICES_THAT_RUN`, docs/digital-executive-v1-memory.md §7): an LLM turn, so the ED
-///   notes what matters, whose answer is never sent. An INFO line says so.
+/// - **Handed on** (false): a copy, a machine's mail or a bounce on a conscious whose ED identity
+///   confirms (`NOTICES_THAT_RUN`, docs/digital-executive-v1-memory.md §7). It goes to a worker,
+///   where the node's screen decides (`AiNode::screen`, in `process_one`): an LLM turn, so the ED
+///   notes what matters, whose answer is never sent; no turn at all (a copy another ED of the legal
+///   entity wrote); or its writer's message, answered as any other (a copy from the contact of a
+///   case passed to this ED). So the INFO line here names its kind and its thread and claims no
+///   outcome: the line that says a notice's turn ran is `process_one`'s, after its handler.
 ///
 /// A `notice` that is `null` or absent makes no notice, and the message runs as before; nor does a
 /// `notice` of another shape, which a WARN names.
@@ -2682,8 +2687,8 @@ fn kept_notice(msg: &Message, ed_confirmed: bool) -> bool {
             kind = %kind,
             thread_id = ?msg.meta.thread_id,
             src_l2_name = ?msg.routing.src_l2_name,
-            "a notice to a confirmed ED's conscious: it runs the model, so the ED notes what \
-             matters, and nothing it answers is sent"
+            "a notice to a confirmed ED's conscious goes to a worker: its node says whether it \
+             runs a turn whose answer is never sent, is kept, or is taken as its writer's message"
         );
         return false;
     }
