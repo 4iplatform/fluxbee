@@ -102,8 +102,9 @@ no change required
   frontdesk. Decided too: the requirement is declared on the capability's action and checked by its
   door before the WF runs; registered is the name the person confirms and the contact they write
   from, no new proof (data is gathered as the person gives it); the ED never asks a registration's
-  data: the person passes to the frontdesk by the router's policy. Open: the flag the policy reads, how
-  an ED's IO's messages reach it, the way out and back, and the ILK's states. Not coded.
+  data: the person passes to the frontdesk by the router's policy, and what the policy reads is the
+  ILK's status in identity, with one more status ("registering"). Open: who writes that status, where
+  the router asks the rule, the way out by the ED's IO and back, the other statuses. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1751,6 +1752,22 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **Where it stops today:** the router asks no policy for a message with a destination. An ED's IO names its ED (`Destination::Unicast`), so its person's messages never reach the rule. And the frontdesk's answer goes back to the node that brought the message, the IO, which sends only for its `io.dst_node` (`may_make_it_send`).
   - A flag in a message can route that message. The person's later messages come from the IO, which writes no such flag: what keeps them at the frontdesk has to be read where the rule reads today, in identity's shared memory, by the person's ILK.
 - **Put to the operator (waiting), the flag:** the door's message begins it (the engine, when it refuses an action for a person not registered, sends a message the policy routes to the frontdesk, with the person's conversation), and a mark on the person's ILK in identity keeps it ("in registration": written by the frontdesk when it takes the case, cleared when it registers; the policy reads it as it reads the status). Mine: both, the message to begin and the mark to keep; the mark apart from the three statuses, so that those stay free to say how far the data is (the operator's frame), their own point. Then: how a marked person's messages from an ED's IO reach the policy; the way out by that IO; the way back to the ED with the order pending.
+
+**DECIDED by the operator (2026-12-22), the flag: the ILK's status in identity, with one more status, by the mechanism that is built.** Their words: *"si, este mecanismo existia en identity, creo que era en el estado.. mira lo que esta hecho porqeu quedo por alguna causa fuera del circuito, creo que el estado del ILK lo routeaba directo y el estado estaba guardado en identity, seria ver lo que esta y extenderlo, permitir un estado mas.. que sea "registra" o lo que quieras.. para que lo maneje OPA (agregando o cambiando la regla que tiene hoy), usando el mismo mecanismo extendido a esto, y el IO entra al ED, pero en la capacidad va directo al WF, de ahi cambia el estado en el ILK y routea a frontdesk directo al IO, luego el circuito se restituye porque frontdesk cambia el estado del ILK a completo .. creo que funciona asi pero hay que revisar detalles, lo principal, mira lo que esta hecho"*. So no mark apart from the status, as I had proposed: the status is the flag.
+
+- **What is built, read in the code (2026-12-22, 0.1.226); the operator remembers it right:**
+  - **The status is identity's, kept and shared.** A column of the ILK's row and a byte of its record in the shared memory: 0 `temporary`, 1 `partial`, 2 `complete` (`SHM_REG_STATUS_*`, src/bin/sy_identity.rs). Two writers: `ILK_PROVISION` makes a `temporary` (an IO, SY.cloud), `ILK_REGISTER` makes a `complete` (the frontdesk, an orchestrator for its nodes). No message sets a status by itself; nothing writes `partial`.
+  - **The status routes.** The router reads it in the shared memory by the message's `src_ilk` and asks the system policy (`route_to_frontdesk`, src/router/system_policy.rs; `frontdesk_route`, policy/system.rego): no ILK or `temporary` goes to the hive's frontdesk, before the operator's policy. The rule since 0.1.20 (2026-08-20), a hardcoded `if` moved into the policy.
+  - **The frontdesk ends it:** its `ILK_REGISTER` writes `complete`, and the next message is no longer forced.
+- **Why it is out of the circuit:** the router asks the rule only for a message it resolves (`Destination::Resolve`). Every IO that runs names its node: an ED's IO is given its ED's conscious at its birth (`io.dst_node`, the ED's notes §19, 2026-11-25; R7, 2026-12-01), and since 2026-12-03 an IO sends only for that node (A-421, so that no other node mails from an ED's mailbox). The old IOs' own gate left with them.
+- **What the operator's way extends, piece by piece:**
+  1. SY.identity: one more status, `registering` (a code 3; the router's two readings of the byte with it), and who may write it.
+  2. The policy: a rule for `registering`; what `temporary` does stays to say (today it is forced, for a resolved message).
+  3. The router: where the rule is asked. Today never for a message that names its node, which is every message of an ED's IO.
+  4. The IO skeleton: it sends what the frontdesk answers for a conversation of its own.
+  5. The door's engine: what it does when it refuses an action for a person not registered.
+  6. The frontdesk: its minimum (a name and a contact identity holds), and what the ED learns when it ends.
+- **Put to the operator (waiting), who writes `registering`:** (1) the door's engine asks SY.identity, a new writer there (identity checks the sender is a capability's door); no message to the frontdesk, whose chat begins at the person's next message, which the router brings; (2) the door sends a message the policy routes to the frontdesk, which writes the status as it takes the case; identity's writers stay as they are, and the frontdesk holds the conversation to write first. Mine: (2).
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
