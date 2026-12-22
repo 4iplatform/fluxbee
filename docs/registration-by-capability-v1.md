@@ -3,7 +3,8 @@
 > **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
 > day and its four details decided (§5.1 to §5.3). Stage 1 is live since 0.1.227 (2026-12-22): SY.identity, the
 > policy, the router (§5.1, §5.2) and the IO skeleton (§5.3). Nothing of it shows yet: nothing sends its two
-> messages before stage 2, which is not started. The talk, with the operator's
+> messages before stage 2. Stage 2's details were decided on 2026-12-22, one at a time (§6); its code is not
+started and waits for the operator's go. The talk, with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
@@ -247,11 +248,11 @@ stage 1. A message with no destination is asked as today, whoever sends it.
 
 ## 6. Details the build settles
 
-None is decided here; each is put to the operator at its stage.
+Each was put to the operator at its stage, never decided here.
 
 Stage 1's four were decided on 2026-12-22 and are written in §5.1 to §5.3: identity's two messages, a
 notice by a `registering` writer, the IO's wait for its copy, and the rule asked once across hives. Stage
-2's:
+2's nine, and one found beside the second, were decided on 2026-12-22 too:
 
 1. **Names. Decided 2026-12-22:** the action's field is `requires_registration: true` (in the
    capability's `request_actions`, beside `name` and `description`); the door's refusal is
@@ -312,7 +313,15 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    person not registered the door refuses with `PERSON_REQUIRED`, the code of detail 4, its text
    saying which case it is, and sends nothing to the frontdesk. A registered person passes: nobody has
    to be asked.
-8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
+8. **The registration's minimum for a person with no email. Decided 2026-12-22:** the frontdesk's chat
+   registers with the name the person confirms, and asks no email. The contact is the identifier
+   identity already holds for that person, whatever its type (a mail address, a Slack user, a phone), so
+   one who writes by Slack registers as one who writes by mail. One question: the name, or a yes to the
+   name the medium gave when it gave one; the answer is the confirmation, with no summary step. An
+   email or a phone the person gives unasked is kept as claimed, as today. The chat has one minimum
+   whatever started it (a capability's request, or an IO with no fixed destination the day one runs).
+   The handoff command (`complete_registration`, Fluxbee Cloud's `register_human`) is not touched: its
+   email is vouched by who sends it.
 9. **Word that comes back to the IO for a message the router took to the frontdesk.** The IO keeps what it
    sent to hear of it from the node it sent it to (`SentMemory::may_hear`): the frontdesk's word that it
    did not run it, or its error, is from another node and is not heard today, so nothing is sent again and
@@ -329,7 +338,7 @@ not from writing it.
 |---|---|---|
 | What | §5.1, §5.2, §5.3 | §5.4, §5.5, §5.6 |
 | Binaries | SY.identity, the router, the IO skeleton's nodes, both SDKs' readers | The WF engine, the AI runtime, SY.frontdesk.gov |
-| Size | About 800 to 1,100 lines with tests; as 0.1.225 | About 1,400 to 1,900 lines with tests; as 0.1.224 or more |
+| Size | About 800 to 1,100 lines with tests; as 0.1.225 | About 1,600 to 2,100 lines with tests (read again once its details were decided: the case's list of who asked, the runtime's word of a lost message, the chat's one question); the largest since 0.1.224 |
 | What a person sees | Nothing: no capability declares the field, nobody is `registering` | The whole of §2 |
 | Proven by tests | §3's table against the baked wasm; identity's rules with the new status; the IO's rule | The door's check; the held answer; the frontdesk's endings |
 | Its gate on 8.x | Nothing broke (the smoke, the standing EDs), and the router's new read measured on every message: it is on the path of all of them | §2 end to end by mail with a new contact and a capability of two actions made for the gate: the price, the refusal and its one message, both endings, a message to another ED meanwhile, the status in identity at each step, the times |
