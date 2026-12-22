@@ -103,8 +103,10 @@ no change required
   door before the WF runs; registered is the name the person confirms and the contact they write
   from, no new proof (data is gathered as the person gives it); the ED never asks a registration's
   data: the person passes to the frontdesk by the router's policy, and what the policy reads is the
-  ILK's status in identity, with one more status ("registering"). Open: who writes that status, where
-  the router asks the rule, the way out by the ED's IO and back, the other statuses. Not coded.
+  ILK's status in identity, with one more status ("registering"), written by the frontdesk when it
+  takes the message the door sends on its refusal. Open: the rule (which messages go to the
+  frontdesk, and where the router asks it), the way out by the ED's IO and back, the other statuses.
+  Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1768,6 +1770,17 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   5. The door's engine: what it does when it refuses an action for a person not registered.
   6. The frontdesk: its minimum (a name and a contact identity holds), and what the ED learns when it ends.
 - **Put to the operator (waiting), who writes `registering`:** (1) the door's engine asks SY.identity, a new writer there (identity checks the sender is a capability's door); no message to the frontdesk, whose chat begins at the person's next message, which the router brings; (2) the door sends a message the policy routes to the frontdesk, which writes the status as it takes the case; identity's writers stay as they are, and the frontdesk holds the conversation to write first. Mine: (2).
+
+**DECIDED by the operator (2026-12-22), who writes `registering`: the frontdesk, on the door's message.** Their words: *"si, la puerta manda el mensaje y el frontdesk escribe registering"*. The door's engine writes nothing in identity: a person's status is still written only by who registers.
+
+- **Read in the code for the next point (2026-12-22, 0.1.226):**
+  - **The door's message is routed by what is built, with no new flag.** The engine can send a message with no destination and a `src_ilk` (`ResolveDestination()`, `Meta.SrcIlk`, go/fluxbee-go-sdk/protocol.go). The router binds no `src_ilk` to its sender: it only follows a merged ILK (`canonicalize_src_ilk_and_status`). So a message of the door with the person's ILK and no destination meets the policy's rule (b) as it is (`temporary` goes to the frontdesk). Read in the code; never run from a door.
+  - **One frontdesk, on the motherbee** (`sy-frontdesk-gov.service`). Each hive's router takes its name from hive.yaml (`government.identity_frontdesk`; default `SY.frontdesk.gov@<its own hive>`). On 8.x the motherbee's and worker1's both name `SY.frontdesk.gov@motherbee` (read 14:37Z, that key alone): a forced route from an ED's hive crosses to the motherbee.
+  - **The frontdesk keys a case by the message's `src_ilk`** (`register_common_tools`, nodes/gov/ai-frontdesk-gov: "thread_id is conversational metadata only"): the door's message and what the person writes later land on one case.
+  - **The door reads no status today:** its reader of identity (`sdk.IlkFacts`, go/fluxbee-go-sdk/message_writer.go) carries type, name, virtual, works_for, work_role and tenant; the status is one field to add for the door's check.
+  - **A message that names its node** (`Destination::Unicast`, src/router/mod.rs ~1178) is delivered with no reading of identity. `read_identity_snapshot` copies the whole region and logs an INFO line at each resolve: asked for every message that carries an ILK, it is to be a read of one ILK.
+  - **For the build:** since the router binds no `src_ilk`, any node can send a message with a person's ILK and no destination. The frontdesk is to take the door's message only from a capability's door, checked in identity, as `frontdesk_handoff_sender_allowed` checks its senders today.
+- **Put to the operator (waiting), the rule (pieces 2 and 3 are one table):** what goes to the frontdesk, by who writes and whether the message names its node. No ILK: with no destination the frontdesk (today), naming its node delivered (today). `temporary`: with no destination the frontdesk (today; the way the door's message arrives), naming its node delivered (today; the ED attends a stranger, decided). `registering`: the frontdesk in both (new). `partial` / `complete`: the operator's policy, or delivered (today). One new behavior: the router asks the system rule for a message that names its node too, and a `registering` writer overrides the destination; the policy takes one more input (whether the message names its node), so the difference between `temporary` and `registering` is written in the policy. Its consequence: the status is the person's, so while it lasts everything they write, by any channel and to any ED, goes to the frontdesk. The other way, that the IO sends a `registering` person's message with no destination, puts a routing decision in the IO (against 2026-12-01). Mine: the table.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
