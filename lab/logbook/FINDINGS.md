@@ -118,7 +118,8 @@ no change required
   in its config, so the skeleton writes its channel with no login, and the design says an identifier is
   "proven by its node's login, and written when it connects". Seen on 8.x 2026-12-22 (`auth_failed`, and the
   address on the ED). Since 0.1.224 any address may be ordered, so one order with any password holds an
-  address in the whole installation. Pending, to talk with A-537: the skeleton's rule.
+  address in the whole installation. DECIDED 2026-12-22 (the operator), with A-537: one order in the skeleton,
+  logged in, channel written, `connected`. To build in 0.1.225.
 - A-538 🟡 A credential put again with the same value tells no node: SY.vault answers `changed: false`
   and sends no notice, so *"the same one saved again"* (A-441's way to say "try again", the skeleton's
   message, the Cloud contract) starts nothing. Seen on 8.x 2026-12-22 (a refused address, 183 s, no log
@@ -127,7 +128,8 @@ no change required
 - A-537 🟡 A connection's check records `connected` before identity answers on its channel: the IO says
   `connected` once its server took the login, and writes its channel a moment later. Seen on 8.x
   2026-12-22: the check read `connected` 1.1 s before identity refused the channel, and `cd_get` went on
-  saying so while the IO took and sent nothing. Pending: the skeleton's (to OK with the operator).
+  saying so while the IO took and sent nothing. DECIDED 2026-12-22 with A-539: `connected` is said once
+  identity took the channel. To build in 0.1.225.
 - A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
   and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
   code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
@@ -1346,6 +1348,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **In the code:** the skeleton writes its channel once its person is confirmed and the channel told its address (`watch_person`, nodes/io/skeleton/src/inbound.rs). A channel whose address is in its config tells it when its instance starts (`run_instance`, nodes/io/skeleton/src/control.rs: *"An address from the config is known now; another one, once the channel tells it"*), so io.email.imap's is written with no login (`Mailbox::address` answers its setting). Only a channel that learns its address by connecting, Slack's app, writes it after its login.
 - **What the design says:** docs/ich-and-identifiers-v1.md §4: *"The system's address is proven at the birth, since the system makes it. Any other (the customer's own mailbox, a Slack user) is proven by its node's login, and written when it connects."*
 - **What it does:** up to 0.1.223 a connection's address had to be its ED's own email, which Fluxbee Cloud had proven with a code. From 0.1.224 it is any address. One order with any address and any password makes that ED hold the address in the whole installation for as long as the connection lives: the mailbox's true holder is refused (`address_refused`, `ADDRESS_TAKEN`), a person's registration or a Cloud signup with that email is refused (`check_email_not_an_eds`), and whoever writes from it to any ED is read as that ED (`who_writes`). A mistyped address does the same by accident. No mail of anyone's is read or sent: the node never logs in.
+- **DECIDED 2026-12-22, the operator:** *"si, vamos con ese orden en el esqueleto"*. One order for every channel that logs in: (1) `connecting` until its server takes the login, nothing written in identity, a refused login is `auth_failed` and the ED holds nothing; (2) logged in, the skeleton writes its channel and its address on the ED; (3) `connected` only once identity took it, and `address_refused` if it refuses, never `connected` first. A node that proved its address keeps it through a later `auth_failed`. SY.deploy's check does not change. It closes A-537 too. To build in 0.1.225; the skeleton's doc (row 10, the connection's states) changes with it.
 - **Ways, the operator's to OK (the skeleton's rule):** the skeleton writes a channel after its first `connected` alone, the login being the proof, for an address from the config as for a told one. With A-537's way (`connected` is said once identity took the channel) the order is one: logged in, channel written, `connected`. A node that proved its address once keeps it while it lives, also through a later `auth_failed`.
 - **What that way does not cover:** the login proves a mailbox on the server the order names, not that the address is the customer's. An order naming a server of its own that takes any login still writes any address. A whole proof is a code the system itself sends to the address and the node reads; the decided rule is the login (docs/ich-and-identifiers-v1.md §5, 2026-12-19: *"proven by its node's login… None rests on Fluxbee Cloud's word alone"*). Told to the operator once; not built unless asked.
 - **Severity:** 🟡. Reachable by any tenant with one order since 0.1.224; nothing crosses between tenants but the refusals and the name. To ride 0.1.225 with A-537 if the operator OKs the rule.
