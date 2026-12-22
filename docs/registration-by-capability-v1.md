@@ -182,6 +182,12 @@ stage 1. A message with no destination is asked as today, whoever sends it.
   writes the status on the motherbee and the IO reads its own hive's shared memory, so the frontdesk's
   first message can arrive before the status does. The IO holds it and reads again, up to 10 s (the
   skeleton's wait for identity), then sends it; past that, it refuses it.
+- **Not written yet: two points are put to the operator first** (an IO's rule is never settled alone).
+  Read in the skeleton (0.1.226): it knows no frontdesk (`may_make_it_send` compares the sender with
+  `io.dst_node` and nothing else), and its index of conversations keeps thread ids, message ids and each
+  message's way back, with no ILK of who wrote. So: (1) where the IO learns the frontdesk's name, and (2)
+  how it knows the person a frontdesk's message is for. The leave is for a message in a conversation
+  alone: a `CONVERSATION_OPEN` stays the `io.dst_node`'s.
 
 ### 5.4 The capability's door (the WF engine)
 
@@ -233,6 +239,11 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
 6. **The person checked is who writes in the conversation,** not a third person the order may be for.
 7. **A conversation that takes no answer.**
 8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
+9. **Word that comes back to the IO for a message the router took to the frontdesk.** The IO keeps what it
+   sent to hear of it from the node it sent it to (`SentMemory::may_hear`): the frontdesk's word that it
+   did not run it, or its error, is from another node and is not heard today, so nothing is sent again and
+   the writer is told nothing. Found reading the skeleton for stage 1; nobody is `registering` before stage
+   2, so nothing meets it yet.
 
 ## 7. How it ships
 

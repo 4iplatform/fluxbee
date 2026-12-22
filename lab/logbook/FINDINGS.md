@@ -116,8 +116,13 @@ no change required
   THE TALK IS CLOSED (2026-12-22); its record is docs/registration-by-capability-v1.md, with the
   build in two stages and their sizes. STAGE 1 HAS THE OPERATOR'S GO (2026-12-22) and its four
   details are decided (two messages of identity's, the rule asked once by the router that takes the
-  message, a notice delivered to the ED, the IO waiting up to 10 s for its copy): ITS CODE IS BEING
-  WRITTEN on coa/a517-stage1. Stage 2 not started.
+  message, a notice delivered to the ED, the IO waiting up to 10 s for its copy). STAGE 1 IN BUILD on
+  coa/a517-stage1: SY.identity, the policy and the router are written; the IO skeleton's part waits
+  for two points put to the operator (where it learns the frontdesk's name, which person a
+  frontdesk's message is for). Not installed. Stage 2 not started.
+- A-546 🟢 Identity's shared memory has no index of its ILKs by id: a read of one ILK walks the live
+  entries. The router's new read (A-517 stage 1) does it for each message an IO node sends with a
+  person's ILK; trivial at 8.x's 54 ILKs, not at very many. Pending, low: an index when the volume asks.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1325,6 +1330,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-546 🟢 [SY.identity's shared memory, router] pending, low — The ILK table has no index by id: a read of one ILK walks the live entries
+
+**Found 2026-12-22 writing A-517's stage 1; read in the code.**
+
+- **What:** identity's region (`src/shm/mod.rs`) keeps its ILKs in one table with no lookup by id (the identifiers have theirs, the ILKs do not). `IdentityRegionReader::registration_status_of`, written for the router's rule, follows an alias and then walks the entries until it finds the active one, under the region's seqlock, with no copy.
+- **Who pays:** the router, once for each message an IO node sends with a person's ILK and a named destination (A-517's rule; no other message). Before stage 1 the router read identity only for a message with no destination, and copied the whole region for it.
+- **How much:** nothing to see at 8.x's 54 ILKs. The region holds 1,000,000 by default and more strangers than registered people are expected (the operator, 2026-12-22), so the walk grows with them. The router says its reads' count, mean and longest time in one line every ten minutes (`router read the registration status of who writes by a channel`): that line is the measure.
+- **The fix when the volume asks:** a table by id in the region (a layout change: `IDENTITY_VERSION`, the region made again). Not for now.
+
 ### A-545 🟢 [the AI runtime, the ED's tasks] pending, low — A task whose conversation takes no answer ends with "a promise not kept", whatever its turn did by its tools
 
 **Found 2026-12-22 in Laura Gate's journal during 0.1.226's gate; read in the code. Not of this release.**
@@ -1869,6 +1883,17 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 - **Put to the operator (waiting), the order:** (1) the IO waits for its copy: a message of the frontdesk for a person its copy does not read `registering` yet is held while the IO reads again, up to 10 s (the skeleton's wait for identity), then sent; past that, refused as any other sender's; (2) the IO refuses at once with a reason that says to try again, and the frontdesk sends again: a retry in an agent with no timers; (3) the frontdesk waits a fixed time before it writes: a guess about another hive's copy. Mine: (1). When the IO refuses after its wait (identity's stream to that hive down), the person is `registering` with no question asked: stage 2's detail (the frontdesk cancels and tells the ED).
 
 **DECIDED by the operator (2026-12-22), detail 4: the IO waits for its copy; stage 1's code begins.** Their words: *"si, el IO espera a su copia, arrancá con el código"*. A message of the frontdesk for a person the IO's copy does not read `registering` yet is held while the IO reads again, up to 10 s, then sent; past that, refused. Stage 1's four details are closed and written into the document (§5, §6).
+
+**STAGE 1'S BUILD (2026-12-22, branch `coa/a517-stage1`; not installed).** Written: SY.identity, the shared memory's read, the policy with both wasm, the router, the Rust SDK's reader, SY.cloud's mirror, and the reference docs. Not written: the IO skeleton's part.
+
+- **SY.identity:** the status `registering` (code 3 in the shared memory); `ILK_BEGIN_REGISTRATION` and `ILK_CANCEL_REGISTRATION {ilk_id}`, taken from `SY.frontdesk.gov@` (same hive) and the configured frontdesk, on the primary, answered `{status, ilk_id, changed, registration_status}`; refusals `ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_VIRTUAL`, `INVALID_REGISTRATION_STATUS`; `ILK_REGISTER` ends a `registering` person as a `temporary` one; eight rules read `registering` as not registered yet (`not_registered_yet`). Its writes go by `commit_ilk_changes` (the lifecycle's path writes `deleted_at` alone).
+- **The rule, found while writing it, and how I read it:** a person's ILK also rides as `meta.src_ilk` on messages other nodes send about them (SY.cognition's and SY.storage's answers copy the incoming message's; a node's config answers too). A rule on the status alone, for any message that names its node, would take those to the frontdesk. So the new clause holds only for a message an IO node sends (the router-stamped name) and that is no notice: decision 8's *"lo que escribe alguien"* is what the person's channel delivers. The policy's facts are `src_ilk_present`, `registration_status`, `dst_present`, `from_channel`, `notice`; its truth table is a test against the baked wasm. To be told to the operator.
+- **The router:** asks in `handle_message` alone (D2), reads one ILK's status in place (A-546), writes the frontdesk as the destination, notes `registering` in the trace, and says its reads' timing in one line every ten minutes. Identity is read for no other message that names its node. A region that cannot be read: delivered as addressed.
+- **Both wasm compiled again on the build box** (the Mac never compiles; `fb-check.sh` gained the mode `wasm` and `wasm <file>`): each fetched file's SHA-256 checked against the build box's.
+- **Deferred to stage 2:** the Go SDK's status field (the door reads it; no code ahead of its use).
+- **Fluxbee Cloud:** its lists can show `registration_status: "registering"` once someone is; nobody is before stage 2. Its page is not touched.
+- **The IO skeleton's part, NOT written: two points put to the operator** (an IO's rule is never settled alone). Read in the skeleton: `may_make_it_send` knows `io.dst_node` and no frontdesk; the index of conversations keeps thread ids, message ids and each message's way back, and no ILK. (1) Where the IO learns the frontdesk's name: the hive's file (`government.identity_frontdesk`, what the router and identity read; a node's config never, by R6's reason), or any node of the role `SY.frontdesk.gov`. (2) Which person a frontdesk's message is for: its `meta.dst_ilk` (what every answer carries), read `registering` in the IO's copy with D4's wait; or the index gains who wrote in each thread (a schema change: every node's index is emptied). The leave is for a message in a conversation alone, never a `CONVERSATION_OPEN`.
+- **Noted for stage 2 (the record's §6, detail 9):** the IO hears word of a message it sent only from the node it sent it to (`SentMemory::may_hear`), so the frontdesk's word for a message the router took to it (not run, an error) is not heard: nothing goes again and the writer is told nothing.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
