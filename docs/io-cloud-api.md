@@ -1761,6 +1761,9 @@ say, later:
   birth fails at `create_virtual_person` (below).
 - **A connection's address** another identity or another node holds: the registry refuses the
   channel when the connection's IO writes it, and the IO's status says `address_refused` (above).
+  A removed ED's own mailbox is one: its address stays that removed ED's (`ILK_DELETED` in the
+  status's `detail`) until the operator purges it, so an ED made again does not get its mailbox
+  back by itself (FINDINGS A-535).
 
 **The same `request_key` again**, with the same content:
 
