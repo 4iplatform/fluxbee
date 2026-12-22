@@ -45,10 +45,14 @@ CD de deploy con el paquete"*.
    as given: `pepita` makes `pepita@ed.fluxbee.ai`, `psosa` makes `psosa@ed.fluxbee.ai` (the operator: the
    logic stays in Cloud). The service decides whether it is free, as the owner of its domain. The address is
    the system's by construction, so Cloud proves nothing with a code.
-7. **When the ED is removed** (`cd_remove`), its mailbox is deleted with its mail, and its address stays held
-   by the installation that made it: only that installation can give it again (the same ED made again takes
-   back its retired ILK, and its address with it). Why: if Acme's `pepita@` went to an ED of Beta, the mail of
-   Acme's customers would reach Beta.
+7. **When the ED is removed** (`cd_remove`), its mailbox is deleted with its mail and its password's key, and
+   its name is free again (the operator, 2026-12-22, FINDINGS A-535 and A-540, built in 0.1.225, §9: *"sacar un
+   ED libera su nombre"*). The ED's person stays marked, with its history and with no address, so a new ED with
+   the name is born as any other, with no purge, and its mailbox is a new and empty one. On the mail server the
+   address stays held by the installation that made it, so no other installation takes it: Acme's `pepita@`
+   never goes to an ED of another installation. Within the installation a freed name is any tenant's (*"queda
+   libre para cualquier tenant, la regla es de Cloud"*): whom it is given to is Fluxbee Cloud's rule, and mail
+   sent to it reaches the ED that takes it. Nothing takes back a removed ED's ILK: a birth is a new person.
 8. **A customer's own mailbox** is one more mail connection (`email-imap`) with its own address, and when there
    is one, the ED writes first by it; otherwise by its Fluxbee mailbox, which is made in any case. Which one
    is the default may later be a function of Cloud's (the operator, 2026-12-21: *"primero cerremos el email
@@ -86,9 +90,12 @@ network, and who gives an installation its key when it is connected (in the lab,
    mailbox's `io.email.imap`, from the installation's configuration, with the credential assigned to it.
 5. The mailbox's node finds its credential, logs in and says so in its status.
 
-**A removal:** `cd_remove` of the ED retires its nodes, the mailbox's among them; SY.deploy asks SY.admin to
-delete the mailbox; the service deletes it and keeps the address held by the installation. The vault key
-stays, as every secret does: only Fluxbee Cloud deletes secrets, with a whole tenant.
+**A removal:** `cd_remove` of the ED retires its nodes, the mailbox's among them; SY.deploy marks the ED's
+person with the removal's reason, and identity frees every address it was born with; then SY.deploy asks
+SY.admin to delete the mailbox: the service deletes it and keeps the address held by the installation, and
+SY.admin deletes the mailbox's key from the tenant's vault (FINDINGS A-540). It is the one secret of a tenant
+the hive deletes on its own, since the hive made it for the mailbox this ends; every other is deleted by
+Fluxbee Cloud alone.
 
 **A customer's mailbox, later:** Fluxbee Cloud orders `email-imap` into the ED's grouping with the customer's
 server and password. Its node logs in and writes the address as an identifier of the ED. The ED writes first by
@@ -182,8 +189,11 @@ so CI builds and tests it, and out of every installation's package.
     (400), `MAILBOX_KEY_NOT_REGISTERED` and `MAILBOX_SERVICE_REFUSED` (502), and the retryable
     `MAILBOX_SERVICE_UNAVAILABLE`, `MAILBOX_PASSWORD_NOT_STORED` (a put that failed: the mailbox is deleted
     on the service first) and `VAULT_UNAVAILABLE`.
-  - `ed_mailbox_delete {tenant_id, address}`, SY.deploy's alone: `MAILBOX_NOT_FOUND` (404), `MAILBOX_NOT_YOURS`
-    (403), and the same codes for the key and the service.
+  - `ed_mailbox_delete {tenant_id, address, credential_key}`, SY.deploy's alone: the mailbox deleted on the
+    service, then, since 0.1.225, its key from the tenant's vault (§9). A mailbox the service holds no more is
+    done, and so is a key the vault holds no more: the answer says `mailbox_found` and `key_found`. Its codes:
+    `MAILBOX_NOT_YOURS` (403), the retryable `MAILBOX_KEY_NOT_DELETED` (the mailbox is deleted and its key is
+    not: the step is asked again), and the same codes for the service's key and the service.
 - **The package, `plain-ed` 7:** the blank `mailbox_name` (type `mailbox_name`: 1 to 64 of `[a-z0-9._-]`, the
   names the service makes) in place of `email`; a `mailbox` section that names that blank and the node; the
   node `mailbox` (io.email.imap, its middle name part `imap`, work role `channel`, named by its address:
@@ -200,8 +210,8 @@ so CI builds and tests it, and out of every installation's package.
   made by an earlier try); then the person, its document, its conscious, and the mailbox's IO with its key.
   A refusal SY.admin calls retryable is tried again; any other fails the ED there.
 - **SY.deploy's removal:** after the person's mark, `ed_mailbox_delete`, only when the ED's key holds a value
-  (a birth that failed at its make made no mailbox: the address may be another's); `MAILBOX_NOT_FOUND` is
-  done. The key stays.
+  (a birth that failed at its make made no mailbox: the address may be another's). Since 0.1.225 the mark
+  names the removal and the delete takes the key with the mailbox (§9).
 - **The mailbox IO's name** (the operator, 2026-12-21, FINDINGS A-516; R8 of
   [io-skeleton-v1](io/io-skeleton-v1.md)): the system mailbox is no special mailbox, so its IO is named as any
   mailbox's, by its whole address after the short id, the domain after a `_`, in lowercase, each character a
@@ -220,34 +230,49 @@ so CI builds and tests it, and out of every installation's package.
   it. It has its route now, `GET /ed-mailbox/status`, as every read of Archi's: the operator's API, the
   catalog's pattern and example, and Archi's translation. The make and the delete keep none.
 
+## 9. An ED's removal, as built (0.1.225)
+
+FINDINGS A-535 and A-540, seen on 8.x after 0.1.224's gate: a removed ED's person, marked, kept the address it
+was born with until the operator purged it, so a new ED with that mailbox name failed at
+`create_virtual_person` with `ILK_DELETED`, after the service had made the mailbox again; and each removed ED
+left its mailbox's key in its tenant's vault for good. The operator's four decisions (2026-12-22):
+
+1. *"sacar un ED libera su nombre"*: an ED's removal frees its mailbox name.
+2. *"queda libre para cualquier tenant, la regla es de Cloud"*: a freed name is any order's of the
+   installation, as the mail service gives it. A tenant grants no permission
+   ([ilk-tenant-model-v1](ilk-tenant-model-v1.md)), so nothing holds a name for the tenant that had it.
+3. *"el borrado libera toda dirección con la que nació"*: what the birth wrote, the removal takes back, the
+   email of an ED of `plain-ed` 6 (a customer's mailbox) too.
+4. The removal deletes the mailbox's key, its last step.
+
+A refusal at the order was not at hand: SY.deploy reads no address in identity
+([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §5, point 6).
+
+- **SY.identity:** `ILK_DELETE` takes the reason `ed_removed`, from the operator's SY.admin alone (its exact
+  name, as the ED's birth is) and for an ED's person alone (`INVALID_REQUEST` for any other ILK). The mark then
+  clears every identifier the person's record holds, which is the email it was born with: an address one of
+  its IO nodes wrote went with that node already (ich-and-identifiers-v1 §11.2.1). The record is written
+  whole, to the database and to the replicas, and the answer counts them (`freed_identifiers`). The person
+  stays marked, never purged; restored (`restore_ilk`), it comes back with no address. It is the removal's
+  step, not any mark's: a delete with no reason (the operator's, Fluxbee Cloud's) keeps the addresses reserved
+  until the purge, as before; and the removal of an ED marked so before frees them too, its reason then
+  `ed_removed`.
+- **SY.admin:** `delete_ilk` relays a `reason` for SY.deploy alone (`INVALID_REQUEST` from the operator's API,
+  Archi's executor or any other node). `ed_mailbox_delete` takes `credential_key`, an ED's mailbox key and no
+  other, and deletes it after the mailbox.
+- **SY.deploy:** the person's mark goes with the reason, sent whether the shared memory holds the person or
+  not (one marked before is out of it); an ILK identity holds no more is done. The mailbox and its key go
+  last. A removal tried again after the key went has nothing left to delete: the key is what says a mailbox
+  was made.
+- **What stays as it was:** each node's ILK is marked, never purged; the purge is the operator's; a
+  connection's removal alone frees nothing of the ED's (its IO's address goes with its node).
+
 ## 6. Open
 
 - The keys' issuer when an installation is connected (Cloud, or the operator).
 - Mutual TLS, when the service leaves the internal network.
 - A default mailbox or a choice by capability, when an ED has two: maybe a function of Cloud's.
 - The IO.email.server (§1.2), which keeps the server.
-- **An ED made again with its mailbox name (FINDINGS A-535, seen on 8.x after 0.1.224's gate):** §1's point 7 says
-  the same ED made again takes back its retired ILK, and its address with it. As built, nothing makes the
-  same ED again: a birth is a new person. The removed ED's person, marked, keeps the address in identity
-  until it is purged, so a new ED with that mailbox name fails at `create_virtual_person` with `ILK_DELETED`, after
-  the service made the mailbox again (a held address is its own installation's to give); `cd_remove` of that
-  birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. What the
-  marked person keeps is the address it was born with alone: an address a connection's IO wrote goes with its
-  node ([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §11.2.1; seen on 8.x 2026-12-22), so a customer's
-  mailbox is free once its ED is removed, but for an ED of `plain-ed` 6, born with it as its email.
-  **Decided 2026-12-22 by the operator, not built (to ride 0.1.225):** (1) *"sacar un ED libera su nombre"*: an
-  ED's removal frees its mailbox name; its person stays marked, with its history and no address, and a new ED
-  with the name is born as any other, with a new and empty mailbox. §1's point 7 changes with it: nothing takes
-  back a retired ILK. (2) *"queda libre para cualquier tenant, la regla es de Cloud"*: a freed name is any
-  order's of the installation, as the mail service gives it; no hold by tenant, which grants no permission
-  ([ilk-tenant-model-v1](ilk-tenant-model-v1.md)); whom a name is given to is Fluxbee Cloud's rule, and mail
-  sent to a freed name reaches the ED that takes it. (3) *"el borrado libera toda dirección con la que
-  nació"*: what the birth wrote, the removal takes back, the email of an ED of `plain-ed` 6 too; it is the
-  removal's step, not any mark's. (4) The removal deletes the mailbox's key from the vault, its last step
-  (FINDINGS A-540; §3 says today that the key stays). What was talked before them:
-  left so with §1's point 7 corrected, the address freed at the removal, or the removed ED's person
-  taken back. A refusal at the order is not at hand: SY.deploy reads no address in identity
-  (docs/ich-and-identifiers-v1.md §5, point 6).
 - **A make cut in the middle:** if SY.admin stops after the service made the mailbox and before the vault
   holds its password, the next try finds the address `TAKEN` and the ED fails; its removal deletes no mailbox
   (its key holds no value), so the mailbox stays on the server, active, until it is deleted there by hand.

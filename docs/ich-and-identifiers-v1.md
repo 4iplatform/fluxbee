@@ -245,6 +245,20 @@ written when it is proven.** The system's address is proven at the birth, since 
 (the customer's own mailbox, a Slack user) is proven by its node's login, and written when it connects. None
 rests on Fluxbee Cloud's word alone. Until A-516 is built, the address goes on coming from Cloud as today.
 
+**As built, the rule held from 0.1.225 on** (FINDINGS A-539, A-537; [io-skeleton-v1](io/io-skeleton-v1.md) row
+10). Before it, a channel whose address came in its config (a mailbox) was written as soon as its node
+started, so an order with a wrong password took the address, and whoever wrote from it to any ED was read as
+that ED. The skeleton now keeps one order for every channel that logs in: `connecting` until its server took
+the login; then the channel and its address written on the ED; `connected` only once SY.identity holds them,
+and a refusal goes straight to `address_refused`. A refused login writes nothing. Its limit: a login proves a
+mailbox on the server the order names, not that the address is the customer's; whoever runs a mail server of
+their own can still name another's address. The whole proof is a code mailed to the address, not built.
+
+**What a removed ED keeps** (0.1.225, FINDINGS A-535; [ed-system-mailbox-v1](ed-system-mailbox-v1.md) §9):
+nothing it identified. Each address one of its IO nodes wrote goes with that node (point 7), and the email it
+was born with goes at its removal: SY.deploy marks the ED's person with the reason `ed_removed`, and
+SY.identity clears every identifier the record still holds. The person stays marked, with its history.
+
 ## 6. A message
 
 ### 6.1 Who wrote, and by where

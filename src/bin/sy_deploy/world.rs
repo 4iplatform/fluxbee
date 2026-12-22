@@ -153,7 +153,8 @@ pub mod fake {
         /// The ILKs identity holds marked (a retire's, a delete's): out of the SHM, keeping their
         /// names and relations until a restore takes them back; a purge removes them.
         pub marked: BTreeMap<String, IlkView>,
-        /// The identifiers identity holds, a marked ILK's too: it keeps them until a purge.
+        /// The identifiers identity holds, a marked ILK's too: it keeps them until a purge, or,
+        /// an ED's person's, until its removal's mark (`ed_removed`).
         pub identifiers: Vec<FakeIdentifier>,
         pub tenants: BTreeMap<String, String>,
         pub workers: Vec<HiveRoom>,
@@ -265,6 +266,11 @@ pub mod fake {
             })
         }
     }
+
+    /// What an IO on the skeleton says of its connection while its server took its login and
+    /// identity does not hold its channel yet (`LOGGED_IN_NOT_WRITTEN` in the skeleton's control).
+    pub const LOGGED_IN_NOT_WRITTEN: &str =
+        "its server took the login; identity has not taken the node's channel yet";
 
     pub const TENANT: &str = "tnt:43d576a3-d712-4d91-9245-5d5463dd693e";
     pub const OTHER_TENANT: &str = "tnt:11111111-1111-4111-8111-111111111111";
@@ -651,12 +657,25 @@ pub mod fake {
                         }));
                     }
                     let mut extensions = serde_json::Map::new();
+                    let person = state.person_status(&node);
                     if let Some(script) = state.connection_script.get_mut(&node.runtime) {
-                        let connection = if script.len() > 1 {
+                        let mut connection = if script.len() > 1 {
                             script.remove(0)
                         } else {
                             script.first().cloned().unwrap_or(Value::Null)
                         };
+                        // As the IO skeleton (docs/io/io-skeleton-v1.md row 10, FINDINGS A-537):
+                        // an IO that works for a person writes its channel on it once its server
+                        // took its login and identity confirms the person, and says `connected`
+                        // only then; until then it connects still.
+                        let unwritten = connection["state"] == "connected"
+                            && person
+                                .as_ref()
+                                .is_some_and(|person| person["confirmed"] != json!(true));
+                        if unwritten {
+                            connection =
+                                json!({"state": "connecting", "detail": LOGGED_IN_NOT_WRITTEN});
+                        }
                         if !connection.is_null() {
                             extensions.insert("connection".to_string(), connection);
                         }
@@ -666,7 +685,7 @@ pub mod fake {
                     let waiting = extensions
                         .get("connection")
                         .is_some_and(|connection| connection["state"] == "waiting_credential");
-                    if let Some(person) = state.person_status(&node).filter(|_| !waiting) {
+                    if let Some(person) = person.filter(|_| !waiting) {
                         extensions.insert("person_ilk".to_string(), person);
                     }
                     if !extensions.is_empty() {
@@ -937,22 +956,56 @@ pub mod fake {
                         json!({"status": "ok", "address": address, "credential_key": key}),
                     )
                 }
+                // As SY.admin's delete (FINDINGS A-540): the mailbox off the server, then its
+                // password's key out of the tenant's vault; one the server holds no more, or a key
+                // the vault holds no more, is done, and the answer says what it found of each. The
+                // key is an ED's mailbox key, and no other.
                 "ed_mailbox_delete" => {
                     let address = text("address");
-                    match state.mailboxes.remove(&address) {
-                        Some(_) => AdminOutcome::Ok(json!({"status": "ok", "address": address})),
-                        None => refused("MAILBOX_NOT_FOUND"),
+                    let key = text("credential_key");
+                    if !key.starts_with(fluxbee_sdk::vault::ED_MAILBOX_KEY_PREFIX) {
+                        return refused("INVALID_REQUEST");
                     }
+                    let mailbox_found = state.mailboxes.remove(&address).is_some();
+                    let key_found = state.secrets.remove(&key).is_some();
+                    state.reserved.remove(&key);
+                    AdminOutcome::Ok(json!({
+                        "status": "ok",
+                        "address": address,
+                        "deleted": true,
+                        "mailbox_found": mailbox_found,
+                        "credential_key": key,
+                        "key_found": key_found,
+                    }))
                 }
+                // As SY.identity's ILK_DELETE: a mark, and one marked already is done. With the
+                // reason `ed_removed`, an ED's removal (FINDINGS A-535), which is an ED's person's
+                // alone: the mark frees every address the person holds, one marked before too.
                 "delete_ilk" => {
                     let ilk_id = text("ilk_id");
-                    if state.mark(&ilk_id) {
-                        AdminOutcome::Ok(json!({"status": "ok", "already_deleted": false}))
-                    } else if state.marked.contains_key(&ilk_id) {
-                        AdminOutcome::Ok(json!({"status": "ok", "already_deleted": true}))
-                    } else {
-                        refused("ILK_NOT_FOUND")
+                    let ed_removed = match params.get("reason").map(Value::as_str) {
+                        None => false,
+                        Some(Some("ed_removed")) => true,
+                        Some(_) => return refused("INVALID_REQUEST"),
+                    };
+                    let held = state
+                        .ilks
+                        .get(&ilk_id)
+                        .or_else(|| state.marked.get(&ilk_id));
+                    let Some(is_virtual) = held.map(|ilk| ilk.is_virtual) else {
+                        return refused("ILK_NOT_FOUND");
+                    };
+                    if ed_removed && !is_virtual {
+                        return refused("INVALID_REQUEST");
                     }
+                    let already_deleted = !state.mark(&ilk_id);
+                    let mut answer = json!({"status": "ok", "already_deleted": already_deleted});
+                    if ed_removed {
+                        let before = state.identifiers.len();
+                        state.identifiers.retain(|held| held.ilk_id != ilk_id);
+                        answer["freed_identifiers"] = json!(before - state.identifiers.len());
+                    }
+                    AdminOutcome::Ok(answer)
                 }
                 other => refused(&format!("UNEXPECTED_{other}")),
             }

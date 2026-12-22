@@ -565,8 +565,10 @@ struct IlkDeleteRequest {
     /// ILK_DELETE only: why the ILK is marked. Absent: `direct`, as every delete before it.
     /// `node_retired` (`DELETED_REASON_NODE_RETIRED`) marks the ILK of a node the orchestrator's
     /// retire mode took down (docs/digital-executive-v1-stage-2.md §9); only a `SY.orchestrator@`
-    /// sends it (`authorize_delete_reason`), and no other value is taken. ILK_RESTORE and ILK_PURGE
-    /// take none.
+    /// sends it. `ed_removed` (`DELETED_REASON_ED_REMOVED`) marks an ED's person at its
+    /// deployment's removal and frees its addresses (docs/ed-system-mailbox-v1.md §1, point 7);
+    /// only the operator's SY.admin sends it, for SY.deploy (`authorize_delete_reason`). No other
+    /// value is taken. ILK_RESTORE and ILK_PURGE take none.
     #[serde(default)]
     reason: Option<String>,
 }
@@ -862,12 +864,17 @@ const RETIRED_REASON_HIVE: &str = "retired: hive";
 /// mark like `direct`, never a purge; it does not start with `RETIRED_REASON_PREFIX`, which is a
 /// system ILK's.
 const DELETED_REASON_NODE_RETIRED: &str = "node_retired";
+/// An ED's person marked by its deployment's removal (docs/ed-system-mailbox-v1.md §1, point 7;
+/// FINDINGS A-535): the mark that frees its addresses (`free_removed_ed_addresses`). A `direct`
+/// mark of the same person keeps them reserved until its purge, as any person's.
+const DELETED_REASON_ED_REMOVED: &str = "ed_removed";
 /// identity_ilks.deleted_reason is a VARCHAR(16) (migration v2).
 const DELETED_REASON_MAX_LEN: usize = 16;
 const _: () = assert!(
     RETIRED_REASON_NODE.len() <= DELETED_REASON_MAX_LEN
         && RETIRED_REASON_HIVE.len() <= DELETED_REASON_MAX_LEN
         && DELETED_REASON_NODE_RETIRED.len() <= DELETED_REASON_MAX_LEN
+        && DELETED_REASON_ED_REMOVED.len() <= DELETED_REASON_MAX_LEN
 );
 
 /// Everything a lifecycle op (mark / restore / purge, ilk or tenant) changed, so the handler
@@ -881,9 +888,10 @@ struct LifecycleChanges {
     /// records -> IlkUpsert; their rows go with the tenant's)
     trimmed_ilks: Vec<IlkRecord>,
     /// ILKs that lost a channel when its node's ILK was marked (docs/ich-and-identifiers-v1.md
-    /// §11.2.1): full records, written whole, so the rows of the channels and identifiers that
-    /// went go too -> IlkUpsert. A marked ILK that held its node's own channel is here and in
-    /// `ilks`.
+    /// §11.2.1), and an ED's person that lost its addresses at its removal
+    /// (`free_removed_ed_addresses`): full records, written whole, so the rows of the channels
+    /// and identifiers that went go too -> IlkUpsert. A marked ILK that held its node's own
+    /// channel, and a removed ED's person, are here and in `ilks`.
     unchanneled_ilks: Vec<IlkRecord>,
     /// The channels that ended, for the answer.
     ended_channels: Vec<EndedChannel>,
@@ -4620,6 +4628,11 @@ impl IdentityStore {
     /// `INVALID_REQUEST`. A node's ILK takes its channels with it (`mark_ilk_into`): the answer
     /// names them in `ended_channels` when any ended, and a restore brings none back, for the
     /// node writes its channel again when it connects.
+    ///
+    /// With `reason: "ed_removed"`, an ED's removal, which only the operator's SY.admin sends: the
+    /// ILK is an ED's person (`INVALID_REQUEST` for any other), and the mark frees its addresses
+    /// (`free_removed_ed_addresses`), also of one marked before; the answer counts them in
+    /// `freed_identifiers`.
     fn delete_ilk(
         &mut self,
         req: IlkDeleteRequest,
@@ -4629,14 +4642,22 @@ impl IdentityStore {
         let reason = match req.reason.as_deref() {
             None => DELETED_REASON_DIRECT,
             Some(reason) if reason == DELETED_REASON_NODE_RETIRED => DELETED_REASON_NODE_RETIRED,
+            Some(reason) if reason == DELETED_REASON_ED_REMOVED => DELETED_REASON_ED_REMOVED,
             Some(_) => {
                 return Err(lifecycle_error(
                     "INVALID_REQUEST",
-                    "reason takes only node_retired, or is left out",
+                    "reason takes only node_retired or ed_removed, or is left out",
                 ))
             }
         };
-        self.check_ilk_markable(&req.ilk_id)?;
+        let ed_removed = reason == DELETED_REASON_ED_REMOVED;
+        let entry = self.check_ilk_markable(&req.ilk_id)?;
+        if ed_removed && !entry.is_virtual {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "reason ed_removed marks an ED's person, and no other ILK",
+            ));
+        }
         self.check_ilk_tenant_scope(&req)?;
         let mut changes = LifecycleChanges::default();
         let already_deleted = !self.mark_ilk_into(&req.ilk_id, reason, now_ms, &mut changes);
@@ -4646,10 +4667,50 @@ impl IdentityStore {
             "state": "deleted",
             "already_deleted": already_deleted,
         });
+        if ed_removed {
+            answer["freed_identifiers"] =
+                json!(self.free_removed_ed_addresses(&req.ilk_id, &mut changes));
+        }
         if !changes.ended_channels.is_empty() {
             answer["ended_channels"] = ended_channels_json(&changes.ended_channels);
         }
         Ok((answer, changes))
+    }
+
+    /// An ED's removal frees every address its person holds (docs/ed-system-mailbox-v1.md §1,
+    /// point 7; FINDINGS A-535): the email it was born with, and any other its record still names
+    /// (the ones its nodes wrote went with each node, `end_channels_on`). The person stays marked,
+    /// with its history and no address, so a new ED is born with the name and no purge; restored,
+    /// it comes back with none. It is the removal's step, not any mark's: a `direct` mark keeps
+    /// them reserved, and the removal of an ED marked so before frees them too, its reason then
+    /// `ed_removed` and its mark's time the first one. `ilk_id` is a marked ED's person
+    /// (`delete_ilk`). How many identifiers went: the record is written whole when any did, or
+    /// when its reason changed.
+    fn free_removed_ed_addresses(&mut self, ilk_id: &str, changes: &mut LifecycleChanges) -> usize {
+        let Some(entry) = self.ilks.get_mut(ilk_id) else {
+            return 0;
+        };
+        let freed = entry.identifiers.len();
+        let reason_stands = entry.deleted_reason.as_deref() == Some(DELETED_REASON_ED_REMOVED);
+        if freed == 0 && reason_stands {
+            return 0;
+        }
+        entry.identifiers.clear();
+        entry.deleted_reason = Some(DELETED_REASON_ED_REMOVED.to_string());
+        let record = entry.clone();
+        // A marked ILK is out of the lookup already (`mark_ilk_unchecked`); the record's own
+        // identifiers were what kept them reserved (`check_identifier_free`).
+        self.identifier_lookup
+            .retain(|_, mapped_ilk| mapped_ilk != ilk_id);
+        changes
+            .unchanneled_ilks
+            .retain(|held| held.ilk_id != ilk_id);
+        changes.unchanneled_ilks.push(record.clone());
+        match changes.ilks.iter_mut().find(|held| held.ilk_id == ilk_id) {
+            Some(marked) => *marked = record,
+            None => changes.ilks.push(record),
+        }
+        freed
     }
 
     /// ILK_RESTORE: un-mark. A person also comes back while their tenant is marked, still charged
@@ -6780,7 +6841,7 @@ impl IdentityRuntime {
                 action,
                 trace_id = %trace_id,
                 src_l2_name = src_l2_name.unwrap_or("<unknown>"),
-                "identity refused a delete reason from a sender other than an orchestrator"
+                "identity refused a delete reason from a sender that may not give it"
             );
             send_system_response(sender, msg, response_name(action), payload).await?;
             return Ok(Vec::new());
@@ -10742,28 +10803,39 @@ fn unauthorized_identity_source_payload(
 /// An ILK that does not exist passes, and its handler answers as before (`ILK_NOT_FOUND`); an id
 /// in another spelling than the canonical one names none of its nodes. Every other caller passes:
 /// the table in `IdentityRuntime::new` already admitted it.
-/// ILK_DELETE's `reason` is the orchestrator's alone (docs/digital-executive-v1-stage-2.md §9): its
-/// retire mode marks a node's ILK `node_retired`. From any other sender a request that names
-/// `reason` at all is refused with `INVALID_REQUEST`, so an operator's or SY.admin's delete stays
-/// `direct`. Its value is `delete_ilk`'s to check.
+/// ILK_DELETE's `reason` has two senders, each with its own value. `ed_removed`, an ED's removal
+/// (docs/ed-system-mailbox-v1.md §1, point 7; FINDINGS A-535): the operator's SY.admin by its exact
+/// name, as the ED's birth is (`MSG_ILK_CREATE_VIRTUAL`), which relays it for SY.deploy alone. Any
+/// other value: an orchestrator's (docs/digital-executive-v1-stage-2.md §9), whose retire mode
+/// marks a node's ILK `node_retired`; the value is `delete_ilk`'s to check. From any other sender
+/// a request that names `reason` at all is refused with `INVALID_REQUEST`, so an operator's or
+/// Fluxbee Cloud's delete stays `direct`.
 fn authorize_delete_reason(
     action: &str,
     payload: &Value,
     src_l2_name: Option<&str>,
 ) -> Result<(), Value> {
-    if action != MSG_ILK_DELETE || payload.get("reason").is_none() {
+    if action != MSG_ILK_DELETE {
         return Ok(());
     }
-    let from_an_orchestrator = src_l2_name
-        .map(str::trim)
-        .and_then(|caller| caller.strip_prefix("SY.orchestrator@"))
-        .is_some_and(|hive| !hive.is_empty());
-    if from_an_orchestrator {
+    let Some(reason) = payload.get("reason") else {
+        return Ok(());
+    };
+    let caller = src_l2_name.map(str::trim);
+    let allowed = if reason.as_str() == Some(DELETED_REASON_ED_REMOVED) {
+        caller.is_some_and(|caller| caller == format!("SY.admin@{PRIMARY_HIVE_ID}"))
+    } else {
+        caller
+            .and_then(|caller| caller.strip_prefix("SY.orchestrator@"))
+            .is_some_and(|hive| !hive.is_empty())
+    };
+    if allowed {
         return Ok(());
     }
     Err(error_payload(
         "INVALID_REQUEST",
-        "ILK_DELETE takes reason from SY.orchestrator@<hive> only",
+        "ILK_DELETE takes the reason ed_removed from the operator's SY.admin only, and any other \
+         from SY.orchestrator@<hive> only",
     ))
 }
 
@@ -24336,6 +24408,168 @@ mod tests {
         assert_eq!(store.ilks, ilks);
         store.purge_ilk(lc_ilk(ED2_LAURA)).expect("Laura purged");
         ed4_create(&mut store, SC_OTHER, "Ana", None, Some(ED4_EMAIL)).expect("free again");
+    }
+
+    /// An ED's removal frees its addresses (docs/ed-system-mailbox-v1.md §1, point 7; FINDINGS
+    /// A-535): the mark with `ed_removed` leaves the person marked and holding none, written
+    /// whole for the database and the replicas, so a new ED of any tenant is born with the email
+    /// and no purge. Asked again it changes nothing; restored, the person comes back with no
+    /// address and takes none from its new holder.
+    #[test]
+    fn an_eds_removal_frees_its_addresses() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("Laura");
+        let born = ed4_key("email", ED4_EMAIL);
+
+        let (ok, changes) = store
+            .delete_ilk(nr_delete(ED2_LAURA, Some("ed_removed")), 5)
+            .expect("Laura removed");
+        assert_eq!(ok["state"], json!("deleted"));
+        assert_eq!(ok["already_deleted"], json!(false));
+        assert_eq!(ok["freed_identifiers"], json!(1));
+        let record = store.ilks[ED2_LAURA].clone();
+        assert_eq!(record.deleted_at_ms, Some(5));
+        assert_eq!(
+            record.deleted_reason.as_deref(),
+            Some(DELETED_REASON_ED_REMOVED)
+        );
+        assert!(record.identifiers.is_empty());
+        assert_eq!(
+            identification_str(&record.identification, "display_name"),
+            Some("Laura")
+        );
+        assert_eq!(changes.ilks, vec![record.clone()]);
+        assert_eq!(changes.unchanneled_ilks, vec![record]);
+        assert!(changes.purged_ilks.is_empty());
+        assert_eq!(store.identifier_lookup.get(&born), None);
+        assert_eq!(
+            store.check_identifier_free("email", ED4_EMAIL, None),
+            Ok(())
+        );
+
+        // Asked again: nothing changes.
+        let ilks = store.ilks.clone();
+        let (again, changes) = store
+            .delete_ilk(nr_delete(ED2_LAURA, Some("ed_removed")), 9)
+            .expect("again");
+        assert_eq!(again["already_deleted"], json!(true));
+        assert_eq!(again["freed_identifiers"], json!(0));
+        assert!(changes.ilks.is_empty() && changes.unchanneled_ilks.is_empty());
+        assert_eq!(store.ilks, ilks);
+
+        // The freed email is any tenant's: a new ED is born with it, and no purge.
+        let (ana, created) = ed4_create(&mut store, SC_OTHER, "Ana", None, Some(ED4_EMAIL))
+            .expect("a new ED with the freed email");
+        assert!(created);
+        let ana = ana["ilk_id"].as_str().expect("ilk_id").to_string();
+        assert_eq!(store.identifier_lookup.get(&born), Some(&ana));
+
+        // Restored, the removed ED's person holds no address and takes none back.
+        store.restore_ilk(lc_ilk(ED2_LAURA)).expect("restored");
+        assert!(store.ilks[ED2_LAURA].identifiers.is_empty());
+        assert_eq!(store.ilks[ED2_LAURA].deleted_reason, None);
+        assert_eq!(store.identifier_lookup.get(&born), Some(&ana));
+    }
+
+    /// The removal of an ED marked before it frees its addresses too: a `direct` mark keeps them
+    /// reserved, as any person's, and the removal's takes them off; the record's reason is the
+    /// removal's then, its mark's time the first one.
+    #[test]
+    fn an_ed_marked_before_its_removal_is_freed_by_it() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("Laura");
+        let (ok, _) = store
+            .delete_ilk(lc_ilk(ED2_LAURA), 5)
+            .expect("Laura marked by hand");
+        assert!(ok.get("freed_identifiers").is_none());
+        assert_eq!(store.ilks[ED2_LAURA].identifiers.len(), 1);
+        let err = ed4_create(&mut store, SC_OTHER, "Ana", None, Some(ED4_EMAIL))
+            .expect_err("reserved by the mark");
+        assert_eq!(ed_refusal(err).0, "ILK_DELETED");
+
+        let (ok, changes) = store
+            .delete_ilk(nr_delete(ED2_LAURA, Some("ed_removed")), 9)
+            .expect("Laura's removal");
+        assert_eq!(ok["already_deleted"], json!(true));
+        assert_eq!(ok["freed_identifiers"], json!(1));
+        let record = store.ilks[ED2_LAURA].clone();
+        assert_eq!(record.deleted_at_ms, Some(5));
+        assert_eq!(
+            record.deleted_reason.as_deref(),
+            Some(DELETED_REASON_ED_REMOVED)
+        );
+        assert!(record.identifiers.is_empty());
+        assert_eq!(changes.ilks, vec![record.clone()]);
+        assert_eq!(changes.unchanneled_ilks, vec![record]);
+        ed4_create(&mut store, SC_OTHER, "Ana", None, Some(ED4_EMAIL)).expect("free again");
+    }
+
+    /// `ed_removed` marks an ED's person and no other ILK: a person who is not virtual and a node
+    /// are refused, and nothing changes.
+    #[test]
+    fn ed_removed_marks_an_eds_person_alone() {
+        let mut store = sc_store();
+        let kim = rg_provision(&mut store, SC_OTHER, "slack", "U5");
+        rg_register(
+            &mut store,
+            &kim,
+            SC_OTHER,
+            json!({"display_name": "Kim", "email": "kim@acme.example"}),
+        )
+        .expect("Kim");
+        let node = ed2_node(&mut store, "AI.kim@worker1", SC_OTHER);
+        let ilks = store.ilks.clone();
+        let lookup = store.identifier_lookup.clone();
+        for ilk_id in [&kim, &node] {
+            let err = store
+                .delete_ilk(nr_delete(ilk_id, Some("ed_removed")), 5)
+                .expect_err("no ED's person");
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, "INVALID_REQUEST", "{ilk_id}");
+            assert!(detail.contains("an ED's person"), "{detail}");
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.identifier_lookup, lookup);
+    }
+
+    /// `ed_removed` comes from the operator's SY.admin alone, by its exact name, as the ED's birth
+    /// does; an orchestrator, another hive's SY.admin and Fluxbee Cloud's door are refused.
+    #[test]
+    fn only_the_operators_admin_names_an_eds_removal() {
+        let removal = json!({"ilk_id": ED2_LAURA, "reason": "ed_removed"});
+        assert!(authorize_delete_reason(MSG_ILK_DELETE, &removal, Some(TEST_ADMIN)).is_ok());
+        for caller in [
+            None,
+            Some("SY.admin@worker1"),
+            Some("SY.admin@"),
+            Some("SY.orchestrator@motherbee"),
+            Some("SY.orchestrator@worker1"),
+            Some("SY.deploy@motherbee"),
+            Some("SY.cloud@motherbee"),
+            Some("SY.architect@motherbee"),
+        ] {
+            let refusal = authorize_delete_reason(MSG_ILK_DELETE, &removal, caller)
+                .expect_err("not the operator's SY.admin");
+            assert_eq!(
+                refusal["error_code"],
+                json!("INVALID_REQUEST"),
+                "{caller:?}"
+            );
+        }
     }
 
     /// The same ED asked for again with its id answers the same when its email is the same, in

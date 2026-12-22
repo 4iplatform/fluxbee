@@ -687,8 +687,9 @@ pub const CLOUD_RESERVED_VAULT_KEY_PREFIXES: &[&str] = &[
 /// The vault namespace of the EDs' system mailboxes' passwords (docs/ed-system-mailbox-v1.md §3):
 /// one key per ED, `ed_mailbox:<the ED's short id>`, in the ED's tenant, resource type `imap`,
 /// assigned to the ED's mailbox IO alone. SY.deploy names it at the order, SY.admin fills it at the
-/// birth's first step; Cloud may never write one ([`CLOUD_RESERVED_VAULT_KEY_PREFIXES`]). It stays
-/// when the ED is removed: only Cloud deletes a tenant's secrets, with the whole tenant.
+/// birth's first step; Cloud may never write one ([`CLOUD_RESERVED_VAULT_KEY_PREFIXES`]). It goes
+/// with its mailbox when the ED is removed: SY.admin deletes it as the removal's last step, the
+/// one secret of a tenant the hive deletes on its own, since the hive made it.
 pub const ED_MAILBOX_KEY_PREFIX: &str = "ed_mailbox:";
 
 /// SY.admin's own key to the service on the EDs' mail server (docs/ed-system-mailbox-v1.md §2), in

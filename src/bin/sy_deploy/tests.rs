@@ -476,7 +476,9 @@ async fn an_ed_is_born_with_its_system_mailbox_and_a_customer_s_mailbox_is_added
         .find(|call| call.action == "run_node")
         .expect("the launch");
     assert_eq!(run.params["runtime_version"], json!("current"));
-    // The IO's status was read for its connection between its key and its relation.
+    // The IO's status was read for its connection once it works for its ED, and not between its
+    // key and its relation: it says `connected` only once identity holds its channel, which it
+    // writes for the ED it works for (FINDINGS A-537).
     let assigned_at = calls
         .iter()
         .position(|call| call.action == "vault_assign")
@@ -485,12 +487,17 @@ async fn an_ed_is_born_with_its_system_mailbox_and_a_customer_s_mailbox_is_added
         .iter()
         .position(|call| call.action == "set_ilk_works_for")
         .expect("the relation");
+    let reads_its_io = |call: &AdminCall| {
+        call.action == "get_node_status"
+            && call.params["node_name"] == json!(connection.nodes[0].node_name)
+    };
     assert!(
-        calls[assigned_at..related_at].iter().any(|call| {
-            call.action == "get_node_status"
-                && call.params["node_name"] == json!(connection.nodes[0].node_name)
-        }),
-        "the connection is checked between the key and the relation"
+        !calls[assigned_at..related_at].iter().any(reads_its_io),
+        "the connection is not checked before the relation"
+    );
+    assert!(
+        calls[related_at..].iter().any(reads_its_io),
+        "the connection is checked after the relation"
     );
     {
         let state = fake.state.lock().expect("fake");
@@ -538,8 +545,8 @@ async fn an_ed_is_born_with_its_system_mailbox_and_a_customer_s_mailbox_is_added
         [
             "run_node:mailbox",
             "vault_assign:mailbox",
-            "check_connection:mailbox",
             "set_ilk_works_for:mailbox",
+            "check_connection:mailbox",
             "check_person:mailbox",
             "record_active",
         ],
@@ -2059,7 +2066,7 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
         );
     }
     // The connection's IO, the ED's own nodes last first, its person, then its system mailbox
-    // (its key stays in the vault: only Fluxbee Cloud deletes secrets, with a whole tenant).
+    // with its password's key (FINDINGS A-540).
     assert_eq!(
         fake.writes(),
         [
@@ -2070,12 +2077,47 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
             format!("ed_mailbox_delete {LAURA}"),
         ]
     );
+    // The person's mark names the removal, which frees its addresses (FINDINGS A-535); the
+    // mailbox's delete names its key.
+    let calls = fake.calls();
+    let mark = calls
+        .iter()
+        .find(|call| call.action == "delete_ilk" && call.params["ilk_id"] == json!(person))
+        .expect("the person's mark");
+    assert_eq!(
+        mark.params,
+        json!({"ilk_id": person, "tenant_id": TENANT, "reason": "ed_removed"})
+    );
+    // A node's mark names no reason: it is SY.deploy's for the person alone.
+    assert!(calls
+        .iter()
+        .filter(|call| call.action == "delete_ilk" && call.params["ilk_id"] != json!(person))
+        .all(|call| call.params.get("reason").is_none()));
+    let deleted = calls
+        .iter()
+        .find(|call| call.action == "ed_mailbox_delete")
+        .expect("the mailbox's delete");
+    assert_eq!(
+        deleted.params,
+        json!({
+            "tenant_id": TENANT,
+            "address": LAURA,
+            "credential_key": format!("ed_mailbox:{short_id}"),
+        })
+    );
     {
         let state = fake.state.lock().expect("fake");
         assert!(state.mailboxes.is_empty(), "{:?}", state.mailboxes);
-        assert!(state
+        assert!(!state
             .secrets
             .contains_key(&format!("ed_mailbox:{short_id}")));
+        // The person stays marked, never purged, and holds no address.
+        assert!(state.marked.contains_key(&person));
+        assert!(
+            !state.identifiers.iter().any(|held| held.ilk_id == person),
+            "{:?}",
+            state.identifiers
+        );
     }
     // Asked again: already removed.
     let again = deployer
@@ -2087,19 +2129,104 @@ async fn a_grouping_s_removal_takes_its_connection_first_then_the_ed() {
         .await;
     assert_eq!(again["state"], json!("removed"), "{again}");
     assert_eq!(again["accepted"], json!(false));
-    // A removed ED's email is free in SY.deploy's records, and the SHM shows no marked ILK: the
-    // order is taken, and identity, which keeps a marked ED's identifiers until it is purged,
-    // refuses the new ED at its creation with ILK_DELETED (stage 4 §1.4). Nothing is undone by
-    // itself: cd_remove ends it.
+    // A removed ED's name is free (FINDINGS A-535): its removal's mark freed its addresses in
+    // identity, so a new ED is born with the same mailbox name and no purge. It is another
+    // person, and its mailbox a new one under a key of its own.
     let reborn = deployer
         .handle("command", "cd_deploy", order("cloud-ed-9b"))
         .await;
     assert_eq!(reborn["accepted"], json!(true), "{reborn}");
     drain(&deployer, &mut rx).await;
-    let failure = record_of(&deployer, &reborn).failure.expect("its failure");
+    let reborn = record_of(&deployer, &reborn);
+    assert_eq!(reborn.state, DeploymentState::Active, "{reborn:#?}");
+    assert_ne!(reborn.grouping.id, person);
+    {
+        let state = fake.state.lock().expect("fake");
+        assert_eq!(state.mailboxes.get(LAURA), Some(&TENANT.to_string()));
+        assert!(state
+            .secrets
+            .contains_key(&format!("ed_mailbox:{}", reborn.grouping.short_id)));
+        assert!(state
+            .identifiers
+            .iter()
+            .any(|held| held.ilk_id == reborn.grouping.id && held.identifier == LAURA));
+        assert!(state.marked.contains_key(&person));
+    }
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// An ED's person marked before its removal, as the operator's own delete marks it (`direct`): it
+/// keeps its address reserved, and the ED's removal frees it all the same (FINDINGS A-535), its
+/// mark sent though the SHM holds the person no more; a new ED is then born with the name. The
+/// removal of an ED whose person identity holds no more (purged) ends as well.
+#[tokio::test]
+async fn the_removal_of_an_ed_marked_before_frees_its_name_too() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-mb").await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    // The operator's delete of the person: no reason, so its address stays reserved.
+    let marked = fake
+        .call(&AdminCall {
+            action: "delete_ilk".to_string(),
+            target: "motherbee".to_string(),
+            params: json!({"ilk_id": person}),
+            timeout: Duration::from_secs(1),
+        })
+        .await;
+    assert!(matches!(marked, AdminOutcome::Ok(_)), "{marked:?}");
+    {
+        let state = fake.state.lock().expect("fake");
+        assert!(state.marked.contains_key(&person));
+        assert!(state.identifiers.iter().any(|held| held.ilk_id == person));
+    }
+    fake.clear_calls();
+    let removing = deployer
+        .handle("command", "cd_remove", json!({"grouping_id": person}))
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
+    assert_eq!(record_of(&deployer, &ed).state, DeploymentState::Removed);
+    let mark = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "delete_ilk" && call.params["ilk_id"] == json!(person))
+        .expect("the person's mark, sent though the SHM holds it no more");
+    assert_eq!(mark.params["reason"], json!("ed_removed"));
+    assert!(!fake
+        .state
+        .lock()
+        .expect("fake")
+        .identifiers
+        .iter()
+        .any(|held| held.ilk_id == person));
+    // The name is free: a new ED is born with it.
+    let reborn = born(&deployer, &mut rx, "cloud-ed-mb2").await;
+    let reborn_person = reborn["grouping"]["id"].as_str().expect("ED").to_string();
+    assert_ne!(reborn_person, person);
+    // That one's person purged by the operator before its removal: the mark finds no ILK, which
+    // is done, and the removal ends.
+    fake.call(&AdminCall {
+        action: "delete_ilk".to_string(),
+        target: "motherbee".to_string(),
+        params: json!({"ilk_id": reborn_person}),
+        timeout: Duration::from_secs(1),
+    })
+    .await;
+    fake.purge(&reborn_person);
+    let removing = deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"grouping_id": reborn_person}),
+        )
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
     assert_eq!(
-        (failure.step.as_str(), failure.error_code.as_str()),
-        ("create_virtual_person", "ILK_DELETED")
+        record_of(&deployer, &reborn).state,
+        DeploymentState::Removed
     );
     let _ = std::fs::remove_dir_all(store.root());
 }
@@ -3662,15 +3789,15 @@ async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_che
             json!({"ilk_id": old.ilk_id, "tenant_id": TENANT})
         )
     );
-    // Its connection checked (the IO works for the ED from its restore on, so a later try would
-    // check it all the same until its pass is recorded), and its person read before the record.
+    // Its relation, then its connection checked (once its pass is recorded a later try checks it
+    // no more), and its person read before the record.
     assert_eq!(
         progress_steps(&deployer, &id).await,
         [
             "restore_ilk:mailbox",
             "run_node:mailbox",
-            "check_connection:mailbox",
             "set_ilk_works_for:mailbox",
+            "check_connection:mailbox",
             "check_person:mailbox",
             "record_active"
         ]
@@ -3877,8 +4004,8 @@ async fn a_connection_added_again_revives_on_its_ilk_while_its_router_lists_its_
             [
                 "restore_ilk:mailbox",
                 "run_node:mailbox",
-                "check_connection:mailbox",
                 "set_ilk_works_for:mailbox",
+                "check_connection:mailbox",
                 "check_person:mailbox",
                 "record_active"
             ],
@@ -3917,8 +4044,9 @@ async fn a_stopped_io_is_started_when_its_connection_resumes_never_launched_agai
         connection.failure.as_ref().expect("its failure").step,
         "set_ilk_works_for:mailbox"
     );
-    // Its connection was checked before its relation, and recorded.
-    assert!(connection.connection_check.is_some());
+    // Its relation comes before its connection's check (FINDINGS A-537), so the failed run
+    // checked nothing.
+    assert!(connection.connection_check.is_none());
     // The mailbox stopped by hand meanwhile: a stop keeps its files, so it reads STOPPED.
     let mailbox = connection.nodes[0].node_name.clone();
     fake.call(&kill_call(&mailbox, false)).await;
@@ -3929,13 +4057,21 @@ async fn a_stopped_io_is_started_when_its_connection_resumes_never_launched_agai
     drain(&deployer, &mut rx).await;
     let connection = record_of(&deployer, &answer);
     assert_eq!(connection.state, DeploymentState::Active, "{connection:#?}");
-    // Started, not launched again, and not checked again; then what the failure left.
+    // Started, not launched again; then what the failure left: its relation, and its
+    // connection's check, which the failed run never reached.
     let start = format!("start_node {mailbox}");
     assert_writes(&fake, &[start.as_str(), "set_ilk_works_for"]);
-    assert!(!progress_steps(&deployer, &connection.deployment_id)
-        .await
-        .iter()
-        .any(|step| step.starts_with("check_connection")));
+    assert_eq!(
+        progress_steps(&deployer, &connection.deployment_id).await,
+        [
+            "start_node:mailbox",
+            "set_ilk_works_for:mailbox",
+            "check_connection:mailbox",
+            "check_person:mailbox",
+            "record_active"
+        ]
+    );
+    assert_eq!(check_read(&connection), json!({"state": "connected"}));
     assert_eq!(
         fake.state.lock().expect("fake").nodes[&mailbox].lifecycle,
         "RUNNING"
@@ -4040,6 +4176,112 @@ async fn a_connection_s_upgrade_checks_it_again_and_never_changes_its_address() 
         )
         .await;
     assert_ne!(code(&cased), "BLANK_INVALID", "{cased}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// "Try again" is an order (FINDINGS A-538): a connection's upgrade to the version it runs, with
+/// nothing changed. Its IO is given its config again, once, which is a new instance of its channel
+/// and one login, and its connection is checked again: how a login its mail server refused is
+/// tried again once what stopped it is fixed outside. It ends as any run does, with a version, of
+/// the same content; its key asked again is done, and a new key tries once more.
+#[tokio::test]
+async fn a_connection_s_upgrade_that_changes_nothing_tries_it_again() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-again").await;
+    let refused = json!({
+        "state": "auth_failed",
+        "detail": "IMAP: [AUTHENTICATIONFAILED] Authentication failed.",
+    });
+    let connection = connection_saying(
+        &fake,
+        &deployer,
+        &mut rx,
+        &ed,
+        &mailbox(LAURA_MAIL),
+        vec![refused.clone()],
+    )
+    .await;
+    assert_eq!(connection.state, DeploymentState::Active, "{connection:#?}");
+    assert_eq!(check_read(&connection), refused);
+    assert_eq!(connection.current, Some(1));
+    let id = connection.deployment_id.clone();
+    let node_name = connection.nodes[0].node_name.clone();
+    let (given, held_version) = {
+        let state = fake.state.lock().expect("fake");
+        let node = &state.nodes[&node_name];
+        (node.config.clone(), node.config_version)
+    };
+
+    // What stopped it is fixed outside (the account unlocked, its password the same): the order.
+    fake.state.lock().expect("fake").connection_script.insert(
+        "io.email.imap".to_string(),
+        vec![json!({"state": "connected"})],
+    );
+    fake.clear_calls();
+    let again = upgrade("again-1", &id, "2", json!({}));
+    let taken = deployer
+        .handle("command", "cd_upgrade", again.clone())
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    assert!(deployer
+        .record(&id)
+        .expect("record")
+        .connection_check
+        .is_none());
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(check_read(&record), json!({"state": "connected"}));
+    // Its config given again, the same one, and nothing else written.
+    assert_writes(&fake, &["node_control_config_set IO.imap."]);
+    assert_eq!(
+        progress_steps(&deployer, &id).await,
+        [
+            "node_control_config_set:mailbox",
+            "check_connection:mailbox",
+            "record_active",
+        ]
+    );
+    {
+        let state = fake.state.lock().expect("fake");
+        let node = &state.nodes[&node_name];
+        assert_eq!(node.config, given);
+        assert!(node.config_version > held_version);
+    }
+    // A version, as any run's end makes one, of the same content.
+    assert_eq!(record.current, Some(2));
+    let (first, second) = (&record.versions[0], &record.versions[1]);
+    assert_eq!(
+        (&first.package, &first.blanks, &first.hash),
+        (&second.package, &second.blanks, &second.hash)
+    );
+    assert_eq!(second.how, "upgrade");
+    assert!(record.history.iter().any(|entry| entry
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.ends_with("its connection is tried again"))));
+
+    // Its key asked again is done, and gives nothing; a new key tries once more.
+    fake.clear_calls();
+    let replayed = deployer.handle("command", "cd_upgrade", again).await;
+    assert_eq!(replayed["accepted"], json!(false), "{replayed}");
+    assert_eq!(replayed["current"], json!(2), "{replayed}");
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let once_more = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("again-2", &id, "2", json!({})),
+        )
+        .await;
+    assert_eq!(once_more["accepted"], json!(true), "{once_more}");
+    drain(&deployer, &mut rx).await;
+    assert_writes(&fake, &["node_control_config_set IO.imap."]);
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(record.current, Some(3));
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -4331,7 +4573,7 @@ async fn a_purged_ilk_is_not_taken_back_the_node_takes_a_new_one() {
         .iter()
         .any(|entry| entry.what == "ilk_minted"));
     // The restore found nothing: the plan made again on the new ILK, as a deployment from
-    // nothing goes: its launch, its key, its check, its relation, its person.
+    // nothing goes: its launch, its key, its relation, its check, its person.
     let restore = format!("restore_ilk {}", old.ilk_id);
     let launch = format!("run_node {}", old.node_name);
     let relation = format!("set_ilk_works_for {}", node.ilk_id);
@@ -4364,8 +4606,8 @@ async fn a_purged_ilk_is_not_taken_back_the_node_takes_a_new_one() {
             "restore_ilk:mailbox",
             "run_node:mailbox",
             "vault_assign:mailbox",
-            "check_connection:mailbox",
             "set_ilk_works_for:mailbox",
+            "check_connection:mailbox",
             "check_person:mailbox",
             "record_active"
         ]
@@ -4582,7 +4824,12 @@ async fn a_mailbox_goes_active_once_it_says_identity_confirms_the_ed() {
             call.action == "get_node_status" && call.params["node_name"] == json!(mailbox.node_name)
         })
         .count();
-    assert_eq!(reads, 4, "three that said not yet, one that said confirmed");
+    // The connection's check reads through them: its IO says `connected` only once identity
+    // confirms the person it writes its channel on (FINDINGS A-537).
+    assert_eq!(
+        reads, 5,
+        "the connection's check: three that said not yet and one connected; the person's: one confirmed"
+    );
     assert_eq!(
         fake.state.lock().expect("fake").person_lag["io.email.imap"],
         0

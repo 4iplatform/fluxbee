@@ -141,6 +141,10 @@ that the sender is an ED from the shared memory (the virtual flag).
 A marked ILK still holds its keys (`ILK_DELETED`), so a new ED cannot take that email until it is
 purged, which is Fluxbee Cloud's to do.
 
+(Gone in 0.1.225: an ED's removal frees every address it was born with, its person staying
+marked with no address, so a new ED takes the email with no purge. The operator, 2026-12-22,
+FINDINGS A-535, docs/ed-system-mailbox-v1.md §9. Any other marked ILK keeps its keys as above.)
+
 ---
 
 ## 2. The connection (4D)
@@ -215,7 +219,10 @@ grouping holds two deployments, the executive's and the connection's. The steps:
 ### 2.4 A connection added later
 
 WhatsApp is the first one: `cd_deploy` of the connection package into the ED's grouping (`{kind:
-ed, id}`), as for a capability of one ED. The IO comes first, then its works_for.
+ed, id}`), as for a capability of one ED. The IO comes first, then its works_for. (Since 0.1.225
+its connection is checked after that relation, not before: its IO says `connected` only once
+identity holds its channel, which it writes for the ED it works for. FINDINGS A-537,
+docs/nodes/sy-deploy.md.)
 
 In this stage an ED holds one email connection. A second answers `ONE_EMAIL_PER_ED`. An email
 connection added again after its removal must carry the ED's email (`ADDRESS_NOT_THE_EDS`). (Both

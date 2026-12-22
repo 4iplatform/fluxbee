@@ -660,7 +660,7 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
 - `ILK_DELETE` marks the ILK (`deleted_at_ms`) and removes it from lookups and from the SHM. Its
   reason is `direct`, or `node_retired` when an orchestrator sends `reason: "node_retired"`: its
   retire mode marks the ILK of a node it took down ([digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md)
-  §9). Only a `SY.orchestrator@<hive>` may name `reason`, and only with that value; anything else
+  §9). Only a `SY.orchestrator@<hive>` may name that `reason`, and anything else it names
   answers `INVALID_REQUEST` (`authorize_delete_reason`, `delete_ilk`). It is a mark like any other.
   Its record stays whole, so its identifiers and its node name stay reserved (`ILK_DELETED` for
   anyone who tries to take them), and so do its channels' ids (`ICH_ID_CONFLICT`). Its keys leave
@@ -668,6 +668,18 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   true`. System ILKs are
   refused (`SYSTEM_ILK_PROTECTED`). No replica changes a node's mark: it publishes its hive's
   system ILKs alone (FINDINGS A-384, A-385).
+- **An ED's removal frees its addresses** (since 0.1.225, FINDINGS A-535;
+  [ed-system-mailbox-v1](../ed-system-mailbox-v1.md) §9): `ILK_DELETE` with `reason: "ed_removed"`,
+  which only the operator's SY.admin sends, by its exact name as the ED's birth is, for SY.deploy's
+  removal. It is an ED's person's alone (`INVALID_REQUEST` for a person who is not virtual and for
+  a node). The mark then clears every identifier the record holds, which is the email the ED was
+  born with (an address one of its IO nodes wrote went with that node, below), and its reason is
+  `ed_removed`: the person stays marked, with its history and with no address, so a new ED of any
+  tenant is born with that email and no purge. The record is written whole, to the database and
+  to the replicas (`free_removed_ed_addresses`), and the answer counts them, `freed_identifiers`.
+  An ED marked before its removal (a delete with no reason keeps its addresses reserved, as any
+  person's) is freed by it too: its reason becomes `ed_removed`, its mark's time stays the first
+  one. Asked again it changes nothing. Restored, the person comes back with no address.
 - `ILK_RESTORE` un-marks it (`ILK_NOT_DELETED` if it was not marked). A person comes back even
   while its tenant is marked; any other ILK waits for its tenant (`TENANT_DELETED`). System ILKs
   are refused (`SYSTEM_ILK_PROTECTED`). An ED's identifiers are checked first, as at its birth

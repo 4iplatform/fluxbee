@@ -10,10 +10,16 @@
 //! `kill_node`'s retire: every node's ILK is marked, never purged.
 //!
 //! A connection is always added to an ED that is there (docs/digital-executive-v1.md §61), and its
-//! check (`check_connection`, docs/io/io-email-imap-v1.md §4) reads its IO's status until it says
-//! a state of its connection that is not `connecting`, within `Timings::connection_wait`: the state
-//! is written into the connection's record, whatever it says, and the run goes on. No state undoes
-//! anything: the IO heals by itself, or by a new credential or a version. Each run checks once.
+//! check (`check_connection`, docs/io/io-email-imap-v1.md §4), which comes once its IO works for
+//! the ED, reads its IO's status until it says a state of its connection that is not `connecting`,
+//! within `Timings::connection_wait`: the state is written into the connection's record, whatever
+//! it says, and the run goes on. No state undoes anything: the IO heals by itself, or by a new
+//! credential, a version, or the order to try again (an upgrade that changes nothing, FINDINGS
+//! A-538). Each run checks once.
+//!
+//! An ED's removal marks its person with the reason `ed_removed`, which frees every address it
+//! holds in identity (FINDINGS A-535), and ends with its system mailbox deleted, its password's
+//! key with it (FINDINGS A-540).
 //!
 //! A node that takes back the retired ILK of a removed deployment (FINDINGS A-373) has it
 //! restored (`restore_ilk`) before its launch; an ILK identity no longer holds (purged) is
@@ -139,6 +145,11 @@ const RETRYABLE_CODES: &[&str] = &[
 
 /// What a connection's check keeps of the IO's `extensions.connection`.
 const CONNECTION_FIELDS: &[&str] = &["state", "detail", "fingerprint", "subject", "issuer"];
+/// The reason an ED's person is marked with at its deployment's removal (`delete_ilk`'s `reason`,
+/// SY.identity's `ed_removed`): with it SY.identity frees every address the person holds, so a new
+/// ED takes its mailbox name with no purge (docs/ed-system-mailbox-v1.md §1, point 7; FINDINGS
+/// A-535).
+const ED_REMOVED_REASON: &str = "ed_removed";
 /// The state an IO says while it connects, which a connection's check reads past.
 const CONNECTING: &str = "connecting";
 /// The state a connection's check records when its IO's status said nothing of its connection
@@ -1118,10 +1129,11 @@ impl Deployer {
 
     /// Retires each deployment's nodes, newest deployment first (an ED's connections before its
     /// founding deployment, so nothing more comes in before its conscious goes) and each one's
-    /// nodes in the source's reverse order; marks the person when the whole grouping goes, and
-    /// deletes its system mailbox with its mail (docs/ed-system-mailbox-v1.md §1.7: its address
-    /// stays held by the installation; a mailbox not there is done); then the records go
-    /// `removed`.
+    /// nodes in the source's reverse order; when the whole grouping goes, marks the person with
+    /// the removal's reason, which frees every address it holds (FINDINGS A-535), and last deletes
+    /// its system mailbox with its mail and its password's key (docs/ed-system-mailbox-v1.md §1.7:
+    /// its address stays held by the installation; a mailbox not there is done); then the records
+    /// go `removed`.
     async fn run_remove(&self, deployment_ids: &[String], person: Option<&str>, tenant_id: &str) {
         let tries = self.tries();
         // The person's mark goes in the founding deployment's journal: the oldest, the list's last.
@@ -1156,26 +1168,25 @@ impl Deployer {
                 }
             }
             if let Some(person) = person {
-                let present = self
-                    .world
-                    .identity()
-                    .map(|ilks| {
-                        ilks.iter()
-                            .any(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person))
-                    })
-                    .unwrap_or(true);
-                if present {
-                    if let Err((code, detail, retry)) = self
-                        .mark_ilk(&journal_id, "delete_ilk:person", person, tenant_id)
-                        .await
-                    {
-                        if retry && attempt < tries {
-                            self.pause(attempt).await;
-                            continue 'tries;
-                        }
-                        self.fail_removal(deployment_ids, "delete_ilk:person", &code, &detail);
-                        return;
+                // Sent whether the SHM holds the person or not: one marked before its removal
+                // (out of the SHM) keeps its addresses reserved until this mark frees them, and
+                // one never made or purged answers ILK_NOT_FOUND, which is done.
+                if let Err((code, detail, retry)) = self
+                    .mark_ilk(
+                        &journal_id,
+                        "delete_ilk:person",
+                        person,
+                        tenant_id,
+                        Some(ED_REMOVED_REASON),
+                    )
+                    .await
+                {
+                    if retry && attempt < tries {
+                        self.pause(attempt).await;
+                        continue 'tries;
                     }
+                    self.fail_removal(deployment_ids, "delete_ilk:person", &code, &detail);
+                    return;
                 }
                 // The founding deployment's mailbox, its IO retired above: the oldest, the list's
                 // last.
@@ -1289,7 +1300,7 @@ impl Deployer {
         if mark {
             let label = format!("delete_ilk:{}", node.role);
             if let Err((code, detail, retry)) = self
-                .mark_ilk(deployment_id, &label, &ilk_id, tenant_id)
+                .mark_ilk(deployment_id, &label, &ilk_id, tenant_id, None)
                 .await
             {
                 return Err((label, code, detail, retry));
@@ -1318,18 +1329,26 @@ impl Deployer {
         })
     }
 
-    /// Marks an ILK with `delete_ilk` (never purged): an ILK already marked or gone is done.
+    /// Marks an ILK with `delete_ilk` (never purged): an ILK already marked or gone is done. With
+    /// `reason`, the mark's: an ED's person at its removal goes with `ED_REMOVED_REASON`, which
+    /// SY.admin relays for SY.deploy alone and SY.identity frees the person's addresses with,
+    /// those of one marked before too.
     async fn mark_ilk(
         &self,
         deployment_id: &str,
         label: &str,
         ilk_id: &str,
         tenant_id: &str,
+        reason: Option<&str>,
     ) -> Result<(), (String, String, bool)> {
+        let mut params = json!({"ilk_id": ilk_id, "tenant_id": tenant_id});
+        if let Some(reason) = reason {
+            params["reason"] = json!(reason);
+        }
         let call = AdminCall {
             action: "delete_ilk".to_string(),
             target: MOTHERBEE.to_string(),
-            params: json!({"ilk_id": ilk_id, "tenant_id": tenant_id}),
+            params,
             timeout: ACTION_WAIT,
         };
         let outcome = self
@@ -1351,10 +1370,13 @@ impl Deployer {
         }
     }
 
-    /// Deletes an ED's system mailbox with its mail (`ed_mailbox_delete`, docs/ed-system-mailbox-v1.md
-    /// §1.7), if its birth made it: its key in the vault holds a value, which only the mailbox's
-    /// making puts (a birth that failed at its first step, the name taken, made none, and the
-    /// address is another's). One the mail server holds no more (`MAILBOX_NOT_FOUND`) is done.
+    /// Deletes an ED's system mailbox with its mail, and then its password's key
+    /// (`ed_mailbox_delete`, docs/ed-system-mailbox-v1.md §1.7; FINDINGS A-540), if its birth made
+    /// it: its key in the vault holds a value, which only the mailbox's making puts (a birth that
+    /// failed at its first step, the name taken, made none, and the address is another's). The
+    /// key goes last, so a try that finds none has nothing left to delete, and skips it; while
+    /// the key is there the step is asked again, and a mailbox the mail server holds no more is
+    /// done on SY.admin's side, its key going all the same.
     async fn delete_mailbox(
         &self,
         deployment_id: &str,
@@ -1374,24 +1396,23 @@ impl Deployer {
         if !made {
             self.journal(
                 deployment_id,
-                json!({"event": "skipped", "step": "ed_mailbox_delete", "why": "its birth made no mailbox"}),
+                json!({"event": "skipped", "step": "ed_mailbox_delete", "why": "its key holds no value: its birth made no mailbox, or an earlier try deleted it with its key"}),
             );
             return Ok(());
         }
         let call = AdminCall {
             action: "ed_mailbox_delete".to_string(),
             target: MOTHERBEE.to_string(),
-            params: json!({"tenant_id": tenant_id, "address": address}),
+            params: json!({
+                "tenant_id": tenant_id,
+                "address": address,
+                "credential_key": credential_key,
+            }),
             timeout: MAILBOX_WAIT,
         };
         let outcome = self
             .journaled(deployment_id, "ed_mailbox_delete", Some(&call), async {
-                match self.admin.call(&call).await {
-                    AdminOutcome::Refused { code, .. } if code == "MAILBOX_NOT_FOUND" => {
-                        StepOutcome::Done(json!({"not_found": true}))
-                    }
-                    other => outcome_of(other),
-                }
+                outcome_of(self.admin.call(&call).await)
             })
             .await;
         match outcome {

@@ -456,8 +456,9 @@ Delete is a reversible mark. Purge is a separate, final step.
 
 - `reason: "node_retired"` marks it `node_retired` instead: the orchestrator's retire mode, for the
   ILK of a node it took down ([digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md)
-  §9). Only a `SY.orchestrator@<hive>` may name `reason` (`authorize_delete_reason`), and only with
-  that value (`delete_ilk`); anything else answers `INVALID_REQUEST`. `ILK_RESTORE` and `ILK_PURGE`
+  §9). Only a `SY.orchestrator@<hive>` may name that `reason` (`authorize_delete_reason`,
+  `delete_ilk`); anything else answers `INVALID_REQUEST`, but `ed_removed` from the operator's
+  SY.admin, an ED's removal (below). `ILK_RESTORE` and `ILK_PURGE`
   take no reason. The mark is the same as any other: the ILK keeps holding its node's name, and the
   mark replicates as an `IlkUpsert`. No replica changes it: a replica publishes its hive's system
   ILKs alone (§5.4, FINDINGS A-384, A-385).
@@ -468,6 +469,16 @@ Delete is a reversible mark. Purge is a separate, final step.
   for it: a provision, a registration, an ED's birth, a channel's add, a person's update. A
   `node_name` answers it on register. Its channel's id answers `ICH_ID_CONFLICT` on an add
   (`check_ich_id_free`).
+- **An ED's removal keeps none** (since 0.1.225, FINDINGS A-535,
+  [ed-system-mailbox-v1](../ed-system-mailbox-v1.md) §9). `ILK_DELETE` with `reason:
+  "ed_removed"` is SY.deploy's mark of an ED's person at its removal, which SY.admin relays for
+  SY.deploy alone and SY.identity takes from the operator's SY.admin alone, by its exact name, and
+  for a virtual person alone (`INVALID_REQUEST` otherwise). After the mark it clears every
+  identifier the record holds and sets its reason (`free_removed_ed_addresses`): the email the ED
+  was born with is free at once, for a new ED of any tenant. The record is written whole (its
+  identifier rows go) and replicated as an `IlkUpsert`; the answer adds `freed_identifiers`. One
+  marked before with no reason is freed by it too, its mark's time kept. A restore brings the
+  person back with no identifier.
 - An ILK already marked answers `ok` with `already_deleted: true`.
 - System ILKs answer `SYSTEM_ILK_PROTECTED`.
 
@@ -585,8 +596,9 @@ it themselves, each with the ED's own identifier on that channel (`ILK_ADD_CHANN
     person's registration in any tenant, nor a person's other email (§2.11), nor another ED's
     node takes it (`ADDRESS_TAKEN`, §2.6), so nothing merges into the ED; a person holding it is
     not restored (`ILK_KEY_CONFLICT`); and the ED comes back from a mark only while no other ILK
-    holds one of its identifiers (§2.8). A marked ED keeps them reserved (`ILK_DELETED`) until it
-    is purged.
+    holds one of its identifiers (§2.8). An ED marked by a plain delete keeps them reserved
+    (`ILK_DELETED`) until it is purged; one its deployment's removal marked holds none (§2.8,
+    since 0.1.225).
 - With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and the call is idempotent: an
   active virtual person with that id, of the same tenant, with the same names (trimmed, a blank
   company being none) and the same email (none being the same as none) answers the same and

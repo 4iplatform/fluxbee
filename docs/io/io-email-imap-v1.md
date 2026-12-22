@@ -118,6 +118,12 @@ decided:
   - it runs at every run that gives the connection's IO a new config: the birth, an upgrade, a
     going back (A-429);
   - no state retires the IO, so `CONNECTION_FAILED` goes.
+  - **Since 0.1.225 it comes after the IO's relation** (FINDINGS A-537; the operator, 2026-12-22, the
+    skeleton's one order): the IO says `connected` only once its server took its login and
+    identity holds its channel, which it writes for the ED it works for, so the check can no
+    longer read `connected` a moment before identity refuses the channel. A refused channel reads
+    `address_refused`. Before its login the IO writes nothing in identity, so a wrong password
+    takes no address (FINDINGS A-539).
   - **How, as built** (decided 2026-12-06):
     - The record keeps `connection_check` `{at_ms, state, detail?, fingerprint?, subject?,
       issuer?}`, and `cd_get` shows it.
@@ -135,10 +141,17 @@ decided:
   | State | Heals by |
   | --- | --- |
   | `waiting_credential` | Cloud's `put_token` |
-  | `auth_failed` | another `put_token` on the same key; the IO connects by itself (A-441) |
+  | `auth_failed` | a `put_token` of a new value on the same key; the IO connects by itself (A-441). With the right value already there, the order to try again (below) |
+  | `address_refused` | once its address is free, the order to try again (below) |
   | `unreachable` | itself: the IO keeps trying |
   | `untrusted_certificate`, or a wrong host or port | `cd_upgrade` with the right blanks, or the connection removed and added again |
 
+- **The order to try again** (the operator, 2026-12-22, FINDINGS A-538, since 0.1.225): a
+  connection's `cd_upgrade` to the version it runs with no blank changed. Its IO is given its config
+  once more, which is a new instance of its channel and one login, and its connection is checked
+  again ([SY.deploy](../nodes/sy-deploy.md#the-order-to-try-again)). The same credential saved
+  again starts nothing: A-441's *"the same one saved again"* (2026-12-05) is withdrawn, and the
+  rest of A-441 stands (a refused password is never tried again by itself, a new value connects).
 - **The edit:**
   - `cd_upgrade` changes a connection's blanks, and its IO takes the new config live.
   - The address is kept: a version that changes it answers `BLANK_INVALID`. The skeleton writes the

@@ -637,6 +637,12 @@ while their rows stay ([SY.identity](sy-identity.md#delete-marks-purge-removes))
 - **Only the operator purges a retired system ILK** (`purge_ilk`), once it made no history; one that
   made history stays retired. `delete_ilk` and `restore_ilk` refuse a system ILK
   (`SYSTEM_ILK_PROTECTED`).
+- **`delete_ilk` takes a `reason` from SY.deploy alone** (since 0.1.225, FINDINGS A-535): the mark of
+  an ED's removal, `ed_removed`, with which SY.identity frees every address the ED's person holds
+  ([SY.identity](sy-identity.md)). From the operator's API, Archi's executor or any other node a
+  `delete_ilk` that names `reason` at all is refused (`400 INVALID_REQUEST`), so their delete
+  stays a plain mark, which keeps the ILK's addresses reserved until its purge. Fluxbee Cloud's
+  relay takes no such field.
 
 ## A Digital Executive's identity
 
@@ -904,9 +910,14 @@ the internal network, as SY.admin asks the ACME CA ([ed_mailbox.rs](../../src/bi
   names its SHA-256) and `MAILBOX_SERVICE_REFUSED` `502`; and, with `payload.retryable: true`,
   `MAILBOX_SERVICE_UNAVAILABLE`, `MAILBOX_PASSWORD_NOT_STORED` (the vault refused the put: the mailbox was
   deleted on the service first) and `VAULT_UNAVAILABLE` `503`.
-- **`ed_mailbox_delete`** (SY.deploy alone; `{tenant_id, address}`): the mailbox and its mail go, the address
-  stays held by this installation; `{address, deleted: true}`, or `MAILBOX_NOT_FOUND` `404`,
-  `MAILBOX_NOT_YOURS` `403`, and the key's and the service's codes as above.
+- **`ed_mailbox_delete`** (SY.deploy alone; `{tenant_id, address, credential_key}`, the key an ED's mailbox
+  key, `ed_mailbox:<short id>`, and no other): the mailbox and its mail go, the address stays held by this
+  installation, and then, since 0.1.225, its password's key is deleted from the tenant's vault (FINDINGS
+  A-540: the hive made the key for the mailbox this ends). A mailbox the service holds no more is done, and so
+  is a key the vault holds no more: `{address, deleted: true, mailbox_found, credential_key, key_found}` says
+  what the call found of each. `MAILBOX_NOT_YOURS` `403`; with `payload.retryable: true`,
+  `MAILBOX_KEY_NOT_DELETED` `503` (the mailbox is deleted, its key is not: the step is asked again); and the
+  service's key's and the service's codes as above.
 - No answer and no log line holds a key or a password; the make and the delete are in the command log.
 
 ## A node's self-description
@@ -2717,7 +2728,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `timer_format` | `POST /hives/{hive}/timer/format` | Format a UTC instant through SY.timer for a hive. |
 | `ed_mailbox_status` | `GET /ed-mailbox/status` | The operator's, Archi's and SY.deploy's read of the EDs' mail server as this installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain and the IMAP and SMTP data the EDs' mailbox IOs connect with, the SHA-256 of SY.admin's key to its service (to register on the mail server), and whether the service answers, knows the key and how many mailboxes it holds for this installation. |
 | `ed_mailbox_make` | — (no HTTP route) | SY.deploy's alone, the first step of an ED's birth: make the ED's system mailbox on the EDs' mail server, with a password SY.admin mints and puts in the ED's key in the tenant's vault, assigned to the mailbox's IO alone. |
-| `ed_mailbox_delete` | — (no HTTP route) | SY.deploy's alone, a step of an ED's removal: delete the ED's system mailbox on the EDs' mail server, its mail with it; its address stays held there, and its key stays in the vault. |
+| `ed_mailbox_delete` | — (no HTTP route) | SY.deploy's alone, the last step of an ED's removal: delete the ED's system mailbox on the EDs' mail server, its mail with it, and then its password's key from the tenant's vault; its address stays held there for this installation. |
 | `acme_status` | `GET /acme/status` | Read the ACME client of the public edge's certificate: its configuration (and why it is off), the terms URL, the accounts, the edge's live status, the order in flight, the last attempt and test, the next check and renewal point, the last issued certificates and the open certificate conditions. |
 | `acme_renew` | `POST /acme/renew` | Order the public edge's certificate now (forced: no backoff, no cap). |
 | `acme_test` | `POST /acme/test` | Run a test order against the staging directory with the real names: issued and checked, never stored or installed. |

@@ -23,9 +23,12 @@
 //! then the mailbox's IO, which carries the ED. A customer's mailbox, and every other channel, is a
 //! later deployment into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key (its
 //! credential's, reserved for it when the tenant holds none yet: docs/io/io-email-imap-v1.md §4),
-//! and, when its status reports one, its connection checked (`check_connection`); only then its
-//! relation. Each run checks once: the check stands until its record holds what it read, so a
-//! retry never checks again, and an upgrade's or a going back's start clears it.
+//! then its relation, and only then, when its status reports one, its connection checked
+//! (`check_connection`): an IO says `connected` once its server took its login and identity holds
+//! its channel, which it writes for the ED it works for (docs/io/io-skeleton-v1.md row 10,
+//! FINDINGS A-537), so a check before the relation would never read it. Each run checks once: the
+//! check stands until its record holds what it read, so a retry never checks again, and an
+//! upgrade's or a going back's start clears it.
 //!
 //! A node whose name a removed deployment of its grouping left (FINDINGS A-373) takes back that
 //! node's retired ILK:
@@ -42,7 +45,10 @@
 //! another config takes the new one live (`node_control_config_set`), and restarts after its
 //! relation and its definition only where its runtime reads what changed at its start
 //! (`restart_needed`, D8); a WF given another definition is compiled again. A node the version adds
-//! is launched as any; one it drops is retired (`retire_node`), its ILK marked, never purged.
+//! is launched as any; one it drops is retired (`retire_node`), its ILK marked, never purged. A
+//! connection's order that changes nothing is the order to try again (FINDINGS A-538): its start
+//! forgets what its IO was last given, so the run gives it its config again, once, which is a new
+//! instance of its channel and one login, and checks its connection again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -52,7 +58,7 @@ use serde_json::{json, Value};
 use json_router::agent_assets::sha256_hex;
 use json_router::solution_package::{canonical_bytes, NODE_IO, RUNTIME_AI_GENERIC};
 
-use crate::desired::{DesiredNode, DesiredState};
+use crate::desired::{DesiredConnection, DesiredNode, DesiredState};
 use crate::world::{AdminCall, IlkView};
 
 /// How long SY.deploy waits for one SY.admin action: longer than SY.admin's own wait on the
@@ -718,14 +724,9 @@ fn push_person_checks(steps: &mut Vec<Step>, desired: &DesiredState, observed: &
     }
 }
 
-/// A connection's IO first (stage 4 §2.4): its launch, its key, and its connection checked while
-/// `check` holds and its status reports one.
-fn push_connection_io(
-    steps: &mut Vec<Step>,
-    desired: &DesiredState,
-    observed: &Observed,
-    check: bool,
-) {
+/// A connection's IO first (stage 4 §2.4): its launch, or its config when a run in place gives it
+/// another or gives it again, and its key.
+fn push_connection_io(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) {
     for node in &desired.nodes {
         let seen = observed.nodes.get(&node.role);
         push_launch(steps, desired, node, seen);
@@ -734,16 +735,20 @@ fn push_connection_io(
         }
     }
     push_vault(steps, desired, observed);
-    if let Some(connection) = desired.connection.as_ref().filter(|_| check) {
-        if connection.reports_connection {
-            steps.push(step(
-                StepKind::CheckConnection {
-                    role: connection.role.clone(),
-                },
-                format!("check_connection:{}", connection.role),
-                None,
-            ));
-        }
+}
+
+/// A connection checked, once a run, when its IO's status reports one: after its relation, since
+/// its IO says `connected` only once identity holds its channel, which it writes for the ED it
+/// works for (docs/io/io-skeleton-v1.md row 10, FINDINGS A-537).
+fn push_connection_check(steps: &mut Vec<Step>, connection: &DesiredConnection) {
+    if connection.reports_connection && !connection.checked {
+        steps.push(step(
+            StepKind::CheckConnection {
+                role: connection.role.clone(),
+            },
+            format!("check_connection:{}", connection.role),
+            None,
+        ));
     }
 }
 
@@ -759,15 +764,16 @@ fn push_connection_relations(steps: &mut Vec<Step>, desired: &DesiredState, obse
 }
 
 /// The steps still missing, in order, the record's last; or, while a WF's ILK is not known yet,
-/// up to the read of its node. A connection's: its IO, its key, its connection checked once a run
-/// (until its record holds what the check read), then its relation. The nodes a run in place
+/// up to the read of its node. A connection's: its IO, its key, its relation, then its connection
+/// checked once a run (until its record holds what the check read). The nodes a run in place
 /// drops are retired after the keys. Each IO that carries a person is read until identity
 /// confirms it, right before the record.
 pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
     let mut steps = Vec::new();
     if let Some(connection) = &desired.connection {
-        push_connection_io(&mut steps, desired, observed, !connection.checked);
+        push_connection_io(&mut steps, desired, observed);
         push_connection_relations(&mut steps, desired, observed);
+        push_connection_check(&mut steps, connection);
         push_retires(&mut steps, desired);
         push_person_checks(&mut steps, desired, observed);
         steps.push(record_active());
@@ -1365,6 +1371,8 @@ mod tests {
         );
     }
 
+    /// A connection's IO works for its ED before its connection is checked: it says `connected`
+    /// once identity holds its channel, which it writes for the ED it works for (FINDINGS A-537).
     #[test]
     fn a_connection_is_checked_once_a_run_until_its_record_holds_the_check() {
         let desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
@@ -1374,8 +1382,8 @@ mod tests {
             [
                 "run_node:mailbox",
                 "vault_assign:mailbox",
-                "check_connection:mailbox",
                 "set_ilk_works_for:mailbox",
+                "check_connection:mailbox",
                 "check_person:mailbox",
                 "record_active",
             ]
@@ -1456,6 +1464,75 @@ mod tests {
         );
     }
 
+    /// A connection's order that changes nothing is the order to try again (FINDINGS A-538): its
+    /// start forgot what its IO was last given, so the run in place gives the IO its config
+    /// again, with no restart (a new instance of its channel is its new login), and checks its
+    /// connection again. Once the record holds what the IO was given, a retry gives it no more;
+    /// an IO that holds what it was given is given nothing.
+    #[test]
+    fn a_connection_tried_again_is_given_its_config_once_and_checked() {
+        let mut desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
+        desired.in_place = true;
+        let mut observed = Observed {
+            nodes: BTreeMap::from([(
+                "mailbox".to_string(),
+                NodeObserved {
+                    person_confirmed: true,
+                    ..running(working_for(MAILBOX, "channel"))
+                },
+            )]),
+            vault_assigned: BTreeMap::from([(
+                "acme-laura-imap".to_string(),
+                vec![MAILBOX.to_string()],
+            )]),
+            ..Observed::default()
+        };
+        let steps = build_steps(&desired, &observed);
+        assert_eq!(
+            labels(&steps),
+            [
+                "node_control_config_set:mailbox",
+                "check_connection:mailbox",
+                "record_active",
+            ]
+        );
+        assert_eq!(
+            steps[0].kind,
+            StepKind::SetConfig {
+                role: "mailbox".to_string(),
+                restart: false,
+            }
+        );
+        let set = steps[0].call.as_ref().expect("the config set");
+        assert_eq!(set.action, "node_control_config_set");
+        assert_eq!(set.params["config"], desired.nodes[0].config);
+        assert_eq!(set.params["apply_mode"], json!("replace"));
+
+        // Given: the record holds it, and the run's retry gives it no more.
+        observed
+            .given
+            .insert("mailbox".to_string(), desired.nodes[0].config.clone());
+        assert_eq!(
+            labels(&build_steps(&desired, &observed)),
+            ["check_connection:mailbox", "record_active"]
+        );
+        // An IO that is not there is launched with its config, which is the same new instance.
+        let absent = Observed {
+            vault_assigned: observed.vault_assigned.clone(),
+            ..Observed::default()
+        };
+        assert_eq!(
+            labels(&build_steps(&desired, &absent)),
+            [
+                "run_node:mailbox",
+                "set_ilk_works_for:mailbox",
+                "check_connection:mailbox",
+                "check_person:mailbox",
+                "record_active",
+            ]
+        );
+    }
+
     /// A removed mailbox's record, added again into its ED: its IO takes back the retired ILK
     /// (FINDINGS A-373).
     fn revived_mailbox() -> DesiredState {
@@ -1475,8 +1552,8 @@ mod tests {
                 "restore_ilk:mailbox",
                 "run_node:mailbox",
                 "vault_assign:mailbox",
-                "check_connection:mailbox",
                 "set_ilk_works_for:mailbox",
+                "check_connection:mailbox",
                 "check_person:mailbox",
                 "record_active",
             ]

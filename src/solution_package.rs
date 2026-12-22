@@ -493,8 +493,9 @@ pub struct CredentialSpec {
 
 /// What a connection package adds (stage 4 §2.1): its family, the blank that holds its address,
 /// its credential, and whether its IO's status says its connection's state
-/// (`extensions.connection`), which SY.deploy waits for before the IO works for the ED. An IO that
-/// keeps no connection of its own (one its provider calls by a webhook) reports none.
+/// (`extensions.connection`), which SY.deploy reads once the IO works for the ED and records in
+/// the connection's deployment. An IO that keeps no connection of its own (one its provider calls
+/// by a webhook) reports none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionSpec {
     pub family: String,

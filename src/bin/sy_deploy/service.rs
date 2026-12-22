@@ -2323,7 +2323,8 @@ impl Deployer {
     /// One deployment's upgrade, in place (§3.2, D4): to a version of its package offered to it, or
     /// to the version it runs (its own copy, offered or not) with other blanks; a blank not sent
     /// keeps its value. Checked as a new order is, then taken: its target recorded, the deployment
-    /// `upgrading`, answered *accepted*, and its run queued.
+    /// `upgrading`, answered *accepted*, and its run queued. A connection's, to the version it
+    /// runs with no blank changed, is the order to try its connection again (`start_in_place`).
     async fn cd_upgrade(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
         only_fields(
@@ -2623,6 +2624,13 @@ impl Deployer {
     /// what it gives, the deployment goes `upgrading`, its connection's check is cleared so its run
     /// checks it again (FINDINGS A-429), and its run is queued; nothing moves when a check refuses
     /// it.
+    ///
+    /// An order that changes nothing is refused, but a connection's, which is the order to try
+    /// again (FINDINGS A-538): the version it runs with the blanks it holds. What its IO was last
+    /// given is forgotten, so its run gives the IO its config again, once: a new instance of its
+    /// channel, which logs in once more, and its connection checked again. It is how a login its
+    /// server refused, or a channel identity refused, is tried again once what stopped it is
+    /// fixed outside; the same credential saved again starts nothing.
     async fn start_in_place(
         &self,
         record: DeploymentRecord,
@@ -2636,10 +2644,16 @@ impl Deployer {
         person_kept(&record, package, &part.blanks)?;
         personality_kept(&record, package, &part.blanks)?;
         address_kept(&record, package, &part.blanks)?;
-        if record.state == DeploymentState::Active
+        let changes_nothing = record.state == DeploymentState::Active
             && part.parsed.hash == record.source.hash
-            && part.blanks == record.blanks
-        {
+            && part.blanks == record.blanks;
+        // The role of the connection's IO, when the order is the one to try again: an upgrade's
+        // alone (a going back never takes the content the deployment runs, `version_back`).
+        let try_again = package
+            .connection_node()
+            .filter(|_| changes_nothing && order.how == HOW_UPGRADE)
+            .map(|node| node.role.clone());
+        if changes_nothing && try_again.is_none() {
             return Err(error_answer(
                 INVALID_REQUEST,
                 "the order changes nothing: the deployment runs that version with those blanks",
@@ -2663,6 +2677,13 @@ impl Deployer {
         let now = self.world.now_ms();
         let mut next = record.clone();
         next.nodes = nodes;
+        if let Some(role) = &try_again {
+            // Forgotten here, written again by the run's CONFIG_SET as it ends: a retry of that
+            // run, or its resume after a restart, does not give it once more.
+            if let Some(io) = next.nodes.iter_mut().find(|node| node.role == *role) {
+                io.config = None;
+            }
+        }
         next.target = Some(RunTarget {
             package: SourceRef {
                 id: package.id.clone(),
@@ -2695,7 +2716,13 @@ impl Deployer {
             now,
             &format!("{}_accepted", order.how),
             &order.by,
-            Some(format!("{} version {}", package.id, package.version)),
+            Some(match &try_again {
+                Some(_) => format!(
+                    "{} version {}, nothing changed: its connection is tried again",
+                    package.id, package.version
+                ),
+                None => format!("{} version {}", package.id, package.version),
+            }),
         );
         {
             let mut inner = lock(&self.inner);

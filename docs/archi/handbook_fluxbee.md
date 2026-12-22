@@ -1862,9 +1862,11 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     identity does not: the order is accepted, and `cd_get` shows it `failed` at
     `create_virtual_person` with identity's `ADDRESS_TAKEN` (`ILK_DELETED` while a marked ILK
     keeps it). `cd_remove` ends that deployment, its mailbox with it; a new order takes another
-    name and a new `request_key`.
+    name and a new `request_key`. A removed ED's name is free, since 0.1.225: its removal frees
+    its addresses, so a new ED takes the name with no purge.
     With an ED's id, a capability or a connection of that ED,
-    each an order of its own: a connection's IO comes first, then its key and its check, which
+    each an order of its own: a connection's IO comes first, then its key, its relation to the ED
+    and its check, which
     records the IO's first state that is not `connecting`, within 90 s; the deployment goes
     `active` whatever it says, and each state heals by itself or by an order (below, *An ED's
     mailbox*). An order takes no `connections`. It answers
@@ -1874,7 +1876,9 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
   - `cd_upgrade` (`POST /cd/deployments/{deployment_id}/upgrade`, the body
     `{"version": ..., "blanks": {...}, "request_key": ...}`): one deployment, in place, to a
     version of its package offered to it, or to the version it runs with other blanks (on its own
-    copy, even withdrawn). Send only the blanks that change: one not sent keeps its value, and a
+    copy, even withdrawn). A connection's, to the version it runs with no blank sent, is the order
+    to try its connection again (below, *An ED's mailbox*); for any other deployment an order that
+    changes nothing is `INVALID_REQUEST`. Send only the blanks that change: one not sent keeps its value, and a
     blank the version adds must be sent. No blank that goes into an ED's person changes (its names,
     email, zone, country, region and language: identity holds them, `BLANK_INVALID` otherwise), nor
     one of its personality (its description, biographical and narrative: its birth set them,
@@ -1905,8 +1909,9 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     (`GET /cd/tree?tenant_id=`, a tenant's EDs, their parts and deployments).
   - `cd_remove` (`POST /cd/deployments/{deployment_id}/remove` or
     `POST /cd/groupings/{grouping_id}/remove`): retires the nodes it made, marks the ED's ILK and
-    deletes its system mailbox (its key stays in the vault). It answers *accepted*; nothing is
-    purged.
+    deletes its system mailbox with its password's key. Since 0.1.225 the ED's mark frees every
+    address its person holds, so its mailbox name is free for a new ED of any tenant (whom it is
+    given to is Fluxbee Cloud's rule). It answers *accepted*; nothing is purged.
   - `ed_mailbox_status` (`GET /ed-mailbox/status`, a read you run yourself with
     `fluxbee_system_get`): the EDs' mail server as this
     installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain, the
@@ -1963,9 +1968,10 @@ not take turned into `-`.
 
 | state | what | how it heals |
 | --- | --- | --- |
-| `connected` | IMAP and SMTP both took the login | |
+| `connected` | IMAP and SMTP both took the login, and identity holds the mailbox's channel on the ED | |
 | `waiting_credential` | its key holds no value yet | the `vault_put` above |
-| `auth_failed` | the server refused the login; the IO never tries it again, so it feeds no lockout | the right password by `vault_put` on the same key: it logs in by itself |
+| `auth_failed` | the server refused the login; the IO never tries it again, so it feeds no lockout, and it writes nothing in identity | the right password by `vault_put` on the same key: it logs in by itself. When the password in the vault is already the right one (the account was locked), the order to try again (below): the same value put again starts nothing |
+| `address_refused` | the server took the login and identity refused the mailbox's channel: another ILK or another node holds its address (`detail` names identity's code). It takes and sends nothing | once the address is free, the order to try again (below) |
 | `untrusted_certificate` | the server's certificate is not trusted; `detail` says why | another host, when `detail` names one, or the pin (below), by `cd_upgrade` |
 | `unreachable` | the server's name does not resolve, or it refuses or does not answer | itself: the IO tries again, 5 s to a minute apart; a wrong host, port or security by `cd_upgrade` |
 | `connecting` | still connecting when the 90 s ended | read its live state |
@@ -1978,6 +1984,13 @@ not take turned into `-`.
   {"tls_fingerprint": "<the fingerprint>"}, "request_key": "…"}'`: the IO takes it live, and the
   run checks the connection again. A pin takes exactly that certificate, for IMAP and SMTP alike;
   one a public authority signs for the host is taken too.
+- **The order to try again** (since 0.1.225): when the operator asks to retry a mailbox that reads
+  `auth_failed` or `address_refused`, after what stopped it was fixed, the operator's SCMD
+  `curl -X POST /cd/deployments/<deployment_id>/upgrade -d '{"version": "<the version it runs>",
+  "request_key": "…"}'`, with no blanks. The IO is given its config once more, which is a new
+  instance of its channel and one login, and the run checks the connection again: `cd_get`'s
+  `connection_check` then says what it read. A new `request_key` each time; the same one asked
+  again is done. It is a connection's order alone, and the ED's own system mailbox has none.
 - **Other settings** (a host, a port, the security, the login): `cd_upgrade` to the version it
   runs, with the blanks that change. **The address never changes** (`BLANK_INVALID`; letter case
   does not count): a new address is a new connection.

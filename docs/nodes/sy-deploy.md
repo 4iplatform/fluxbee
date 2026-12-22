@@ -417,8 +417,10 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
      channel when its IO registers it, and the IO's status says so: `health_state` `DEGRADED`,
      `last_error.code` `address_refused` (another ILK or another node holds the channel; its
      `extensions.connection.state` says it too) and no `extensions.ich`, which names the channel
-     once identity holds it. Its channel takes and sends nothing until a new credential, the same
-     one saved again, or a new config;
+     once identity holds it. Its channel takes and sends nothing until a new credential or a new
+     config, which the order to try again gives it ([below](#the-order-to-try-again)). Since
+     0.1.225 it never says `connected` first: it writes its channel only once its server took its
+     login, and says `connected` only once identity holds it (FINDINGS A-537, A-539);
    - a connection whose channel learns its address once connected holds none: nothing is checked,
      and its record's `connection` is `{family, address: null}`. Identity keeps a channel one
      ILK's and one node's when the IO registers it, and refuses a second ED's IO, whose channel
@@ -513,19 +515,23 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 | --- | --- | --- |
 | 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa.laura_acme.example@worker1, runtime: io.email.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `email.take_since` its record's `deployment.created_at` |
 | 2 | `vault_assign:mailbox` | `vault_assign` (motherbee) `{key: imap-laura, tenant_id, assigned_ilks: [<the IO's ILK>], resource_type: imap}`: SY.vault reserves the key for the IO when the tenant holds none yet ([below](#a-connections-own-credential)) |
-| 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` says a state that is not `connecting`, which is recorded (below); only for an IO that reports its connection |
-| 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
+| 3 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
+| 4 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` says a state that is not `connecting`, which is recorded (below); only for an IO that reports its connection |
 | 5 | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED, or its connection says `waiting_credential` ([below](#the-persons-check)) |
 | 6 | `record_active` | none |
 
-After step 4 the IO confirms its person, which it looks for every second (step 5 waits for its status
-to say so), writes its channel on the ED and starts taking mail since `email.take_since`; one that
-waits for its credential does so once its key has a value. The channel is the mailbox's ICH, which
+After step 3 the IO confirms its person, which it looks for every second, and, once its server took
+its login, writes its channel on the ED and starts taking mail since `email.take_since`; one that
+waits for its credential does so once its key has a value. Only then its status says `connected`,
+which step 4 waits for, and step 5 reads its person confirmed. The relation comes before the check
+since 0.1.225 (FINDINGS A-537): before, the check came first, and an IO said `connected` at its
+login, a moment before identity could refuse its channel, so a mailbox that took and sent nothing
+was recorded connected. The channel is the mailbox's ICH, which
 holds no address: its id comes from its type and its address. The IO sends the address with it as
 the ED's own identifier, which is the email identity holds since the ED's birth, kept as it is. The
 IO's status then names the ICH in `extensions.ich`.
 
-**The check** (step 3, docs/io/io-email-imap-v1.md §4) reads the IO's status until its connection
+**The check** (step 4, docs/io/io-email-imap-v1.md §4) reads the IO's status until its connection
 says a state that is not `connecting`, within 90 s, and writes what it read into the connection's
 record: `connection_check` `{at_ms, state, detail?, fingerprint?, subject?, issuer?}`, which
 `cd_get` shows. Whatever the state says, the run goes on and the deployment goes `active`; no state
@@ -533,9 +539,10 @@ retires the IO. Each state heals by itself or by an order:
 
 | State | What the IO says | How it heals |
 | --- | --- | --- |
-| `connected` | IMAP and SMTP both took the login | |
+| `connected` | IMAP and SMTP both took the login, and identity holds the IO's channel on the ED | |
 | `waiting_credential` | its credential's key holds no value yet | Cloud's `put_token` on that key: the IO connects |
-| `auth_failed` | IMAP or SMTP refused the login | another `put_token` on the same key: the IO connects by itself (A-441) |
+| `auth_failed` | IMAP or SMTP refused the login; nothing of it is written in identity | a `put_token` of a new value on the same key: the IO connects by itself (A-441). With the right value already there (the account was locked), [the order to try again](#the-order-to-try-again): the same value saved again starts nothing (A-538) |
+| `address_refused` | its server took the login and identity refused its channel: another ILK or another node holds its address (`detail` names identity's code) | once the address is free, [the order to try again](#the-order-to-try-again) |
 | `untrusted_certificate` | a certificate no public authority signed for the host, and not the one pinned: its `fingerprint`, `subject` and `issuer` | `cd_upgrade` with its fingerprint in `tls_fingerprint`, once the user accepts it |
 | `unreachable` | the server does not answer | itself: the IO keeps trying; a wrong host or port, `cd_upgrade` |
 
@@ -546,6 +553,29 @@ retires the IO. Each state heals by itself or by an order:
   it (`NODE_ABSENT`).
 - It runs once a run: a retry or a restart after it never checks again within the run. An
   upgrade's or a going back's start clears it, and its run checks again (FINDINGS A-429).
+
+#### The order to try again
+
+"Try again" is an order, never a side effect (the operator, 2026-12-22, FINDINGS A-538): a
+connection's `cd_upgrade` to the version it runs, with no blank changed. For any other deployment
+that order changes nothing and is refused; for a connection it is taken:
+
+- its start forgets what its IO was last given, so its run gives the IO the config it holds once
+  more (`node_control_config_set:mailbox`): a new instance of its channel, which logs in once and
+  writes its channel in identity again;
+- its connection is checked again (`check_connection:mailbox`) and the record's `connection_check`
+  holds what the IO says then;
+- it ends as any run does, with a version, of the same content. Its `request_key` asked again is
+  done; a new key tries once more.
+
+It is what heals a login a server refused with the right credential in place, and a channel
+identity refused once its address is free. A credential saved again with the same value starts
+nothing: SY.vault tells no node of a put that changes nothing, and the IO skeleton holds no path
+for it (the same one saved again, of 2026-12-05, is withdrawn; the rest of A-441 stands). An IO
+that is stopped is started instead, which is a new instance as well. Each try is a version, so
+three in a row leave `cd_rollback` none of another content among its last three (FINDINGS A-542);
+the way back is then a `cd_upgrade` with the earlier values. The ED's own system mailbox has no
+such order: its IO is the hive's, a node of the ED's founding deployment.
 
 An ED holds an email connection per address, as many as it has, each IO named by its address
 (FINDINGS A-516); the same address twice, the same ED's included, is `ADDRESS_TAKEN`, and so is
@@ -694,7 +724,7 @@ launched on it:
   read) is read from the SHM before its removal and written into its record, so its name is taken
   back too.
 - **Then as from nothing:** its key's assignment (read from the vault: one the vault kept needs no
-  step), a connection's check, its relation, its definition, the person's check, the record. The
+  step), its relation, a connection's check, its definition, the person's check, the record. The
   try that restores the ILK made its plan before it saw the ILK again, so it sends the relation and
   the definition as for a new node, the same values; a later try, which sees the ILK restored with
   what it kept, sends only what differs. A connection's check runs once, as in any run.
@@ -718,8 +748,8 @@ The ED's mailbox added again on another mail server, into `ed4qm7k2xa`:
 | --- | --- | --- |
 | 1 | `restore_ilk:mailbox` | `restore_ilk` (motherbee) `{ilk_id: <the removed IO's ILK>, tenant_id}` |
 | 2 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa.laura_acme.example@worker1, ..., ilk_id: <the same ILK>, config}`, the config with the new blanks |
-| 3 | `check_connection:mailbox` | `get_node_status`, until its connection says a state that is not `connecting`, recorded |
-| 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the same ILK>, works_for: <the ED>, work_role: channel}`, the relation it kept |
+| 3 | `set_ilk_works_for:mailbox` | `{ilk_id: <the same ILK>, works_for: <the ED>, work_role: channel}`, the relation it kept |
+| 4 | `check_connection:mailbox` | `get_node_status`, until its connection says a state that is not `connecting`, recorded |
 | 5 | `check_person:mailbox` | `get_node_status`, until its status says identity confirms the ED |
 | 6 | `record_active` | none |
 
@@ -815,7 +845,8 @@ it runs with other blanks. Through Cloud's door for a deployment of its tenant, 
   tenant's too); the request key; the deployment `active`, or `failed` by an upgrade or a going
   back (`INVALID_REQUEST`: a failed birth resumes with its own order, a failed removal is removed
   again), with no run in its grouping (`BUSY`); the version; the part and the blanks; an order
-  that changes nothing (`INVALID_REQUEST`); a new order's credentials (`CREDENTIAL_IN_USE`), names
+  that changes nothing (`INVALID_REQUEST`, but a connection's, which is
+  [the order to try again](#the-order-to-try-again)); a new order's credentials (`CREDENTIAL_IN_USE`), names
   and ILKs for the roles it adds and room for them on its hive (`HIVE_UNAVAILABLE`), runtimes
   (`RUNTIME_NOT_AVAILABLE`), keys (`AI_KEY_MISSING`, `CREDENTIAL_MISSING`; a connection's own
   credential is waited for, `RESOURCE_TYPE_MISMATCH` for a key of another type) and address (a
@@ -913,10 +944,15 @@ CRM connector's ILK and launches it on it, compiles the door again, writes its d
   true}` on its hive (its running instances go with it; SY.wf-rules removes its node with the
   orchestrator's retire, its ILK marked `node_retired`, never purged; `WORKFLOW_NOT_FOUND` is
   done), any other node by `kill_node` `{node_name, retire_instance: true}`; then, for an ED,
-  `delete_ilk` `{ilk_id, tenant_id}` on the ED, which marks it, and its system mailbox by SY.admin's
-  `ed_mailbox_delete` `{tenant_id, address}` (only when its key holds a value: a birth that failed at
-  its make made none; `MAILBOX_NOT_FOUND` is done); then the records go `removed`. A
-  tenant's grouping is named by the tenant's id or its short id, and has no person to mark.
+  `delete_ilk` `{ilk_id, tenant_id, reason: ed_removed}` on the ED, which marks it and frees every
+  address its person holds in identity (since 0.1.225, FINDINGS A-535: a new ED is born with its
+  mailbox name and no purge; the mark is sent whether the SHM holds the person or not, so one
+  marked before its removal is freed too, and an ILK identity holds no more is done), and, last,
+  its system mailbox and its password's key by SY.admin's `ed_mailbox_delete` `{tenant_id, address,
+  credential_key}` (only when its key holds a value: a birth that failed at its make made none, and
+  a removal tried again after the key went has nothing left to delete; FINDINGS A-540); then the
+  records go `removed`. A tenant's grouping is named by the tenant's id or its short id, and has no
+  person to mark. Only an ED's person goes with a reason: each node's mark names none.
 - **One deployment** (`deployment_id`): its nodes alone. The founding deployment alone is refused
   while the grouping has others, its connections among them (`DEPLOYMENT_NOT_REMOVABLE`);
   alone in its grouping, it ends the grouping as above. A connection's removal retires its IO: the

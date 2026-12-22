@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.224** (2026-12-21). Read from the code,
+> Contract as of **fluxbee 0.1.225** (2026-12-22). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1479,10 +1479,14 @@ A connection without TLS is never made.
 1. **The mailbox's name, Cloud's:** made as Cloud chooses (`pepita`, `psosa`); the address is that
    name `@ed.fluxbee.ai`. The mail server decides whether it is free: one it holds already fails
    the birth at its first step, `ed_mailbox_make`, with `MAILBOX_TAKEN`, and nothing is made. One
-   another deployment of the installation holds is refused at once (`ADDRESS_TAKEN`). One a removed
-   ED had stays its marked identity's until the operator purges it: the order is accepted and the
-   birth fails at its second step, `create_virtual_person`, with `ILK_DELETED`; `cd_remove` ends
-   it, and deletes the mailbox that birth made. Take another name (FINDINGS A-535).
+   another deployment of the installation holds is refused at once (`ADDRESS_TAKEN`). **One a
+   removed ED had is free again, from 0.1.225:** `cd_remove` of an ED frees its name, and a new ED
+   is born with it as with any other, with a new and empty mailbox and no purge. The hive holds no
+   name for the tenant that had it: a freed name is given to whichever of your tenants orders it
+   first, so **whom a name goes to is your rule**. Mail people still send to that address reaches
+   the ED that takes it: if a name that was one company's must not go to another's, do not order
+   it for the other. (Up to 0.1.224 such a birth failed at its second step, `create_virtual_person`,
+   with `ILK_DELETED`, until the operator purged the removed ED's identity.)
 2. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
    *general* credential of your tenant: `put_token` with `resource_type: "anthropic"`, the value
    `{"api_key": "…"}`, and neither `owner_node` nor `nodes`. Without one, `cd_deploy` answers
@@ -1529,9 +1533,10 @@ One deployment, the executive's, which founds the ED. `grouping.id` is the ED's 
 
 The ED is then `active`, with its system mailbox as its channel: people write to its email from
 the first minute. A birth that fails after its first step resumes with the same order and makes no
-second mailbox; `cd_remove` of the ED deletes the mailbox, and its key stays in your tenant's vault,
-as every secret does. The `ed_mailbox:` keys are the hive's: `put_token` and `delete_token` refuse
-them; `list_tokens` lists them, as any key, by name.
+second mailbox; `cd_remove` of the ED deletes the mailbox and, from 0.1.225, its key with it: it is
+the one secret of your tenant the hive deletes on its own, since the hive made it. The
+`ed_mailbox:` keys are the hive's: `put_token` and `delete_token` refuse them; `list_tokens` lists
+them, as any key, by name, while their ED is there.
 
 #### A certificate the hive does not trust
 
@@ -1638,24 +1643,57 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
 state that is not `connecting`, within 90 s, and records it as the deployment's `connection_check`
 `{state, detail?, fingerprint?, subject?, issuer?, at_ms}` (`cd_get`). The deployment goes
 `active` whatever the state, and no state retires the IO: each heals by itself or by an order.
-It is read once: an IO whose channel the identity registry refuses says `connected` for a moment
-before, between its login and the registry's answer, and the check may have recorded that (as
-built, FINDINGS A-537). The node's own status (`health_state`, `last_error`) says what it is now.
+It is read once a run; the node's own status (`health_state`, `last_error`) says what it is now.
+
+**`connected` means it works, from 0.1.225.** An IO says `connected` only once its server took its
+login **and** the identity registry holds its channel on the ED, so a `connection_check` of
+`connected` is a mailbox that takes and sends. A channel the registry refuses reads
+`address_refused`, never `connected` first. In the run's steps the check now comes after the IO's
+relation to its ED (`set_ilk_works_for:mailbox`, then `check_connection:mailbox`). And the IO
+writes nothing in the registry before its login: an order with a wrong password reads
+`auth_failed` and takes no address. (Up to 0.1.224 an IO said `connected` at its login, a moment
+before the registry could refuse its channel, and the check could record that; and a mailbox's
+address was written as soon as its IO started.)
 
 | `connection_check.state` | what | how it heals |
 |---|---|---|
-| `connected` | IMAP and SMTP both took the login | |
+| `connected` | IMAP and SMTP both took the login, and the identity registry holds the mailbox's channel on the ED | |
 | `waiting_credential` | the credential's key holds no value yet | `put_token` on that key: the IO logs in |
-| `auth_failed` | IMAP or SMTP refused the login | ask the user for the password again and `put_token` it on the same key: the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout. The same password put again changes nothing and tells the IO nothing (as built, FINDINGS A-538): when it was the right one, `cd_remove` the connection and order it again |
+| `auth_failed` | IMAP or SMTP refused the login; nothing of the mailbox is written in the identity registry | ask the user for the password again and `put_token` it on the same key: with a new value the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout. The same password put again changes nothing and tells the IO nothing: when it was the right one all along (the account was locked, say), send **the order to try again** (below) |
 | `untrusted_certificate` | the certificate is not trusted; `detail` says why | the pin or the host, by `cd_upgrade` (above) |
 | `unreachable` | the server's name does not resolve, or it refuses, does not answer or answers something the IO cannot use | itself: the IO tries again, from 5 s to a minute apart; a wrong host, port or security, by `cd_upgrade` |
-| `address_refused` | the identity registry refused the IO's channel: another identity or another node holds it; `detail` names the registry's code. The IO takes and sends nothing | once the other holder is gone, `cd_remove` the connection and order it again: its IO comes back and connects (seen on 0.1.224: removed in 3 s, connected 7 s after its order). A new value of its key or a `cd_upgrade` that changes a blank makes the IO try again too; the same value put again does not (as built, FINDINGS A-538) |
+| `address_refused` | its server took the login and the identity registry refused the IO's channel: another identity or another node holds its address; `detail` names the registry's code. The IO takes and sends nothing | once the other holder is gone, send **the order to try again** (below): the IO logs in once more and writes its channel. The same value of its key put again does not try again |
 | `connecting` | the IO was still connecting when the 90 s ended | read its live state (below) |
 | `unknown` | the IO's status said nothing of its connection within the 90 s (the hive's word: no IO says it) | read its live state (below) |
 
 `connection_check` is what the run read, once; the connection's live state is its IO's status
 (below). An upgrade and a going back check it again. Before 0.1.189 every state but `connected`
 failed the deployment (`CONNECTION_FAILED`) and retired its IO; that is gone.
+
+**The order to try again** (from 0.1.225): "try again" is an order of yours, never a side effect of
+saving a credential. It is `cd_upgrade` of the connection's deployment to the version it runs, with
+no blanks:
+
+```json
+{"op": "cd_upgrade", "tenant_id": "tnt:94cd37b8-…",
+ "params": {"deployment_id": "dp5ccccccc", "version": "2", "request_key": "cloud-mail-retry-1"}}
+```
+
+- The IO is given the config it holds once more: a new instance of its channel, which logs in
+  **once** and, when the server takes it, writes its channel in the identity registry again.
+- The run checks the connection again: follow it with `cd_get` to `active`, and read its new
+  `connection_check`.
+- It is how `auth_failed` heals when the credential in the vault is already the right one, and how
+  `address_refused` heals once its address is free. Offer it as a "Retry" button on a connection in
+  either state; with a wrong password still in the vault it reads `auth_failed` again, having
+  tried that password once more.
+- A new `request_key` each time: the same key asked again answers what it did and tries nothing.
+  For any deployment that is not a connection, an upgrade that changes nothing is still
+  `INVALID_REQUEST`.
+- Each try ends as a new version of the deployment, with the same content (`versions`,
+  `current`). `cd_rollback` goes back among the last three versions to one of another content: after
+  three tries in a row there is none, and the way back to earlier values is a `cd_upgrade` with them.
+- The ED's own system mailbox has no such order: it is the hive's.
 
 **Listing them:**
 
@@ -1702,7 +1740,8 @@ An ED's connections are its deployments that carry `connection` and are not `rem
   arrivals not refused; otherwise `DEGRADED`, and `last_error` `{code, message}` says why: its
   connection's state (`connecting`, `unreachable`, `untrusted_certificate`) with its detail;
   `missing_secret` while it waits for its credential; `auth_failed` (the server's detail, and that
-  it is "not tried again until its credential is saved again or a new one comes");
+  it is "not tried again until a new credential comes or its config is given again", which the
+  order to try again does);
   `address_refused` (the identity registry refused its channel, with the registry's code);
   `sends_failing` (three sends in a row failed: how many, how long ago, why); or
   `arrivals_refused` (three mails in a row refused for good). Three in a row that go well, or a
@@ -1764,15 +1803,16 @@ say, later:
 
 - **A new ED's email** another identity holds (a Fluxbee Cloud account `register_human` made, or
   a signup not finished; a person's email in any tenant; an address a contact wrote in from; a
-  removed ED's or person's email, until the operator purges it): the order is accepted, and the
-  birth fails at `create_virtual_person` (below).
+  removed person's email, until the operator purges it): the order is accepted, and the
+  birth fails at `create_virtual_person` (below). A removed ED's email is not one, from 0.1.225:
+  `cd_remove` of an ED frees it.
 - **A connection's address** another identity or another node holds: the registry refuses the
   channel when the connection's IO writes it, and the IO's status says `address_refused` (above).
-  The mailbox that was the email of a removed ED born of `plain-ed` 6 is one: that address stays
-  the removed ED's (`ILK_DELETED` in the status's `detail`) until the operator purges it, so such
-  an ED made again does not get its mailbox back by itself (FINDINGS A-535). A mailbox a
-  connection held is free once that connection, or its ED, is removed: the address goes with the
-  node that wrote it (seen on 0.1.224).
+  A mailbox a connection held is free once that connection, or its ED, is removed: the address
+  goes with the node that wrote it (seen on 0.1.224). The mailbox that was the email of an ED
+  born of `plain-ed` 6 is free too once that ED is removed on 0.1.225 or later: the removal frees
+  every address the ED was born with. One removed on 0.1.224 or before keeps it (`ILK_DELETED` in
+  the status's `detail`) until the operator purges its identity.
 
 **The same `request_key` again**, with the same content:
 
@@ -1797,7 +1837,7 @@ it (from 0.1.189): read its `connection_check`.
 | `failure.error_code` | step | what happened | what to do |
 |---|---|---|---|
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
-| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | another identity holds the email: a Fluxbee Cloud account, a signup not finished, a person or a contact of any tenant (`ADDRESS_TAKEN`), or a removed ED or person (`ILK_DELETED`, until the operator purges it). No ED was made; its mailbox was, and `cd_remove` deletes it | `cd_remove` the deployment, and another mailbox name |
+| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | another identity holds the email: a Fluxbee Cloud account, a signup not finished, a person or a contact of any tenant (`ADDRESS_TAKEN`), or a removed person, or an ED removed on 0.1.224 or before (`ILK_DELETED`, until the operator purges it; an ED removed from 0.1.225 on holds none). No ED was made; its mailbox was, and `cd_remove` deletes it | `cd_remove` the deployment, and another mailbox name |
 | `SOURCE_NOT_FOUND` | `desired_state` | the hive holds no copy of the package the deployment runs | give the operator the `deployment_id` |
 | `DESIRED_STATE_INVALID` | `desired_state` | the package and the deployment's values make no state to run: a value the package's own checks refuse (from 0.1.216; before, `SOURCE_NOT_FOUND`). The order's checks refuse a bad value first (`BLANK_INVALID`), so a run meets it rarely | give the operator the `deployment_id` |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |
@@ -1851,19 +1891,25 @@ removed already answers `accepted: false` and `state: "removed"`.
 
 - **An ED:** its deployments newest first (its connections and capabilities before its executive),
   each node retired (an IO before the conscious, so that nothing more comes in), and then the ED is
-  marked deleted.
+  marked deleted and, from 0.1.225, every address it was born with is freed; last, its system
+  mailbox is deleted with its mail, and its `ed_mailbox:` key with it.
 - **One connection or capability:** its nodes alone; the ED stays as it is, its email included.
 - **The founding deployment alone,** while its ED has others, answers `DEPLOYMENT_NOT_REMOVABLE`:
   remove the ED with `grouping_id`.
 - While another run of the ED is under way it answers `BUSY`. A removal that fails leaves its
   deployments `failed` (`operation: remove`), and `cd_remove` again resumes it.
 
-What stays: the identities, marked, with their history; the ED's document; the ED's email, held by
-its marked identity until the operator purges it (`register_human` with it answers `ILK_DELETED`,
-and a new ED with it fails at `create_virtual_person`), and not its connections' addresses, which
-went with their nodes; the credentials, for you to delete
-(`delete_token`); published pages until they expire; the deployments' records, `removed`, until
-the operator forgets them.
+What stays: the identities, marked, with their history; the ED's document; the credentials you
+stored, for you to delete (`delete_token`); published pages until they expire; the deployments'
+records, `removed`, until the operator forgets them.
+
+What goes, from 0.1.225: **the ED's addresses.** Its email (its mailbox's name) is free at once
+for a new ED of any of your tenants, with no purge, and whom it goes to is your rule (above, step
+1); its connections' addresses went with their nodes, as before. And **its mailbox's key**
+(`ed_mailbox:<short id>`), which the hive made and deletes; `list_tokens` lists it no more. An ED
+removed on 0.1.224 or before keeps its email held by its marked identity until the operator purges
+it (`register_human` with it answers `ILK_DELETED`, and a new ED with it fails at
+`create_virtual_person`), and its key stays in your vault.
 
 **A removed deployment forgotten** (from 0.1.184): Archi and the operator, never Cloud, may forget
 a `removed` deployment once its whole ED is removed (SY.deploy's `cd_forget`). Its record goes:
@@ -1884,7 +1930,7 @@ identities, never a new deployment.
 | field | | |
 |---|---|---|
 | `params.deployment_id` | required | the deployment |
-| `params.version` | required | a version of its package `cd_catalog` offers it, or the version it runs, to change its blanks alone (offered or not) |
+| `params.version` | required | a version of its package `cd_catalog` offers it, or the version it runs, to change its blanks alone (offered or not). A connection's, the version it runs with no blank sent, is the order to try again (from 0.1.225, above) |
 | `params.blanks` | optional | the blanks that change; a blank not sent keeps its value. A blank the version adds must be sent, unless it is optional |
 | `params.request_key` | required | your id for this order, unique in your tenant across every order (births, upgrades, goings back) |
 
@@ -1909,7 +1955,8 @@ identities, never a new deployment.
 - **Checked before anything moves,** as a new order is: `NOT_FOUND`, `SOURCE_NOT_FOUND` (a version
   not offered), `BLANK_INVALID`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE`, `RESOURCE_TYPE_MISMATCH`,
   `AI_KEY_MISSING`, `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `REQUEST_KEY_REUSED`;
-  `INVALID_REQUEST` for an order that changes nothing, or a deployment that is neither `active`
+  `INVALID_REQUEST` for an order that changes nothing (but a connection's, from 0.1.225: the
+  order to try again), or a deployment that is neither `active`
   nor `failed` by an upgrade or a going back (a failed birth resumes with its own `cd_deploy`);
   `BUSY` while another run of its ED is under way.
 
@@ -2527,6 +2574,34 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.225
+
+An ED's removal frees its name, `connected` means the mailbox works, and "try again" is an order.
+No package changes, and no order of yours changes its shape.
+
+- **`cd_remove` of an ED frees its name.** Its mailbox name is free at once for a new ED, of any of
+  your tenants, with a new and empty mailbox and no operator's purge. The hive holds no name for the
+  tenant that had it, so **whom a freed name is given to is your rule**: mail still sent to that
+  address reaches the ED that takes it. The removal frees every address the ED was born with: the
+  email of an ED of `plain-ed` 6 (a customer's mailbox) too, which a connection of a new ED then
+  takes. An ED removed on 0.1.224 or before keeps its email held until the operator purges it.
+- **`cd_remove` of an ED deletes its mailbox's key** (`ed_mailbox:<short_id>`) with the mailbox;
+  `list_tokens` lists it no more. Every key you stored stays yours to delete.
+- **`connected` means it takes and sends.** A connection's IO says `connected` only once its server
+  took its login and the identity registry holds its channel on the ED. A channel the registry
+  refuses reads `address_refused` and never `connected` first, so a `connection_check` of
+  `connected` no longer hides a mailbox that does nothing. In the run's steps `check_connection`
+  now comes after `set_ilk_works_for`.
+- **A wrong password takes no address.** The IO writes nothing in the identity registry before its
+  login: an order with a wrong password reads `auth_failed`, and its address stays free.
+- **New: the order to try again** (§5.9): `cd_upgrade` of a connection's deployment to the version
+  it runs, with no blanks. The IO logs in once more and the run checks the connection again. Use it
+  for `auth_failed` when the credential in the vault is already the right one, and for
+  `address_refused` once its address is free: a "Retry" button on a connection in either state.
+- **The same credential saved again starts nothing.** A `put_token` with the value the key already
+  holds changes nothing and tells the IO nothing; before, the docs said it made the IO try again,
+  and it did not. A new value still connects the IO by itself.
 
 ### 0.1.224
 

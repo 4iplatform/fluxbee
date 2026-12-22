@@ -12,7 +12,8 @@
 //!   neither reads it nor writes it ([`refuse_service_key_access`]).
 //! - **The actions**: `ed_mailbox_status`, Archi's and SY.deploy's read: the configuration, the
 //!   key's SHA-256 and whether the service answers; `ed_mailbox_make` and `ed_mailbox_delete`,
-//!   SY.deploy's alone, the first step of an ED's birth and a step of its removal.
+//!   SY.deploy's alone, the first step of an ED's birth and the last of its removal: the make puts
+//!   the mailbox's password in the ED's key, the delete takes the key away with the mailbox.
 //!
 //! No log line and no answer holds a key or a password.
 
@@ -25,8 +26,8 @@ use sha2::{Digest, Sha256};
 
 use fluxbee_sdk::vault::{vault_key_is_valid, ED_MAILBOX_KEY_PREFIX, ED_MAILBOX_SERVICE_KEY};
 use fluxbee_sdk::{
-    RouterDispatcher, DEFAULT_ROOT_TENANT_ID, MSG_VAULT_GET, MSG_VAULT_GET_RESPONSE, MSG_VAULT_PUT,
-    MSG_VAULT_PUT_RESPONSE,
+    RouterDispatcher, DEFAULT_ROOT_TENANT_ID, MSG_VAULT_DELETE, MSG_VAULT_DELETE_RESPONSE,
+    MSG_VAULT_GET, MSG_VAULT_GET_RESPONSE, MSG_VAULT_PUT, MSG_VAULT_PUT_RESPONSE,
 };
 use json_router::solution_package::is_mailbox_name;
 
@@ -410,36 +411,46 @@ async fn make(
     }))
 }
 
-/// An ED's mailbox deleted with the ED (a step of SY.deploy's removal), its mail with it; its
-/// address stays held on the server for this installation. Its password's key stays in the
-/// vault: only Fluxbee Cloud deletes a tenant's secrets, with the whole tenant.
+/// An ED's mailbox deleted with the ED (the last step of SY.deploy's removal), its mail with it,
+/// and then its password's key from the ED's tenant's vault (FINDINGS A-540): the hive made the
+/// key at the birth for the mailbox this ends, so nothing reads it again. Its address stays held
+/// on the server for this installation. A mailbox the server holds no more is one an earlier try
+/// deleted: its key goes all the same. A key the vault holds no more is done too. The answer says
+/// what this call found of each.
 async fn delete(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     params: &Value,
 ) -> Result<Value, Refusal> {
-    let fields = params
-        .as_object()
-        .ok_or_else(|| Refusal::invalid("the body is {tenant_id, address}"))?;
-    if let Some(extra) = fields
-        .keys()
-        .find(|field| !matches!(field.as_str(), "tenant_id" | "address"))
-    {
-        return Err(Refusal::invalid(format!(
-            "{DELETE} takes only tenant_id and address, not {extra}"
-        )));
-    }
-    let tenant_id = tenant_field(params)?;
-    let address = text_field(params, "address")?.to_ascii_lowercase();
+    let request = DeleteRequest::from_params(params)?;
     let config = match read_config(ctx) {
         Config::On(config) => config,
         other => return Err(not_configured(&other)),
     };
-    split_address(&address, &config.domain)?;
+    split_address(&request.address, &config.domain)?;
     let key = service_key(ctx, client).await?;
-    delete_on_service(&config, &key, &address).await?;
-    tracing::info!(address = %address, tenant_id = %tenant_id, "an ED's system mailbox deleted");
-    Ok(json!({ "address": address, "deleted": true }))
+    let mailbox_found = match delete_on_service(&config, &key, &request.address).await {
+        Ok(()) => true,
+        Err(refusal) if refusal.code == "MAILBOX_NOT_FOUND" => false,
+        Err(refusal) => return Err(refusal),
+    };
+    let key_found = vault_delete(ctx, client, &request.credential_key, &request.tenant_id)
+        .await
+        .map_err(|detail| {
+            tracing::warn!(address = %request.address, key = %request.credential_key, detail = %detail, "an ED's system mailbox is deleted, its password's key is not: the step is asked again");
+            Refusal::retryable(
+                "MAILBOX_KEY_NOT_DELETED",
+                format!("{detail}; the mailbox is deleted, and the step may be asked again"),
+            )
+        })?;
+    tracing::info!(address = %request.address, key = %request.credential_key, tenant_id = %request.tenant_id, mailbox_found, key_found, "an ED's system mailbox deleted, its password's key with it");
+    Ok(json!({
+        "address": request.address,
+        "deleted": true,
+        "mailbox_found": mailbox_found,
+        "credential_key": request.credential_key,
+        "key_found": key_found,
+    }))
 }
 
 async fn delete_on_service(
@@ -469,6 +480,47 @@ async fn delete_on_service(
     }
 }
 
+/// A delete's request, as SY.deploy sends it: the ED's tenant, its mailbox's address and its
+/// password's key, which is an ED's mailbox key and no other (this action deletes no other key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeleteRequest {
+    pub(crate) tenant_id: String,
+    pub(crate) address: String,
+    pub(crate) credential_key: String,
+}
+
+impl DeleteRequest {
+    pub(crate) fn from_params(params: &Value) -> Result<Self, Refusal> {
+        let fields = params
+            .as_object()
+            .ok_or_else(|| Refusal::invalid("the body is {tenant_id, address, credential_key}"))?;
+        if let Some(extra) = fields
+            .keys()
+            .find(|field| !matches!(field.as_str(), "tenant_id" | "address" | "credential_key"))
+        {
+            return Err(Refusal::invalid(format!(
+                "{DELETE} takes only tenant_id, address and credential_key, not {extra}"
+            )));
+        }
+        Ok(Self {
+            tenant_id: tenant_field(params)?,
+            address: text_field(params, "address")?.to_ascii_lowercase(),
+            credential_key: mailbox_key_field(params)?,
+        })
+    }
+}
+
+/// `credential_key`, an ED's mailbox key: `ed_mailbox:<the ED's short id>`.
+fn mailbox_key_field(params: &Value) -> Result<String, Refusal> {
+    let credential_key = text_field(params, "credential_key")?;
+    if !credential_key.starts_with(ED_MAILBOX_KEY_PREFIX) || !vault_key_is_valid(&credential_key) {
+        return Err(Refusal::invalid(format!(
+            "credential_key is an ED's mailbox key, {ED_MAILBOX_KEY_PREFIX}<the ED's short id>"
+        )));
+    }
+    Ok(credential_key)
+}
+
 /// A make's request, as SY.deploy sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MakeRequest {
@@ -495,14 +547,7 @@ impl MakeRequest {
         }
         let tenant_id = tenant_field(params)?;
         let address = text_field(params, "address")?.to_ascii_lowercase();
-        let credential_key = text_field(params, "credential_key")?;
-        if !credential_key.starts_with(ED_MAILBOX_KEY_PREFIX)
-            || !vault_key_is_valid(&credential_key)
-        {
-            return Err(Refusal::invalid(format!(
-                "credential_key is an ED's mailbox key, {ED_MAILBOX_KEY_PREFIX}<the ED's short id>"
-            )));
-        }
+        let credential_key = mailbox_key_field(params)?;
         let assigned_ilk = text_field(params, "assigned_ilk")?;
         if !assigned_ilk.starts_with("ilk:") {
             return Err(Refusal::invalid(
@@ -744,6 +789,36 @@ async fn vault_put(
     ))
 }
 
+/// Deletes the key `key` of `tenant_id`. Whether the vault held it: one it holds no more
+/// (`KEY_NOT_FOUND`, a key of another tenant answers so too) is done.
+async fn vault_delete(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    key: &str,
+    tenant_id: &str,
+) -> Result<bool, String> {
+    let answer = vault_call(
+        ctx,
+        client,
+        "vault_delete",
+        MSG_VAULT_DELETE,
+        MSG_VAULT_DELETE_RESPONSE,
+        json!({ "key": key, "tenant_id": tenant_id }),
+    )
+    .await?;
+    if payload_is_ok(&answer) {
+        return Ok(true);
+    }
+    let code = payload_error_code(&answer).unwrap_or_else(|| "ERROR".to_string());
+    if code == "KEY_NOT_FOUND" {
+        return Ok(false);
+    }
+    Err(format!(
+        "SY.vault refused the delete of {key} ({code}): {}",
+        payload_error_detail(&answer).unwrap_or_default()
+    ))
+}
+
 async fn vault_call(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -902,6 +977,51 @@ mod tests {
                 .expect_err("not a name")
                 .code,
             "MAILBOX_NAME_INVALID"
+        );
+    }
+
+    /// A delete names its ED's tenant, its mailbox's address and its password's key, and nothing
+    /// else; the key is an ED's mailbox key, so the action deletes no other (FINDINGS A-540).
+    #[test]
+    fn a_delete_s_request_names_the_mailbox_and_its_key() {
+        let params = json!({
+            "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
+            "address": "Pepita@ed.fluxbee.ai",
+            "credential_key": "ed_mailbox:ed4qm7k2xa",
+        });
+        let request = DeleteRequest::from_params(&params).expect("valid");
+        assert_eq!(
+            request,
+            DeleteRequest {
+                tenant_id: "tnt:43d576a3-d712-4d91-9245-5d5463dd693e".to_string(),
+                address: "pepita@ed.fluxbee.ai".to_string(),
+                credential_key: "ed_mailbox:ed4qm7k2xa".to_string(),
+            }
+        );
+        for (field, value) in [
+            ("tenant_id", json!(DEFAULT_ROOT_TENANT_ID)),
+            ("credential_key", json!("acme-laura-imap")),
+            ("credential_key", json!(ED_MAILBOX_SERVICE_KEY)),
+            ("credential_key", Value::Null),
+            ("address", json!(" ")),
+            (
+                "assigned_ilk",
+                json!("ilk:550e8400-e29b-41d4-a716-446655440008"),
+            ),
+        ] {
+            let mut wrong = params.clone();
+            wrong[field] = value;
+            assert_eq!(
+                DeleteRequest::from_params(&wrong).expect_err(field).code,
+                "INVALID_REQUEST",
+                "{field}"
+            );
+        }
+        assert_eq!(
+            DeleteRequest::from_params(&json!([]))
+                .expect_err("no object")
+                .code,
+            "INVALID_REQUEST"
         );
     }
 
