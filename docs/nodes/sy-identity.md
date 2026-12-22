@@ -102,7 +102,9 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
 ## Data model
 
 - **ILK types:** `human`, `agent`, `system`, and `legal_entity` for a tenant's legal entity
-  (below). New ILKs are `temporary` until registered, then `complete` (`SHM_REG_STATUS_*`).
+  (below). New ILKs are `temporary` until registered, then `complete`; a person the frontdesk is
+  registering is `registering` meanwhile (`SHM_REG_STATUS_*`, [identity](../reference/identity.md)
+  §2.3).
 - **Tenants** are `pending`, `active` or `suspended`; one may sponsor others. The root tenant is
   protected: it cannot be deleted (`TENANT_ROOT_PROTECTED`) and holds the system.
 - **An ILK holds two lists that never mix:** its channels and its identifiers
@@ -203,9 +205,9 @@ Identity is created in two steps:
    - Cloud sends its proof code before this provision, so it asks first: SY.cloud's `get_ilk` by
      email finds an ED's email and marks it `virtual` (FINDINGS A-394), and Cloud sends no code
      to it.
-2. The router sends any message without an ILK, or with a `temporary` one, to the identity
-   frontdesk (`frontdesk_route` in `policy/system.rego`, `apply_identity_pre_resolve` in
-   `src/router/mod.rs`). The frontdesk, or the orchestrator for the nodes it launches, sends
+2. The router sends any message with no destination and without an ILK, or with a `temporary` or
+   `registering` one, to the identity frontdesk (`frontdesk_route` in `policy/system.rego`,
+   `apply_identity_pre_resolve` in `src/router/mod.rs`). The frontdesk, or the orchestrator for the nodes it launches, sends
    `ILK_REGISTER {ilk_id, ilk_type, tenant_id, identification}`, which makes the ILK `complete`
    (`register_ilk`). A person's `identification.email` and `identification.phone` are
    identifiers, never identification: SY.identity takes them out of it and writes them on the ILK
@@ -408,6 +410,7 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 | --- | --- | --- |
 | `ILK_PROVISION` | `IO.*`; `SY.cloud@motherbee`, for `register_human` | yes |
 | `ILK_REGISTER` | `SY.frontdesk.gov@`, `SY.orchestrator@` (its own hive's nodes), the configured `government.identity_frontdesk`, `SY.identity@<hive>` | yes |
+| `ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION` | `SY.frontdesk.gov@`, the configured `government.identity_frontdesk` | yes |
 | `ILK_ADD_CHANNEL` | `IO.*` and `SY.cloud@motherbee`, each for the channel it connects itself: on its own ILK, or on the ED it works for as `channel` | yes |
 | `ILK_SET_DEFINITION` | `SY.admin@`, `SY.architect@`, `SY.identity@<hive>` | yes |
 | `ILK_SET_TENANT` | `SY.admin@`, `SY.architect@` | yes |

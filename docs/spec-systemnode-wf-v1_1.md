@@ -1420,7 +1420,7 @@ Authorization for triggering a WF lives entirely in OPA. The WF node itself does
 For v1 of WF, authorization is expressed using the primitives that identity v2 already provides:
 
 - **`ilk_type`** — `human`, `agent`, `system`.
-- **`registration_status`** — `temporary`, `partial`, `complete`.
+- **`registration_status`** — `temporary`, `registering`, `partial`, `complete`.
 - **`tenant_id`** — the tenant the source ILK belongs to.
 - **Source L2 node name** — matched by exact name, prefix, or family (`AI.*`, `IO.*`, `SY.*`, `WF.*`). The router exposes `routing.src_l2_name` as part of the normalized input to OPA.
 

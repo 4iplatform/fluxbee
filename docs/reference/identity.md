@@ -59,7 +59,7 @@ Where identity lives:
 | --- | --- |
 | `ilk_id` | `ilk:<uuid>`. Never changes. |
 | `ilk_type` | `human`, `agent`, `system` or `legal_entity` (§2.2). |
-| `registration_status` | `temporary` or `complete` (§2.3). |
+| `registration_status` | `temporary`, `registering` or `complete` (§2.3). |
 | `tenant_id` | The tenant it is charged to. |
 | `identification` | Free JSON. The keys the code reads: `node_name`, `display_name`. It holds no `email` and no `phone`: a registration's are taken out of it and written as identifiers (§2.6). A person's `claimed_email`, an email they only typed, is stored and returned but never read as a key. So is `claimed_phone`, a registration's phone that another ILK of the tenant held, which SY.identity alone writes (§2.6). |
 | `definition` | An agent's cognitive definition (§4). `{}` for any other type. |
@@ -118,12 +118,31 @@ Rules:
 
 - `temporary`: created by `ILK_PROVISION` (`provision_temporary_ilk`). The person wrote in, and
   nobody has registered them yet.
+- `registering`: the frontdesk took the person to register them, and has not ended
+  ([registration-by-capability-v1](../registration-by-capability-v1.md): its stage 1; nothing sends
+  them until its stage 2). Two messages write it, one transition each, both the frontdesk's alone
+  (§7.1):
+  - `ILK_BEGIN_REGISTRATION {ilk_id}` (`begin_registration`): `temporary` to `registering`. On a
+    person already `registering` it answers ok with `changed: false` and writes nothing: a second
+    capability may ask for the same person.
+  - `ILK_CANCEL_REGISTRATION {ilk_id}` (`cancel_registration`): `registering` to `temporary`.
+  - Both take an active `human` that is not virtual (`registration_subject`; an alias is followed):
+    else `ILK_NOT_FOUND`, `INVALID_ILK_TYPE` or `ILK_VIRTUAL`. Any other status is refused with
+    `INVALID_REGISTRATION_STATUS`, a `temporary` one at a cancel included. The answer is
+    `{status, ilk_id, changed, registration_status}`.
+  - `ILK_REGISTER` ends it as it ends a `temporary`: the person is `complete`.
+  - Every rule that asks whether a person is registered reads `registering` as not yet
+    (`not_registered_yet`): the fast provision, a registration's merge, a contact, a signup pending,
+    a restore, a move of tenant.
 - `complete`: set by `ILK_REGISTER` (`register_ilk`), and by the seeding of system ILKs.
-- The SHM also has a code for `partial` (`SHM_REG_STATUS_PARTIAL`), but nothing in
-  `sy_identity.rs` writes that value.
+- In the SHM the status is a byte: 0 `temporary`, 1 `partial`, 2 `complete`, 3 `registering`
+  (`SHM_REG_STATUS_*`; `registration_status_name` in `src/shm/mod.rs` gives the name). The code for
+  `partial` keeps its place: nothing in `sy_identity.rs` writes that value yet.
 
-The router reads this status: a message to `Destination::Resolve` whose `src_ilk` is missing or
-`temporary` goes to the frontdesk (§2.6, step 3).
+The router reads this status: a message to `Destination::Resolve` whose `src_ilk` is missing,
+`temporary` or `registering` goes to the frontdesk (§2.6, step 3), and so does what a `registering`
+person writes by a channel to the node the channel names
+([routing-and-policy](routing-and-policy.md) §5).
 
 ### 2.4 Who owns which node identity
 
@@ -273,8 +292,10 @@ phone. It is no channel and has no `ich:` id.
 3. **The router sends the person to the frontdesk.** On `Destination::Resolve`,
    `resolve_target_with_identity` (`src/router/mod.rs`) forces the frontdesk (`hive.yaml`
    `government.identity_frontdesk`, read in `src/config/mod.rs`) when the message has no
-   `src_ilk`, or when its `src_ilk` (after alias resolution) is `temporary`. The decision is the
-   system route policy (`route_to_frontdesk` in `src/router/system_policy.rs`).
+   `src_ilk`, or when its `src_ilk` (after alias resolution) is `temporary` or `registering`. The
+   decision is the system route policy (`route_to_frontdesk` in `src/router/system_policy.rs`). An IO
+   with a fixed destination names its node, so its writers reach that node and not the frontdesk,
+   but for one the frontdesk is registering (§2.3).
 4. **SY.frontdesk.gov registers the person** with `ILK_REGISTER`
    (`nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`):
    - The tenant is the case's: the one SY.identity holds for the ILK, read from the identity SHM
@@ -1017,7 +1038,8 @@ workers, so an agent with a definition runs on a worker too.
 
 `action_requires_primary` lists every write:
 
-- the ILK writes: `ILK_PROVISION`, `ILK_REGISTER`, `ILK_SET_TENANT`, `ILK_ADD_CHANNEL`,
+- the ILK writes: `ILK_PROVISION`, `ILK_REGISTER`, `ILK_BEGIN_REGISTRATION`,
+  `ILK_CANCEL_REGISTRATION`, `ILK_SET_TENANT`, `ILK_ADD_CHANNEL`,
   `ILK_SET_DEFINITION`, and the Digital Executive's `ILK_CREATE_VIRTUAL`,
   `ILK_SET_WORKS_FOR` and `ILK_SET_DOCUMENT` (§2.10), and `ILK_UPDATE_PERSON` (§2.11);
 - the legal entity's writes: `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`,
@@ -1238,6 +1260,7 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 | --- | --- |
 | `ILK_PROVISION` | `IO.*`, any hive; `SY.cloud@motherbee`, which alone names the `installation` scope (§2.6) |
 | `ILK_REGISTER` | `SY.frontdesk.gov@` (same hive), `SY.orchestrator@` (its own hive's nodes), the configured frontdesk, `SY.identity@<hive>` |
+| `ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION` | `SY.frontdesk.gov@` (same hive), the configured frontdesk (§2.3) |
 | `ILK_ADD_CHANNEL` | `IO.*`, any hive; `SY.cloud@motherbee` (its door). Each on its own ILK, or on the person its ILK works for as its `channel` (§2.5) |
 | `ILK_SET_DEFINITION` | `SY.admin@`, `SY.architect@` (same hive), `SY.identity@<hive>` |
 | `ILK_SET_TENANT` | `SY.admin@`, `SY.architect@` (same hive) |
@@ -1364,7 +1387,8 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `TENANT_ROOT_PROTECTED`, `TENANT_ROOT_NOT_REGISTRABLE` | The root tenant is not editable, and takes no person. |
 | `SYSTEM_ILK_PROTECTED` | A system ILK: never deleted or restored, and purged only once retired, by SY.admin (§2.9). |
 | `HIVE_NOT_REMOVED` | `ILK_RETIRE_HIVE` of the primary's own hive; from SY.admin's `retire_hive_ilks`, the motherbee or a hive the registry still lists (§2.9). |
-| `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, or a relation that names no person (§4, §2.10). |
+| `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, a relation that names no person (§4, §2.10), or a registration begun or cancelled on one that is not a person's (§2.3). |
+| `INVALID_REGISTRATION_STATUS` | `ILK_BEGIN_REGISTRATION` on a person who is not `temporary` (nor already `registering`), or `ILK_CANCEL_REGISTRATION` on one who is not `registering` (§2.3). |
 | `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10); `ILK_REGISTER` of an id an alias names: the ILK merged into another (§2.7). |
 | `ALIAS_TABLE_FULL` | A merge would leave more aliases than `identity.max_ilk_aliases` has room for (§2.7): a registration's, or `ILK_UPDATE_PERSON`'s. Nothing changes; the operator raises the key in `hive.yaml`. |
 | `ADDRESS_TAKEN` | An identifier another ILK holds. A Digital Executive's (its email at `ILK_CREATE_VIRTUAL`, one its node adds, or one of its identifiers at `ILK_RESTORE`) that another ILK holds in any scope; an ED's email that a Fluxbee Cloud signup, a person's `ILK_REGISTER` or `ILK_UPDATE_PERSON`, in any tenant, asks for: the detail names the scope, never the identifier. A phone or another email that `ILK_UPDATE_PERSON` gives a person and another registered person of the tenant holds (§2.10, §2.11). A registration's phone never answers it (§2.6). |

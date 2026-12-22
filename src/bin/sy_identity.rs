@@ -7309,12 +7309,17 @@ impl IdentityRuntime {
                         };
                         match done {
                             Ok((ok, changed)) => {
+                                // read outside the macro: inside it `Value` is tracing's trait
+                                let status = ok
+                                    .get("registration_status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
                                 tracing::info!(
                                     action,
                                     trace_id = %trace_id,
                                     src_l2_name = src_l2_name.unwrap_or("<unknown>"),
                                     ilk_id = %req.ilk_id,
-                                    registration_status = ?ok.get("registration_status").and_then(Value::as_str),
+                                    registration_status = status,
                                     changed = changed.is_some(),
                                     "identity wrote a registration's status"
                                 );

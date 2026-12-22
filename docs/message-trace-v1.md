@@ -174,6 +174,7 @@ An entry takes about 90 bytes. A cycle of 4 to 12 entries is 0.4 to 1.1 KB, unde
 | An agent (the AI runtime, as it sends) | each reply | the agent → the requester | the option it chose, when it answers a menu; `busy` for a turn it did not run; `resent` once an answer that did not reach its node goes again (FINDINGS A-454) |
 | The frontdesk (an agent) | each reply | the frontdesk → the requester | `identity_assigned` or `identity_not_assigned` once it decides, and its result's code (decision 14) |
 | The router | a message with no destination | the router → the destination it picked | `resolve` |
+| The router | a message an IO sent to its node, whose writer the frontdesk is registering ([registration-by-capability-v1](registration-by-capability-v1.md) §3) | the router → the frontdesk | `registering` |
 
 The last column is what each node writes by default. The words are free: a node adds whatever
 else it knows it did.

@@ -591,8 +591,10 @@ The rules of `fluxbee/system/allow`:
 | 6 | `RT.gateway@motherbee` | `WAN_REACHABILITY_VOUCH` (§5.2) |
 
 The second entrypoint, `fluxbee/system/frontdesk_route`, applies before the user layer when
-`routing.dst` is `null`. It sends a message with no `src_ilk`, or from a `temporary` ILK, to the
-identity frontdesk named in `government.identity_frontdesk` (default `SY.frontdesk.gov@<hive>`).
+`routing.dst` is `null`. It sends a message with no `src_ilk`, or from a `temporary` or
+`registering` ILK, to the identity frontdesk named in `government.identity_frontdesk` (default
+`SY.frontdesk.gov@<hive>`). It also sends there what a `registering` person writes by a channel to
+the node the channel names ([routing-and-policy](routing-and-policy.md) §5).
 
 Nodes add their own caller checks on top. For example, SY.identity accepts each identity action
 only from listed callers (`allowed_prefixes` in `IdentityRuntime::new`), and SY.vault accepts writes

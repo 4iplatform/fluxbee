@@ -45,7 +45,9 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
 - **R7. An IO has no frontdesk of its own** (the operator, 2026-12-01). The router sends a writer
   without an identity to the frontdesk, by its policy (`frontdesk_route` in `policy/system.rego`),
   when the message's destination is resolved. With a fixed destination, that destination attends to
-  writers it does not know.
+  writers it does not know. One case is the router's and not the IO's: what a person the frontdesk
+  is registering writes goes to the frontdesk, though the IO names its node
+  ([registration-by-capability-v1](../registration-by-capability-v1.md) §3).
 - **R8. An IO is named by what it does, then by its provider or technology** (the operator,
   2026-12-05): *"que los nodos nombren la funcionalidad y proveedor o tecnología en el nombre"*.
   Simpler nodes, and names that read clearly on the web and for the user. One function over several

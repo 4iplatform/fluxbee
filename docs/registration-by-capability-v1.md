@@ -1,7 +1,9 @@
 # Registration asked by a capability (v1)
 
 > **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
-> day, its four details decided (§5.1 to §5.3), its code being written; stage 2 not started. The talk, with the operator's
+> day and its four details decided (§5.1 to §5.3). Of stage 1, SY.identity, the policy and the router are
+> written (§5.1, §5.2; not installed); the IO skeleton's part (§5.3) waits for two points put to the
+> operator. Stage 2 is not started. The talk, with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
@@ -85,12 +87,19 @@ What goes to the frontdesk, by who writes and by whether the message names its n
 |---|---|---|
 | No ILK | The frontdesk (today) | Delivered (today) |
 | `temporary` | The frontdesk (today; the way the door's message arrives) | Delivered (today; the ED attends a stranger) |
-| `registering` | The frontdesk (new) | **The frontdesk (new)** |
+| `registering` | The frontdesk (new) | **The frontdesk (new)**, when a channel's node (an IO) sends it and it is no notice; else delivered |
 | `partial`, `complete` | The operator's policy (today) | Delivered (today) |
 
 One behavior is new: the router asks the system rule for a message that names its node too, and a
 `registering` writer overrides the destination. The status is the person's, not a conversation's: while it
 lasts, everything they write goes to the frontdesk, by any channel and to any ED.
+
+**What a person writes is what their channel's node delivers.** A person's ILK also rides, as `meta.src_ilk`,
+on messages other nodes send about them: SY.cognition's and SY.storage's answers copy it from the message they
+answer, and so do a node's config answers. A rule on the status alone would take those to the frontdesk too.
+So the new case holds only for a message an IO node sends (the name the router stamps, which no node writes)
+and that is no notice (§5.2): the reading of decision 8's *"lo que escribe alguien"*, found while writing
+stage 1. A message with no destination is asked as today, whoever sends it.
 
 ## 4. What the code says today (read on 2026-12-22, 0.1.226)
 
@@ -134,23 +143,36 @@ lasts, everything they write goes to the frontdesk, by any channel and to any ED
   - `ILK_CANCEL_REGISTRATION`: `registering` to `temporary`. Refused on any other status.
 - `ILK_REGISTER` takes a `registering` ILK to `complete` as it takes a `temporary`.
 - Each rule that names `temporary` reads a `registering` ILK as not registered yet.
-- The readers follow: the Rust SDK's name for the code, the Go SDK's facts of an ILK (which gain the
-  status), the router's two readings.
+- Both refuse an ILK that is not a person's (`INVALID_ILK_TYPE`), a virtual person (`ILK_VIRTUAL`), a
+  marked or unknown one (`ILK_NOT_FOUND`) and any other status (`INVALID_REGISTRATION_STATUS`), and answer
+  `{status, ilk_id, changed, registration_status}`. Each runs on the primary and travels to the other hives
+  as any write of an ILK does.
+- The readers follow: the Rust SDK's name for the code, the router's two readings, and SY.cloud's own
+  reading of a signup pending (a `registering` person is still one), so Fluxbee Cloud's lists can show
+  `registration_status: "registering"`. The Go SDK's facts of an ILK gain the status with the door that
+  reads it (stage 2, §5.4), not before its use.
 
 ### 5.2 The system policy and the router
 
-- `frontdesk_route` takes two more inputs, whether the message names its node and whether it is a notice,
-  and its rules become §3's table. Both baked wasm are compiled again; CI compares them with the Rego.
+- `frontdesk_route` takes three more inputs: whether the message names its node (`dst_present`), whether a
+  channel's node sends it (`from_channel`: the router-stamped sender is an IO node) and whether it is a
+  notice (`notice`). Its rules become §3's table. Both baked wasm are compiled again; CI compares them with
+  the Rego.
 - **A notice is delivered as addressed** (the operator, 2026-12-22: *"si, el aviso se entrega al ED como
   hoy"*): the rule for `registering` is for what a person writes. A copy, a machine's mail or a bounce
   (`meta.context.io.notice`) whose writer is `registering` reaches the ED, which notes it as today, and the
   frontdesk never takes an automatic reply for the person's answer.
-- The router asks the rule for a message that names its node and carries an ILK. When the rule says so, the
-  message goes to the hive's frontdesk in place of the node it names, and the trace says so.
+- The router asks the rule for a message an IO node sends that names its node and carries an ILK, and for
+  no other message that names its node. When the rule says so, the message goes to the hive's frontdesk in
+  place of the node it names, and the trace says so (the router's entry, `act: ["registering"]`,
+  [message-trace-v1](message-trace-v1.md) §5).
 - **The rule is asked once, by the router that takes the message from its node** (the operator, 2026-12-22:
   *"si, una sola vez en el router que recibe ... de hecho las reglas OPA son globales"*), with its own
   hive's copy of identity. A router that gets the message from another router delivers it as addressed.
-- That read is of one ILK, not a copy of the region, and logs no line for each message.
+- That read is of one ILK, not a copy of the region, and logs no line for each message: one line every ten
+  minutes, while there are reads, says how many and their mean and longest time. The region's table of ILKs
+  has no index by id, so the read walks its live entries (FINDINGS A-546). When the region cannot be read,
+  the message is delivered as addressed.
 
 ### 5.3 The IO skeleton
 

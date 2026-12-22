@@ -71,9 +71,15 @@ Source: `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs` (the whole node),
 the baked system policy whether to force it to the frontdesk (`policy/system.rego`, entrypoint
 `fluxbee/system/frontdesk_route`):
 
-- `frontdesk_route if not input.src_ilk_present`: the message carries no ILK at all;
-- `frontdesk_route if input.registration_status == "temporary"`: the sender's ILK is temporary
-  (provisioned, not yet registered).
+- the message carries no ILK at all (`not input.src_ilk_present`);
+- the sender's ILK is `temporary` (provisioned, not yet registered) or `registering` (this node
+  took them to register, and has not ended).
+
+For a message that names its node the policy says yes in one case: an IO node sends it, it is no
+notice, and its writer is `registering`
+([routing-and-policy](../reference/routing-and-policy.md) §5). The frontdesk does not write
+`registering` yet: that is stage 2 of
+[registration-by-capability-v1](../registration-by-capability-v1.md).
 
 `resolve_target_with_identity` and `apply_identity_pre_resolve` in `src/router/mod.rs` apply it.
 The target is `government.identity_frontdesk` from hive.yaml (with `@<hive>` added if it has

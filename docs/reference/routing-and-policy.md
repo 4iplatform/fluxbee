@@ -380,7 +380,7 @@ The system step comes first; when it names a target, the user policy is not cons
    - an `src_ilk` with an alias (an ILK merged into another; an alias has no end) is replaced by
      its canonical ILK in the copy the
      policy sees (`canonicalize_src_ilk_and_status`); the delivered message keeps the original;
-   - an ILK whose `registration_status` is `temporary` goes to the frontdesk
+   - an ILK whose `registration_status` is `temporary` or `registering` goes to the frontdesk
      (`apply_identity_pre_resolve`).
 
    An `src_ilk` that is not `ilk:<uuid>`, or that the region does not list as active, is not sent to
@@ -398,6 +398,29 @@ The system step comes first; when it names a target, the user policy is not cons
   The next router runs steps 1–4 again with its own identity region, policy and frontdesk name
   (`handle_peer_message`, `handle_wan_message`).
 
+**One message that names its node goes to the frontdesk too:** what a person the frontdesk is
+registering writes by their channel
+([registration-by-capability-v1](../registration-by-capability-v1.md) §3).
+
+- **Which:** a unicast message to a name, that an IO node sends (its router-stamped `src_l2_name`,
+  §2, is an `IO.` name), with a `meta.src_ilk`, that is no notice of its channel
+  (`meta.context.io.notice` with a `kind`), and whose writer's status is `registering`
+  (`frontdesk_for_a_registering_writer`). The decision is the system policy's (§6.1); the router
+  gathers its facts.
+- **Asked once,** by the router that takes the message from its node (`handle_message`), with its own
+  hive's identity region. It writes the frontdesk's name as the message's `dst`, notes
+  `act: ["registering"]` in the trace, and logs `router sent a registering person's message to the
+  frontdesk`. From there the message travels as any unicast: no other router asks again.
+- **The read is of one ILK** (`read_registration_status`, `IdentityRegionReader::registration_status_of`):
+  the entry, an alias followed, read in place under the region's seqlock, with no copy of the region
+  and no line for each message. Every ten minutes, while there are reads, one line says how many and
+  their mean and longest time in microseconds (`router read the registration status of who writes by
+  a channel`). Identity is read for no other message that names its node.
+- **When the region cannot be read,** or lists no such active ILK, the message is delivered as
+  addressed; a warning says so at most every ten minutes.
+- A message any other node sends with a person's ILK on it (an AI node's request, SY.cognition's or
+  SY.storage's answer) is never taken: the rule holds only for what a channel's node delivers.
+
 ---
 
 ## 6. The system policy
@@ -410,7 +433,7 @@ wasm and baked into the router binary with `include_bytes!` (`src/router/system_
 | Entry point | Wasm | Input | Answers |
 | --- | --- | --- | --- |
 | `fluxbee/system/allow` | `policy/system.wasm` | `{action, src_l2_name, hive_id}` | may this origin perform this protected action here |
-| `fluxbee/system/frontdesk_route` | `policy/system_route.wasm` | `{src_ilk_present, registration_status}` | send this sender to the frontdesk (§5) |
+| `fluxbee/system/frontdesk_route` | `policy/system_route.wasm` | `{src_ilk_present, registration_status, dst_present, from_channel, notice}` (`RouteFacts`) | send this message to the frontdesk (§5) |
 
 - **Not editable at run time.** No region and no endpoint reaches it. It changes only by editing the
   Rego, compiling both wasms (`UPDATE_SYSTEM_WASM=1 go test -run
@@ -533,7 +556,7 @@ Each Resolve reads the identity region and passes it as `data` (`build_dynamic_i
     "ilk:<uuid>": {
       "tenant_id": "tnt:<uuid>",
       "ilk_type": "human | agent | system | legal_entity | unknown",
-      "registration_status": "temporary | partial | complete",
+      "registration_status": "temporary | registering | partial | complete",
       "handler_node": "AI.sales@worker1",
       "role_hash": "<64 hex> or null",
       "skill_hashes": ["<64 hex>"],
@@ -586,7 +609,7 @@ target := "AI.support.vip@motherbee" if {
 ```
 
 - The same wasm runs on every hive. To branch by hive, use `input.routing.src_l2_name`.
-- A message with no `src_ilk`, or a `temporary` one, never reaches this policy (§5).
+- A message with no `src_ilk`, or a `temporary` or `registering` one, never reaches this policy (§5).
 - Two rules for `target` that give different values are a conflict: the compiled wasm stops with a
   runtime error (`var assignment conflict`, OPA v0.68 `internal/compiler/wasm`) and the sender gets
   `UNREACHABLE OPA_ERROR`. Keep the alternatives in one `else` chain.
@@ -847,7 +870,8 @@ Known limits:
 | `NODE_NOT_FOUND` for a name | the full `role@hive`; the node connected (`GET /hives/{hive}/nodes`); its hive in the LSA and not stale; a `@*` destination |
 | `VPN_BLOCKED` | `GET /hives/{hive}/vpns` on both hives; the `vpn_id` in the node's ANNOUNCE; the edge rules |
 | A message vanished | a `DROP` route on a hive the message passed, or on its destination's hive (`GET /hives/{hive}/routes`; another hive's routes apply to its own names and to `name@*`, §3.2); the router log lines in §3.7 and §6.3 |
-| `dst: null` lands on the frontdesk | `meta.src_ilk` absent, or the ILK `temporary` (§5) |
+| `dst: null` lands on the frontdesk | `meta.src_ilk` absent, or the ILK `temporary` or `registering` (§5) |
+| A person's message lands on the frontdesk, not on the node their IO names | the person is `registering` (§5); the message's trace has the router's entry with `registering` |
 | `OPA_ERROR` | `GET /hives/{hive}/opa/status` (no policy, or a router in error); the router log `opa resolve failed` |
 | `OPA_NO_TARGET` | the policy gave no string; `data.identity` lacks the sender (§7.3) |
 | `LINK_BUSY` | the router's line `router did not queue frames for a link whose queue is full (LINK_BUSY)`: which link (`link`, `peer`), its depth, how often; then that node or hive: is it alive and reading (§1) |

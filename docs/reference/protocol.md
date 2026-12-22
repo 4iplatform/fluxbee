@@ -204,7 +204,7 @@ Only the lowercase string `broadcast` means broadcast; any other string is a uni
    `policy/system.rego`) sends the message to the identity frontdesk, `SY.frontdesk.gov@<hive>`
    unless `hive.yaml` `government.identity_frontdesk` names another (`src/config/mod.rs`).
 2. A `src_ilk` whose registration status in the identity shared memory (`/jsr-identity-<hive>`) is
-   `temporary`: the frontdesk too.
+   `temporary` or `registering`: the frontdesk too.
 3. Otherwise the operator's OPA policy picks the target. Its input is
    `{meta, routing: {src, src_l2_name}, action}`, where `action` is `meta.msg` (`build_opa_input`,
    `src/opa.rs`), with identity data from the shared memory. No policy loaded or an evaluation

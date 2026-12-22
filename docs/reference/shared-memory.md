@@ -334,7 +334,7 @@ since version 10 a channel has no `enabled` (§11.2.1).
   2 suspended), `flags`, `max_ilks`, `sponsor_tenant_id`, `created_at`, `updated_at`. Tenants
   marked deleted are left out.
 - `IlkEntry`: `ilk_id`; `ilk_type` (0 human, 1 agent, 2 system, 3 legal entity); `registration_status`
-  (0 temporary, 1 partial, 2 complete); `flags`; `tenant_id`, the tenant the ILK is charged to;
+  (0 temporary, 1 partial, 2 complete, 3 registering); `flags`; `tenant_id`, the tenant the ILK is charged to;
   `display_name`; `handler_node`, the serving node's L2 name (the ILK's `node_name`);
   `first_identifier` (offset 292), the first of its identifiers in the identifiers' table, as the
   slot plus one, 0 for none, and `identifier_count` (offset 296), how many it has; `role_hash`,
