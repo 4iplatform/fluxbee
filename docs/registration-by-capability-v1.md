@@ -253,8 +253,14 @@ Stage 1's four were decided on 2026-12-22 and are written in §5.1 to §5.3: ide
 notice by a `registering` writer, the IO's wait for its copy, and the rule asked once across hives. Stage
 2's:
 
-1. **Names:** the action's field, the refusal's code, the door's message, the key the frontdesk's word
-   travels in.
+1. **Names. Decided 2026-12-22:** the action's field is `requires_registration: true` (in the
+   capability's `request_actions`, beside `name` and `description`); the door's refusal is
+   `REGISTRATION_REQUIRED`; the door's message to the frontdesk is one of its own,
+   `registration_request` (the conversation as the door keeps it, the ED that asked, the capability and
+   its action, no data of the person; the existing `frontdesk_handoff`, which registers vouched data
+   with no model, is not touched); the frontdesk's word to the ED is `registration_result` (`meta.msg`
+   and the key in `meta.context`, as `capability_result`), its status `registered` or `not_registered`,
+   which the ED's runtime takes only from the frontdesk by its fixed name.
 2. **A message that reaches the frontdesk for a person it has no open case for:** at a registration's end
    the ED's hive can read `registering` a moment more.
 3. **The frontdesk wrote the status and could not send its message** (the IO refused it after its wait, or
