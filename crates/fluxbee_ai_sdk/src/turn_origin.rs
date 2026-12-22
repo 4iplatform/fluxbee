@@ -280,6 +280,7 @@ mod tests {
             ich: Some(ICH.to_string()),
             channel: Some("email".to_string()),
             takes_answer: true,
+            sender_name: None,
         }
     }
 

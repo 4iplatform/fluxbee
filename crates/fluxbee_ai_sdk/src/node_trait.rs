@@ -14,4 +14,12 @@ pub trait AiNode: Send + Sync {
     async fn screen(&self, msg: Message) -> Option<Message> {
         Some(msg)
     }
+
+    /// Word that `lost`, a message this node sent and its runtime kept to send again, reaches no
+    /// one, and `why`: the node it went to refused it for good, or did not take it for the hour
+    /// the runtime tried (`Lanes::hear`). A node whose message left something open closes it here
+    /// (the frontdesk, a registration whose question never arrived:
+    /// docs/registration-by-capability-v1.md §6, detail 3). The runtime has logged it; nothing, by
+    /// default. It is not told of what is lost because the runtime stops.
+    async fn on_lost(&self, _lost: Message, _why: &str) {}
 }

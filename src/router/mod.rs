@@ -1197,7 +1197,7 @@ async fn handle_message(
             router_name,
             TraceNote {
                 to: Some(diverted.frontdesk),
-                act: vec![TRACE_ACT_REGISTERING.to_string()],
+                act: vec![message_trace::ACT_REGISTERING.to_string()],
             },
         );
     }
@@ -6786,10 +6786,6 @@ fn is_channel_notice(meta: &Meta) -> bool {
         .and_then(serde_json::Value::as_str)
         .is_some_and(|kind| !kind.trim().is_empty())
 }
-
-/// The word the router notes in the trace when it sends a registering person's message to the
-/// frontdesk (docs/message-trace-v1.md §5).
-const TRACE_ACT_REGISTERING: &str = "registering";
 
 /// A message a channel's node sent with its destination named, which the system policy sends to
 /// the frontdesk: the node it named, and the frontdesk.

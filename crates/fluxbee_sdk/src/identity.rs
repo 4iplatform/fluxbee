@@ -21,6 +21,11 @@ use crate::NodeError;
 pub const MSG_ILK_PROVISION: &str = "ILK_PROVISION";
 pub const MSG_ILK_PROVISION_RESPONSE: &str = "ILK_PROVISION_RESPONSE";
 pub const MSG_ILK_REGISTER: &str = "ILK_REGISTER";
+/// The frontdesk's alone (docs/registration-by-capability-v1.md §5.1): a person it begins to
+/// register goes from `temporary` to `registering`, and one whose registration it gives up goes
+/// back. Each takes `{"ilk_id"}`.
+pub const MSG_ILK_BEGIN_REGISTRATION: &str = "ILK_BEGIN_REGISTRATION";
+pub const MSG_ILK_CANCEL_REGISTRATION: &str = "ILK_CANCEL_REGISTRATION";
 pub const MSG_ILK_ADD_CHANNEL: &str = "ILK_ADD_CHANNEL";
 pub const MSG_ILK_SET_DEFINITION: &str = "ILK_SET_DEFINITION";
 pub const MSG_TNT_CREATE: &str = "TNT_CREATE";

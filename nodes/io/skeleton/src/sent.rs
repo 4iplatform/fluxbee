@@ -14,7 +14,7 @@ use fluxbee_sdk::protocol::{Destination, Message};
 use tokio::sync::oneshot;
 
 use crate::message::{NotTaken, Notice, Outbound, Reply};
-use crate::outbound::{notice_text, AnsweredError, UNAVAILABLE};
+use crate::outbound::{notice_text, AnsweredError, FRONTDESK, UNAVAILABLE};
 
 /// How long a message is sent again, from its first try.
 const RESENT_FOR: Duration = Duration::from_secs(15 * 60);
@@ -58,10 +58,13 @@ impl SentEntry {
     }
 
     /// Whether word of it may come from `from`: the node it went to, any node when the router
-    /// resolved it, or the router itself (`None`).
+    /// resolved it, or the router itself (`None`). And the frontdesk, by its fixed name: the router
+    /// takes there what a person being registered writes, whatever node the message named, and
+    /// the frontdesk gives back one that is not for it (docs/registration-by-capability-v1.md §6,
+    /// detail 2), which then goes again as one its node did not take.
     fn may_hear(&self, from: Option<&str>) -> bool {
         match (&self.message.routing.dst, from) {
-            (Destination::Unicast(node), Some(from)) => node == from,
+            (Destination::Unicast(node), Some(from)) => node == from || from == FRONTDESK,
             _ => true,
         }
     }
@@ -432,5 +435,40 @@ mod tests {
         ));
         let refusal = heard.try_recv().expect("its channel hears it");
         assert_eq!(refusal.reason, "undelivered: node_not_configured");
+    }
+
+    /// The router took a registering person's message to the frontdesk, which gives it back: its
+    /// word is heard as the word of the node the message named.
+    #[test]
+    fn the_frontdesks_word_is_heard_as_the_nodes() {
+        let now = Instant::now();
+        let given_back = nodes(FRONTDESK, "no_registration", true);
+
+        // A mail goes back to its mailbox, which brings it again.
+        let (mut memory, mut heard) = whole(now);
+        assert!(matches!(
+            memory.undelivered(&given_back, now),
+            Some(SentAction::GivenBack)
+        ));
+        let refusal = heard.try_recv().expect("its channel hears it");
+        assert_eq!(refusal.reason, "undelivered: no_registration");
+
+        // A chat's message goes again from here.
+        let mut memory = chat(Some(AGENT), now);
+        assert!(matches!(
+            memory.undelivered(&given_back, now),
+            Some(SentAction::Resend(_, _))
+        ));
+
+        // An error it answers is told to the writer, as its node's.
+        let lasting = AnsweredError {
+            code: "invalid_payload".to_string(),
+            retryable: false,
+        };
+        let mut memory = chat(Some(AGENT), now);
+        assert!(matches!(
+            memory.failed(&error(FRONTDESK), &lasting, now),
+            Some(SentAction::Tell(_))
+        ));
     }
 }

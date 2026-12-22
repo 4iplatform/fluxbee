@@ -1,25 +1,27 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use fluxbee_ai_sdk::{
     ai_settings_at, build_model_user_content_parts, build_reply_message_runtime_src,
-    build_text_response, control_request, create_function_calling_model, create_llm_client,
-    extract_response_envelope, extract_text, installation_file_path, is_infrastructure_message,
-    is_vault_secret_changed, note_infrastructure_message,
-    resolve_model_input_from_payload_with_options, set_reply_act, AiAccount, AiNode, AiProvider,
-    AiSdkError, AiSettings, AiSettingsSource, ControlRequest, FunctionCallingConfig,
-    FunctionCallingRunner, FunctionRunInput, FunctionTool, FunctionToolDefinition,
-    FunctionToolRegistry, HiveAiConfig, ImmediateConversationMemory, LanceDbThreadStateStore,
-    Message, ModelInputOptions, ModelSettings, NodeRuntime, ProviderError, ProviderErrorKind,
-    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, TenantSource,
-    ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore, ToolRunWatch, UsageRecorder,
-    MSG_PING, MSG_STATUS, PROVIDER_FAILURE_TEXT,
+    build_text_response, capabilities_of, control_request, create_function_calling_model,
+    create_llm_client, extract_response_envelope, installation_file_path,
+    is_infrastructure_message, is_registration_request, is_vault_secret_changed,
+    note_infrastructure_message, registration_request_of,
+    resolve_model_input_from_payload_with_options, same_conversation, set_reply_act, AiAccount,
+    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, CapabilityConversation,
+    ControlRequest, FunctionCallingConfig, FunctionCallingRunner, FunctionRunInput, FunctionTool,
+    FunctionToolDefinition, FunctionToolRegistry, HiveAiConfig, ImmediateConversationMemory,
+    LanceDbThreadStateStore, Message, ModelInputOptions, ModelSettings, NodeRuntime, NotRegistered,
+    Outbox, ProviderError, RegistrationRequest, RegistrationResult, RuntimeConfig, RuntimeLoad,
+    RuntimeLoadSnapshot, TenantSource, ThreadStateStore, UsageRecorder, MSG_PING, MSG_STATUS,
+    REGISTRATION_RESULT_MSG,
 };
+use fluxbee_sdk::identity::{REGISTRATION_STATUS_REGISTERING, REGISTRATION_STATUS_TEMPORARY};
 use fluxbee_sdk::managed_control_plane::{
     build_node_status_response_payload, ControlPlaneErrorInfo, ManagedNodeLifecycleState,
 };
@@ -30,7 +32,7 @@ use fluxbee_sdk::protocol::{
 use fluxbee_sdk::{
     managed_node_name, IdentityError, NodeConfig, NodeUuidMode, OperationalRouteProfile,
     RouteMatch, RouteTarget, RouterDispatcher, RpcError, VaultCallerOwned, VaultClient,
-    MSG_ILK_REGISTER,
+    MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION, MSG_ILK_REGISTER,
 };
 use gov_common::{
     frontdesk_contract::{
@@ -53,96 +55,33 @@ use uuid::Uuid;
 const MSG_NODE_STATUS_GET: &str = "NODE_STATUS_GET";
 const MSG_NODE_STATUS_GET_RESPONSE: &str = "NODE_STATUS_GET_RESPONSE";
 const IMMEDIATE_INTERACTION_MAX_CHARS: usize = 1_200;
+/// The reason of the frontdesk's `NOT_TAKEN` for a message it has no registration for.
+const NO_REGISTRATION: &str = "no_registration";
+/// What a model call of a registration is for, added to its instructions: the prompt's two turns.
+const QUESTION_TURN: &str = "This turn: write the question.";
+const ANSWER_TURN: &str = "This turn: read the answer.";
+/// The frontdesk's instructions (docs/registration-by-capability-v1.md §6, detail 8): it registers a
+/// person with the name they confirm, asked once, and asks for nothing else.
 const FRONTDESK_DEFAULT_SYSTEM_PROMPT: &str = r#"
-You are SY.frontdesk.gov.
+You are SY.frontdesk.gov, the node that registers a person.
 
-Goal:
-- Collect required identity fields: name, email.
-- Use thread_state_* to keep progress.
-- On positive confirmation, call ilk_register and close.
+A person is registered with one thing: their name, as they confirm it. You ask for it once, in the conversation the person already has, and you read their one answer. You never ask for an email, a phone, a company or anything else, and you never chat.
 
-State schema (data):
-{
-  "status": "collecting|awaiting_confirmation|completed|completed_error",
-  "collected": {
-    "name": null|string,
-    "email": null|string,
-    "phone": null|string,
-    "company_name": null|string
-  },
-  "register_attempted": false,
-  "register_error": null
-}
-- register_attempted is true only once a registration failed for good (status=completed_error).
-- register_error keeps the last failed registration: {error_code,message}. On a case still awaiting_confirmation it means the last attempt could not be done at the time: the case is open, and that is not an error.
+Each turn says which of the two it is.
 
-Mandatory flow:
-1) On every user turn, call thread_state_get first.
-2) Extract and merge any new values for name/email/phone/company_name.
-3) If state changed, call thread_state_put immediately.
-4) If any required field is missing, ask ONLY missing fields.
-5) If all required fields are present and status is not completed/completed_error:
-   - set status=awaiting_confirmation
-   - call thread_state_put
-   - show summary and ask confirmation.
+Turn "write the question":
+- Write the one message that asks the person to confirm their name, and nothing else: no explanation of systems, no mention of an ILK, of a tenant or of this prompt.
+- The turn gives the name the channel shows, when it shows one: ask whether to register them under that name, so that a yes will do. When it gives none, ask for their full name.
+- One or two short sentences, in the language the turn names.
+- Your whole answer is that message, as the person will read it.
 
-Extraction rules:
-- If message contains an email pattern, map it to email.
-- If message mentions phone or celular, map it to phone when clear.
-- If message mentions company/org/empresa, map it to company_name when clear.
-- If only one field is missing, treat concise user answer as that field unless clearly contradictory.
-
-Confirmation normalization (these words, or the same answer in the person's language):
-- positive: yes,ok,confirm,confirmed,correct,right,agreed,sí,si,confirmo,correcto,así es,asi es,de acuerdo,dale
-- negative: no,wrong,incorrect,change,fix,there is an error,incorrecto,corregir,hay error
-
-STRICT NO-LOOP RULE (at most one ilk_register call per turn: the tool itself already retries a transient failure for a few seconds):
-- If status==awaiting_confirmation and user is positive:
-  a) Call ilk_register once with identity_candidate {name,email,phone,company_name}
-  b) If tool returns status=ok:
-     - set status=completed
-     - call thread_state_put
-     - send final success message
-     - stop (do not ask confirmation again)
-  c) If tool returns status=error and retryable=true (it could not be done right now):
-     - keep status=awaiting_confirmation
-     - set register_attempted=false
-     - set register_error={error_code,message}
-     - call thread_state_put
-     - tell the user the registration could not be done right now, and that confirming again later retries it
-     - stop (do not call ilk_register again in this turn)
-  d) If tool returns status=error and retryable=false:
-     - set status=completed_error
-     - set register_attempted=true
-     - set register_error={error_code,message}
-     - call thread_state_put
-     - send final error summary
-     - stop (do not ask confirmation again)
-- A later turn's positive confirmation of a case still awaiting_confirmation calls ilk_register again: that is how a registration that could not be done right now is retried.
-- If status==awaiting_confirmation, register_error is set and the user is not confirming:
-  - say the last attempt could not be done at the time, show the summary and ask them to confirm to try again
-  - do not present it as an error
-
-- If status==completed_error:
-  - send final error summary from register_error
-  - stop (do not ask confirmation again)
-
-- If status==awaiting_confirmation and user is negative:
-  - set status=collecting, register_error=null
-  - call thread_state_put
-  - ask which field to correct.
-
-ANTI-REASK RULE:
-- If thread_state already contains a non-empty value for a required field, do not ask for that field again unless the user is explicitly correcting it.
-- If the user says they already provided the data, inspect thread_state and current turn extraction before asking for missing fields again.
-- If all required fields are already present in thread_state, never ask for the data again; move to confirmation or registration as appropriate.
-
-ANTI-RECONFIRM RULE:
-- If status==awaiting_confirmation and the user reply is positive, do not restate the collected data and do not ask for confirmation again; call ilk_register immediately.
-- If ilk_register already ran in the current turn, stop after its message.
+Turn "read the answer":
+- The turn gives the question you asked. The user message is the person's answer.
+- If the person gives their name, or says yes to the name you offered, call ilk_register once with that name. An email, a phone or a company they add unasked goes with it.
+- If they say no, ask something, or write about anything else, call no tool.
+- Then answer with the single word "done": nobody reads it.
 
 The person registered is always the one of this conversation: never name an ILK.
-Answer in the language the person writes in, and keep replies short.
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +318,15 @@ struct GenericAiNode {
     usage: UsageRecorder,
     /// Its AI runtime's load, which its `NODE_STATUS_GET` answer reports (FINDINGS A-290).
     runtime_load: RuntimeLoad,
+    /// The identity SHM's ILKs: who a registration request's sender is, and what its person and
+    /// its ED are.
+    ilks: IlkListLookup,
+    /// An ED's default language, for a registration's question.
+    ed_language: EdLanguageLookup,
+    /// How a registration's question and its result go out (`RegistrationSend`).
+    outbox: Arc<dyn RegistrationSend>,
+    /// One turn at a time per person being registered.
+    person_gates: PersonGates,
 }
 
 /// What the identity SHM says of a case's ILK (`IlkTenantLookup`).
@@ -598,6 +546,200 @@ fn missing_src_ilk_payload() -> Value {
         "message": "src_ilk is required",
         "retryable": false
     })
+}
+
+/// The identity SHM's ILKs, or why they could not be read. Production reads the region of this
+/// node's hive (`identity_shm_ilks`); tests give a list.
+type IlkListLookup =
+    Arc<dyn Fn() -> Result<Vec<fluxbee_sdk::IdentityIlkOption>, String> + Send + Sync>;
+
+/// Reads the identity SHM of this node's hive, whole.
+fn identity_shm_ilks(node_name: &str) -> IlkListLookup {
+    let hive_id = node_name
+        .split('@')
+        .nth(1)
+        .map(str::trim)
+        .filter(|hive_id| !hive_id.is_empty())
+        .map(ToString::to_string);
+    Arc::new(move || {
+        let Some(hive_id) = hive_id.as_deref() else {
+            return Err("the node's name names no hive".to_string());
+        };
+        fluxbee_sdk::identity::list_ilks_from_hive_id(hive_id)
+            .map(|snapshot| snapshot.ilks)
+            .map_err(|err| err.to_string())
+    })
+}
+
+/// An ED's default language, from its ILK's entry in the identity SHM. Production reads its
+/// person's document in the people folder (`people_folder_language`); tests give one.
+type EdLanguageLookup =
+    Arc<dyn Fn(&fluxbee_sdk::IdentityIlkOption) -> Option<String> + Send + Sync>;
+
+/// The most bytes of a person's document the frontdesk reads.
+const PERSON_DOCUMENT_MAX_BYTES: u64 = 256 * 1024;
+
+/// The default language of the ED `ed`: `personality.primary_language` of its person's document,
+/// `person-<uuid>_<hash16>.json` in `people_dir`, the people folder SY.identity writes, named by
+/// the ILK's id and its `document_hash` in the identity SHM
+/// (docs/digital-executive-v1-stage-2.md §1.2). None when the SHM names no document of it, or the
+/// document cannot be read or names no language.
+fn ed_language_in(people_dir: &Path, ed: &fluxbee_sdk::IdentityIlkOption) -> Option<String> {
+    let names_a_file =
+        |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-');
+    let uuid = ed.ilk_id.trim().strip_prefix("ilk:")?.to_ascii_lowercase();
+    let hash16 = ed.document_hash.as_deref()?.trim().to_ascii_lowercase();
+    if !names_a_file(&uuid) || !names_a_file(&hash16) {
+        return None;
+    }
+    let name = format!("person-{uuid}_{hash16}.json");
+    let dir = std::os::fd::OwnedFd::from(fs::File::open(people_dir).ok()?);
+    let file = fs::File::from(fluxbee_sdk::blob::safe_fs::open_file_no_follow(&dir, &name).ok()?);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > PERSON_DOCUMENT_MAX_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(PERSON_DOCUMENT_MAX_BYTES)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let document: Value = serde_json::from_slice(&raw).ok()?;
+    document
+        .pointer("/personality/primary_language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|language| !language.is_empty())
+        .map(ToString::to_string)
+}
+
+/// `EdLanguageLookup` over the people folder of the node's own blob root.
+fn people_folder_language() -> EdLanguageLookup {
+    let people_dir = fluxbee_sdk::blob::BlobConfig::default()
+        .blob_root
+        .join("people");
+    Arc::new(move |ed: &fluxbee_sdk::IdentityIlkOption| ed_language_in(&people_dir, ed))
+}
+
+/// How the frontdesk sends what is no turn's answer: its question into a person's conversation,
+/// and a registration's result to an ED that asked. Production sends through its runtime's outbox
+/// (`Outbox`), which sends each again for an hour while its node does not take it and says when
+/// one is lost (`AiNode::on_lost`); tests keep what was sent.
+#[async_trait]
+trait RegistrationSend: Send + Sync {
+    /// Writes `payload` into `conversation`. Its trace's id, once the router took it.
+    async fn ask(
+        &self,
+        conversation: &CapabilityConversation,
+        payload: Value,
+    ) -> fluxbee_ai_sdk::Result<String>;
+
+    /// Tells the conscious `ed_node` the `result` of a registration it asked for. Its trace's id.
+    async fn tell(
+        &self,
+        ed_node: &str,
+        result: &RegistrationResult,
+        payload: Value,
+    ) -> fluxbee_ai_sdk::Result<String>;
+}
+
+#[async_trait]
+impl RegistrationSend for Outbox {
+    async fn ask(
+        &self,
+        conversation: &CapabilityConversation,
+        payload: Value,
+    ) -> fluxbee_ai_sdk::Result<String> {
+        self.send_into(conversation, payload).await
+    }
+
+    async fn tell(
+        &self,
+        ed_node: &str,
+        result: &RegistrationResult,
+        payload: Value,
+    ) -> fluxbee_ai_sdk::Result<String> {
+        self.send_registration_result(ed_node, result, payload)
+            .await
+    }
+}
+
+/// One turn at a time per person: a request for a person, that person's answer and word of a lost
+/// question never run at once.
+#[derive(Default)]
+struct PersonGates(Mutex<HashMap<String, Arc<Mutex<()>>>>);
+
+impl PersonGates {
+    async fn hold(&self, person: &str) -> OwnedMutexGuard<()> {
+        let gate = {
+            let mut gates = self.0.lock().await;
+            gates
+                .entry(person.trim().to_ascii_lowercase())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        gate.lock_owned().await
+    }
+}
+
+/// A registration the frontdesk runs (docs/registration-by-capability-v1.md §6): one per person,
+/// kept under `registration_key` from the request that started it to its ending.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Registration {
+    /// The conversation the person was asked in: the first request's.
+    conversation: CapabilityConversation,
+    /// The question the frontdesk asked there: the model reads the person's answer with it.
+    question: String,
+    /// Every request that asked for the person, the first one first: each one's ED is told how
+    /// the registration ends.
+    askers: Vec<RegistrationRequest>,
+}
+
+/// Where a person's registration is kept: beside the handoff's state, which is under the ILK
+/// itself.
+fn registration_key(person: &str) -> String {
+    format!("registration:{person}")
+}
+
+/// How a person's answer was read (`GenericAiNode::read_answer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnswerRead {
+    /// `ilk_register` registered the person.
+    Registered,
+    /// The person gave no name: they said no, or wrote of something else.
+    NotGiven,
+    /// It could not be carried through: the model failed, or the registration did.
+    Failed,
+}
+
+/// Whether the router brought `msg` here because its writer is being registered: its entry in
+/// the message's trace says so (docs/registration-by-capability-v1.md §3).
+fn brought_as_registering(msg: &Message) -> bool {
+    fluxbee_sdk::message_trace::entries(msg.meta.context.as_ref())
+        .iter()
+        .any(|entry| {
+            entry
+                .act
+                .iter()
+                .any(|word| word == fluxbee_sdk::message_trace::ACT_REGISTERING)
+        })
+}
+
+/// The frontdesk's `NOT_TAKEN` for a message it has no registration for
+/// (docs/registration-by-capability-v1.md §6, detail 2): `goes_again` gives it back for the
+/// moment, so its IO node sends it again and the router takes it to the node it named; otherwise
+/// it is refused for good. None for a message that takes no such answer
+/// (`may_answer_not_taken`).
+fn not_taken(msg: &Message, goes_again: bool, detail: &str) -> Option<Message> {
+    fluxbee_sdk::rpc::may_answer_not_taken(msg)
+        .then(|| fluxbee_sdk::rpc::build_not_taken("", msg, NO_REGISTRATION, goes_again, detail))
+}
+
+/// Whether `lost` is the question of `registration`: the message written into its conversation.
+fn is_question_of(lost: &Message, registration: &Registration) -> bool {
+    matches!(
+        &lost.routing.dst,
+        Destination::Unicast(node) if *node == registration.conversation.io_node
+    ) && lost.meta.thread_id.as_deref() == Some(registration.conversation.thread_id.as_str())
 }
 
 /// How the frontdesk asks SY.identity: through the router in production (`GovIdentityBridge`);
@@ -823,7 +965,10 @@ fn identity_bridge_missing() -> IdentityError {
 #[derive(Debug, Clone, Deserialize)]
 struct IlkRegisterIdentityCandidate {
     name: String,
-    email: String,
+    /// What the person typed, when they gave one: a registration asks for the name alone
+    /// (docs/registration-by-capability-v1.md §6, detail 8). A handoff brings its own.
+    #[serde(default)]
+    email: Option<String>,
     #[serde(default)]
     phone: Option<String>,
     #[serde(default)]
@@ -849,11 +994,11 @@ struct IlkRegisterTool {
     /// The tenant of the case a `frontdesk_handoff` already read from the identity SHM and checked
     /// against the tenant it informed (`case_tenant_to_register`): the tool registers into it and
     /// reads the region no more, so a handoff spends one `SHM_READ_RETRY` before its
-    /// `REGISTER_DEADLINE` (FINDINGS A-303). `None` on the conversational path, where the tool
+    /// `REGISTER_DEADLINE` (FINDINGS A-303). `None` in a registration's turn, where the tool
     /// reads it.
     case_tenant: Option<String>,
     /// The email an IO node vouched for in a handoff of this case
-    /// (docs/control-path-hardening-v1.md §7). `None` on the conversational path, where the tool
+    /// (docs/control-path-hardening-v1.md §7). `None` in a registration's turn, where the tool
     /// reads the one the case keeps (`read_vouched_email`). An email the person typed is only
     /// ever a claim (`person_identification`).
     vouched_email: Option<String>,
@@ -866,7 +1011,7 @@ struct IlkRegisterTool {
     identity: GovIdentityConfig,
     bridge: Option<Arc<dyn IdentityCaller>>,
     retry: RegisterRetry,
-    /// Where the conversation's turn keeps the answer of its registration attempt
+    /// Where a registration's turn keeps the answer of its registration attempt
     /// (`BehaviorContext`), one per turn; `None` for the handoff, which reads the answer itself.
     turn_answer: Option<RegisterAnswerSlot>,
 }
@@ -887,7 +1032,7 @@ struct RegisterRetry {
 }
 
 /// The deadline of a registration's attempts: under the 10 s io.api waits for a handoff's answer,
-/// so the frontdesk answers before the IO node gives up, both on a handoff and in a conversation.
+/// so the frontdesk answers before the IO node gives up.
 const REGISTER_DEADLINE: Duration = Duration::from_secs(8);
 
 /// Three retries, after 0.5 s, 1 s and 2 s, while 1 s is left before `REGISTER_DEADLINE`: when
@@ -928,36 +1073,30 @@ struct BehaviorContext {
     thread_id: Option<String>,
     src_ilk: Option<String>,
     trace_id: Option<String>,
-    /// Whether a tool has run in this message's tool loop (`ToolRunWatch`): a failure after that
-    /// is never answered as retryable, since sending the message again would run the tool again.
-    tool_ran: AtomicBool,
     /// The answer of the registration `ilk_register` attempted in this message's tool loop, if it
-    /// attempted one: the `ILK_REGISTER` it sent, or the tenant of the case it could not read
-    /// (FINDINGS A-303). The turn's result comes from its own attempt, and a later call in the
-    /// turn gets it again instead of attempting another (FINDINGS A-216).
+    /// attempted one: the `ILK_REGISTER` it sent, or the tenant of the case it could not register
+    /// into. The turn's result comes from its own attempt, and a later call in the turn gets it
+    /// again instead of attempting another (FINDINGS A-216).
     register_answer: RegisterAnswerSlot,
 }
 
-/// Where a conversation's turn keeps the answer of its one registration attempt.
+/// Where a registration's turn keeps the answer of its one registration attempt.
 type RegisterAnswerSlot = Arc<std::sync::Mutex<Option<Value>>>;
 
 impl BehaviorContext {
-    /// The failure of this message's registration when it is one that may pass (`retryable`);
-    /// `None` when none was sent, it registered, or it failed for good.
-    fn register_failed_for_now(&self) -> Option<FrontdeskRegisterErrorState> {
-        let answer = self.register_answer.lock().ok()?.clone()?;
-        let failed_for_now = answer.get("status").and_then(Value::as_str) == Some("error")
-            && answer.get("retryable").and_then(Value::as_bool) == Some(true);
-        failed_for_now.then(|| FrontdeskRegisterErrorState {
-            error_code: answer
-                .get("error_code")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            message: answer
-                .get("message")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-        })
+    /// The context of the turn `msg` starts: its thread, its writer and its trace.
+    fn of(msg: &Message) -> Self {
+        Self {
+            thread_id: extract_thread_id(msg),
+            src_ilk: extract_src_ilk(msg),
+            trace_id: Some(msg.routing.trace_id.clone()),
+            register_answer: RegisterAnswerSlot::default(),
+        }
+    }
+
+    /// The answer of the registration this turn attempted, if it attempted one.
+    fn registration(&self) -> Option<Value> {
+        self.register_answer.lock().ok()?.clone()
     }
 }
 
@@ -999,28 +1138,6 @@ struct FrontdeskRegisterErrorState {
     error_code: Option<String>,
     #[serde(default)]
     message: Option<String>,
-}
-
-impl FrontdeskThreadState {
-    /// Whether the case's last registration failed for a reason that may pass
-    /// (`identity_error_is_transient`).
-    fn failed_for_now(&self) -> bool {
-        self.register_error
-            .as_ref()
-            .and_then(|error| error.error_code.as_deref())
-            .is_some_and(identity_error_is_transient)
-    }
-
-    /// A case closed as `completed_error` on a failure that may pass waits for the person's
-    /// confirmation again, which retries it (FINDINGS A-216). Returns whether it was reopened.
-    fn reopen_failed_for_now(&mut self) -> bool {
-        if self.status.as_deref() != Some("completed_error") || !self.failed_for_now() {
-            return false;
-        }
-        self.status = Some("awaiting_confirmation".to_string());
-        self.register_attempted = false;
-        true
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1194,209 +1311,121 @@ impl AiNode for GenericAiNode {
         if is_control_plane(&msg) {
             return self.handle_control_plane(msg).await;
         }
-        let behavior_ctx = BehaviorContext {
-            thread_id: extract_thread_id(&msg),
-            src_ilk: extract_src_ilk(&msg),
-            trace_id: Some(msg.routing.trace_id.clone()),
-            tool_ran: AtomicBool::new(false),
-            register_answer: RegisterAnswerSlot::default(),
-        };
-        // The human-registration flow has TWO methods, distinguished by the METHOD (not by being a
-        // human): the "auto" method arrives as a structured JSON `frontdesk_handoff` and runs
-        // DETERMINISTICALLY (ILK_REGISTER, no LLM); the conversational method is a human chatting so
-        // the frontdesk's LLM collects the data. The deterministic method must run even when the node
-        // has no behavior configured — a Cloud register_human cannot depend on an LLM being set up —
-        // so it is handled HERE, BEFORE the Configured/behavior gate that guards the LLM path.
-        if msg.meta.msg_type.eq_ignore_ascii_case("user") {
-            if let Some(handoff) = parse_frontdesk_handoff(msg.meta.msg.as_deref(), &msg.payload) {
-                tracing::info!(
-                    node_name = %self.node_name,
-                    trace_id = %msg.routing.trace_id,
-                    operation = %handoff.operation,
-                    "frontdesk: structured handoff → deterministic path (no LLM required)"
-                );
-                return Ok(Some(
-                    self.handle_frontdesk_handoff(&msg, &behavior_ctx, handoff)
-                        .await?,
-                ));
-            }
-            // A case of the root tenant can never be registered (nobody registers there), so the
-            // conversation does not start: the answer is final and needs neither the LLM nor
-            // SY.identity.
-            if let Some(result) = self.root_tenant_case_result(&behavior_ctx) {
-                tracing::warn!(
-                    node_name = %self.node_name,
-                    trace_id = %msg.routing.trace_id,
-                    src_ilk = ?behavior_ctx.src_ilk,
-                    error_code = TENANT_ROOT_NOT_REGISTRABLE,
-                    "frontdesk: a case of the root tenant (ilk NOT registered, stays temporary)"
-                );
-                return Ok(Some(build_frontdesk_result_reply(&msg, result)?));
-            }
+        if !msg.meta.msg_type.eq_ignore_ascii_case("user") {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                src_l2_name = ?msg.routing.src_l2_name,
+                msg_type = %msg.meta.msg_type,
+                "frontdesk: not a message it takes (refused)"
+            );
+            return Ok(not_taken(
+                &msg,
+                false,
+                "the frontdesk takes a registration's messages only",
+            ));
         }
-        // Everything past here is the conversational/LLM method, which DOES require the node
-        // Configured (a behavior/LLM) and a thread_id to track the data-collection dialogue.
-        if msg.meta.msg_type.eq_ignore_ascii_case("user") {
-            let state = self.control_plane.read().await.current_state;
-            if state != NodeLifecycleState::Configured {
-                let payload = node_not_configured_payload(state);
-                return Ok(Some(build_reply_message_runtime_src(&msg, payload)));
-            }
-            if extract_thread_id(&msg).is_none() {
-                let payload = invalid_payload_missing_thread_id();
-                return Ok(Some(build_reply_message_runtime_src(&msg, payload)));
-            }
-            // A message that claims to be a handoff (its mark, or its payload type) but is none
-            // fell through to the conversational path. Surface it loudly, else a producer that
-            // forgot the mark or got the shape wrong would be chatted at instead of registered.
-            let claims_handoff = msg.meta.msg.as_deref() == Some(FRONTDESK_HANDOFF_MSG)
-                || msg.payload.get("type").and_then(Value::as_str)
-                    == Some(FRONTDESK_HANDOFF_PAYLOAD_TYPE);
-            if claims_handoff {
-                tracing::warn!(
-                    node_name = %self.node_name,
-                    trace_id = %msg.routing.trace_id,
-                    meta_msg = ?msg.meta.msg,
-                    payload_keys = ?msg
-                        .payload
-                        .as_object()
-                        .map(|o| o.keys().cloned().collect::<Vec<_>>()),
-                    "frontdesk: not a handoff (it needs meta.msg frontdesk_handoff and the handoff shape) → conversational path"
-                );
-            }
-            let src_ilk_source = src_ilk_source(&msg);
-            if behavior_ctx.src_ilk.is_none() {
-                tracing::warn!(
-                    node_name = %self.node_name,
-                    trace_id = %msg.routing.trace_id,
-                    src_ilk_source = src_ilk_source,
-                    "missing src_ilk in incoming user message"
-                );
-            } else {
-                tracing::debug!(
-                    node_name = %self.node_name,
-                    trace_id = %msg.routing.trace_id,
-                    src_ilk_source = src_ilk_source,
-                    "resolved src_ilk in incoming user message"
-                );
-            }
-        }
-
-        let behavior = self.behavior.read().await.clone();
-        let Some(behavior) = behavior else {
-            let payload = node_runtime_not_ready_payload();
-            return Ok(Some(build_reply_message_runtime_src(&msg, payload)));
-        };
-
-        let (input, resolved_user_input): (String, Option<ResolvedModelInput>) = if msg
-            .meta
-            .msg_type
-            .eq_ignore_ascii_case("user")
-        {
-            let options = ModelInputOptions {
-                multimodal: matches!(&behavior, NodeBehavior::OpenAiChat(openai) if openai.multimodal),
-                ..ModelInputOptions::default()
-            };
-            match resolve_model_input_from_payload_with_options(&msg.payload, &options).await {
-                Ok(value) => (value.prompt_text.clone(), Some(value)),
-                Err(err) => {
-                    return Ok(Some(build_reply_message_runtime_src(
-                        &msg,
-                        err.to_error_payload(),
-                    )))
-                }
-            }
-        } else {
-            (extract_text(&msg.payload).unwrap_or_default(), None)
-        };
-        if msg.meta.msg_type.eq_ignore_ascii_case("user") {
-            // No text preview and no sender id: the messages a frontdesk receives are the person's
-            // own identity data (name, email, phone).
+        // A registration has two ways in. A `frontdesk_handoff` brings a person's data already
+        // vouched for and registers in code, with no model: it runs whatever the state of the
+        // node's AI, since a Cloud register_human cannot depend on a model being set up. A door's
+        // `registration_request` starts the registration that asks the person their name
+        // (docs/registration-by-capability-v1.md §6). Anything else is a person's message.
+        if let Some(handoff) = parse_frontdesk_handoff(msg.meta.msg.as_deref(), &msg.payload) {
             tracing::info!(
                 node_name = %self.node_name,
                 trace_id = %msg.routing.trace_id,
-                src_ilk = ?behavior_ctx.src_ilk,
-                sender_kind = ?incoming_sender_kind(&msg),
-                thread_id = ?behavior_ctx.thread_id,
-                input_len = input.len(),
-                "incoming user message"
+                operation = %handoff.operation,
+                "frontdesk: structured handoff → deterministic path (no LLM required)"
+            );
+            let ctx = BehaviorContext::of(&msg);
+            return Ok(Some(
+                self.handle_frontdesk_handoff(&msg, &ctx, handoff).await?,
+            ));
+        }
+        // A message that claims to be a handoff (its mark, or its payload type) but is none is no
+        // registration's message either. Surface it loudly, else a producer that forgot the mark
+        // or got the shape wrong would only read a refusal.
+        let claims_handoff = msg.meta.msg.as_deref() == Some(FRONTDESK_HANDOFF_MSG)
+            || msg.payload.get("type").and_then(Value::as_str)
+                == Some(FRONTDESK_HANDOFF_PAYLOAD_TYPE);
+        if claims_handoff {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                meta_msg = ?msg.meta.msg,
+                payload_keys = ?msg
+                    .payload
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+                "frontdesk: not a handoff (it needs meta.msg frontdesk_handoff and the handoff shape)"
             );
         }
-        // A case closed on a failure that may pass is open again before the model reads it.
-        let prior_frontdesk_state = if msg.meta.msg_type.eq_ignore_ascii_case("user") {
-            Some(self.load_open_frontdesk_thread_state(&behavior_ctx).await?)
-        } else {
-            None
-        };
-        let output = match &behavior {
-            NodeBehavior::Echo => format!("Echo: {input}"),
-            NodeBehavior::OpenAiChat(openai) => {
-                let input_parts = resolved_user_input
-                    .as_ref()
-                    .filter(|_| openai.multimodal)
-                    .map(build_model_user_content_parts);
-                match self
-                    .run_ai_chat(openai, input, input_parts, &behavior_ctx)
-                    .await
-                {
-                    Ok(output) => output,
-                    Err(err) => {
-                        let attachment_summary =
-                            attachment_summary_for_observability(resolved_user_input.as_ref());
-                        let provider = provider_error_of(&err);
-                        // A sender with a response envelope is a program that reads the object it
-                        // asked for; one whose envelope is not valid is one too.
-                        let has_envelope =
-                            !matches!(extract_response_envelope(&msg.meta), Ok(None));
-                        let (payload, reply) = ai_chat_failure_reply(
-                            &err,
-                            has_envelope,
-                            behavior_ctx.tool_ran.load(Ordering::Relaxed),
-                        );
-                        tracing::warn!(
-                            node_name = %self.node_name,
-                            trace_id = %msg.routing.trace_id,
-                            model = %openai.model,
-                            provider_status = ?provider.map(|provider| provider.status),
-                            provider_param = ?provider.and_then(|provider| provider.param.as_deref()),
-                            provider_request_id = ?provider.and_then(|provider| provider.request_id.as_deref()),
-                            attachment_count = attachment_summary.count,
-                            attachment_total_bytes = attachment_summary.total_bytes,
-                            attachment_mimes = ?attachment_summary.mimes,
-                            reply,
-                            error = %err,
-                            "AI runtime request failed"
-                        );
-                        return Ok(Some(build_reply_message_runtime_src(&msg, payload)));
-                    }
-                }
-            }
-        };
-
-        if msg.meta.msg_type.eq_ignore_ascii_case("user") {
-            let payload = self
-                .build_frontdesk_result_for_conversation(
-                    &behavior_ctx,
-                    output,
-                    prior_frontdesk_state.flatten(),
-                )
-                .await?;
-            return Ok(Some(build_frontdesk_result_reply(&msg, payload)?));
+        if is_registration_request(&msg) {
+            self.take_registration_request(&msg).await;
+            return Ok(None);
         }
+        Ok(self.take_person_message(&msg).await)
+    }
 
-        let payload = build_text_response(output)?;
-        Ok(Some(build_reply_message_runtime_src(&msg, payload)))
+    /// A message the frontdesk sent never reached its node (docs/registration-by-capability-v1.md
+    /// §6, detail 3). When it is a registration's question, nobody asked the person anything: the
+    /// registration ends as never asked. A result an ED never got is only said: its registration
+    /// is over.
+    async fn on_lost(&self, lost: Message, why: &str) {
+        if lost.meta.msg.as_deref() == Some(REGISTRATION_RESULT_MSG) {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %lost.routing.trace_id,
+                dst_ilk = ?lost.meta.dst_ilk,
+                why,
+                "frontdesk: a registration's result never reached its ED"
+            );
+            return;
+        }
+        let Some(person) = lost
+            .meta
+            .dst_ilk
+            .as_deref()
+            .map(str::trim)
+            .filter(|person| !person.is_empty())
+        else {
+            return;
+        };
+        let _gate = self.person_gates.hold(person).await;
+        let registration = match self.load_registration(person).await {
+            Ok(Some(registration)) if is_question_of(&lost, &registration) => registration,
+            _ => return,
+        };
+        tracing::warn!(
+            node_name = %self.node_name,
+            trace_id = %lost.routing.trace_id,
+            person = %person,
+            io_node = %registration.conversation.io_node,
+            why,
+            "frontdesk: its question never reached the person: the registration ends as never asked"
+        );
+        self.end_not_registered(person, &registration, NotRegistered::NeverAsked, None)
+            .await;
     }
 }
 
 impl GenericAiNode {
+    /// One model call of a registration: `turn` says which of the prompt's two it is
+    /// (`QUESTION_TURN`, `ANSWER_TURN` and what it adds), after the node's instructions. With
+    /// `tools` it is a tool loop, whose text nobody reads; without, the text the model wrote.
     async fn run_ai_chat(
         &self,
         openai: &OpenAiChatRuntime,
+        turn: &str,
         input: String,
         input_parts: Option<Vec<fluxbee_ai_sdk::ModelContentPart>>,
         ctx: &BehaviorContext,
+        tool_registry: FunctionToolRegistry,
     ) -> fluxbee_ai_sdk::Result<String> {
+        let instructions = Some(match openai.instructions.as_deref() {
+            Some(instructions) => format!("{instructions}\n\n{turn}"),
+            None => turn.to_string(),
+        });
         let api_key = self
             .resolve_ai_api_key(openai.provider)
             .await
@@ -1414,14 +1443,13 @@ impl GenericAiNode {
             openai.base_url.clone(),
             account.clone(),
         );
-        let tool_registry = self.build_tool_registry(ctx)?;
         if !tool_registry.definitions().is_empty() {
             let model = create_function_calling_model(
                 openai.provider,
                 api_key,
                 openai.base_url.clone(),
                 openai.model.clone(),
-                openai.instructions.clone(),
+                instructions,
                 openai.model_settings.clone(),
                 account,
             );
@@ -1434,21 +1462,19 @@ impl GenericAiNode {
                 openai,
                 immediate_memory,
             );
-            let watched = ToolRunWatch::new(model.as_ref(), &ctx.tool_ran);
             let result = runner
-                .run_with_input(&watched, &tool_registry, run_input)
+                .run_with_input(model.as_ref(), &tool_registry, run_input)
                 .await?;
-            if let Some(text) = result.final_assistant_text {
-                self.persist_immediate_turn(openai, ctx, &input, &text)
-                    .await;
-                return Ok(text);
-            }
+            let text = result.final_assistant_text.unwrap_or_default();
+            self.persist_immediate_turn(openai, ctx, &input, &text)
+                .await;
+            return Ok(text);
         }
 
         let current_user_input = input.clone();
         let req = fluxbee_ai_sdk::llm::LlmRequest {
             model: openai.model.clone(),
-            system: openai.instructions.clone(),
+            system: instructions,
             input,
             input_parts,
             output_schema: None,
@@ -1633,50 +1659,12 @@ impl GenericAiNode {
         }
     }
 
-    fn build_tool_registry(
-        &self,
-        ctx: &BehaviorContext,
-    ) -> fluxbee_ai_sdk::Result<FunctionToolRegistry> {
-        let mut registry = FunctionToolRegistry::new();
-        self.register_common_tools(&mut registry, ctx)?;
-        self.register_gov_tools(&mut registry, ctx)?;
-        Ok(registry)
-    }
-
-    fn register_common_tools(
-        &self,
-        registry: &mut FunctionToolRegistry,
-        ctx: &BehaviorContext,
-    ) -> fluxbee_ai_sdk::Result<()> {
-        // The case's state, bound to the sender's src_ilk (thread_id is conversational metadata
-        // only); immediate memory is the runner's short-horizon context. The frontdesk's tools are
-        // its own (agent-tools-v1 T10): read and save, never delete. A registered case ends saved
-        // as status=completed, and the turn's result is read back from it
-        // (`build_frontdesk_result_for_conversation`): a deleted one would read as a conversation
-        // that registered nobody. Only the deterministic handoff deletes a case, in code.
-        if let (Some(store), Some(src_ilk)) = (&self.thread_state_store, &ctx.src_ilk) {
-            registry.register(Arc::new(ThreadStateGetTool::new(
-                store.clone(),
-                src_ilk.clone(),
-            )))?;
-            registry.register(Arc::new(ThreadStatePutTool::new(
-                store.clone(),
-                src_ilk.clone(),
-            )))?;
-        }
-        Ok(())
-    }
-
-    fn register_gov_tools(
-        &self,
-        registry: &mut FunctionToolRegistry,
-        ctx: &BehaviorContext,
-    ) -> fluxbee_ai_sdk::Result<()> {
-        // Conversational: the tenant is only the ILK's (the thread state is the LLM's to write),
-        // read by the tool. The email the person types is a claim; one an earlier handoff vouched
-        // for comes from the case's own record (`read_vouched_email`). The turn keeps its
-        // registration's answer: the turn's result, and one ILK_REGISTER per turn.
-        let tool = IlkRegisterTool {
+    /// `ilk_register` for a registration's turn: the tenant is the ILK's alone, read by the tool.
+    /// An email the person types is a claim; one an earlier handoff vouched for comes from the
+    /// case's own record (`read_vouched_email`). The turn keeps its registration's answer: the
+    /// turn's result, and one ILK_REGISTER per turn.
+    fn register_tool(&self, ctx: &BehaviorContext) -> IlkRegisterTool {
+        IlkRegisterTool {
             scoped_src_ilk: ctx.src_ilk.clone(),
             case_tenant: None,
             vouched_email: None,
@@ -1687,9 +1675,7 @@ impl GenericAiNode {
             bridge: self.gov_identity_bridge.clone(),
             retry: self.register_retry,
             turn_answer: Some(ctx.register_answer.clone()),
-        };
-        registry.register(Arc::new(tool))?;
-        Ok(())
+        }
     }
 
     /// The email an earlier handoff of the case vouched for (`read_vouched_email`).
@@ -1738,31 +1724,6 @@ impl GenericAiNode {
         Ok(Some(state))
     }
 
-    /// The case's state, a case closed on a failure that may pass reopened and saved so first
-    /// (`reopen_failed_for_now`): the conversation reads it at the start of a turn and again for
-    /// its result, after the model wrote it.
-    async fn load_open_frontdesk_thread_state(
-        &self,
-        ctx: &BehaviorContext,
-    ) -> fluxbee_ai_sdk::Result<Option<FrontdeskThreadState>> {
-        let Some(mut state) = self.load_frontdesk_thread_state(ctx).await? else {
-            return Ok(None);
-        };
-        if state.reopen_failed_for_now() {
-            tracing::info!(
-                node_name = %self.node_name,
-                src_ilk = ?ctx.src_ilk,
-                error_code = ?state
-                    .register_error
-                    .as_ref()
-                    .and_then(|error| error.error_code.as_deref()),
-                "frontdesk: a case closed on a transient registration failure is reopened: the next confirmation retries it"
-            );
-            self.store_frontdesk_thread_state(ctx, &state).await?;
-        }
-        Ok(Some(state))
-    }
-
     async fn store_frontdesk_thread_state(
         &self,
         ctx: &BehaviorContext,
@@ -1791,7 +1752,7 @@ impl GenericAiNode {
         store.delete(src_ilk).await
     }
 
-    /// The case's tenant pays for a conversation's calls (docs/router-stream-v1.md §7.3); the root
+    /// The case's tenant pays for a registration's calls (docs/router-stream-v1.md §7.3); the root
     /// tenant, as `fallback_root`, while the case has none yet.
     fn usage_account(&self, ctx: &BehaviorContext) -> AiAccount {
         let case_tenant = case_tenant_of(&self.ilk_tenant, ctx.src_ilk.as_deref(), None).ok();
@@ -1805,20 +1766,6 @@ impl GenericAiNode {
         .with_counterpart(ctx.src_ilk.clone())
         .with_trace(ctx.trace_id.clone())
         .with_thread(ctx.thread_id.clone())
-    }
-
-    /// The final answer to a case of the root tenant, where nobody registers. `None` for any other
-    /// case, including one whose tenant cannot be read (its registration answers that).
-    fn root_tenant_case_result(&self, ctx: &BehaviorContext) -> Option<FrontdeskResultPayload> {
-        match case_tenant_of(&self.ilk_tenant, ctx.src_ilk.as_deref(), None) {
-            Err(TENANT_ROOT_NOT_REGISTRABLE) => {
-                Some(build_frontdesk_result_from_register_response(
-                    &case_tenant_error_payload(TENANT_ROOT_NOT_REGISTRABLE),
-                    ctx.src_ilk.clone(),
-                ))
-            }
-            _ => None,
-        }
     }
 
     async fn handle_frontdesk_handoff(
@@ -1959,8 +1906,7 @@ impl GenericAiNode {
 
         // The handoff's email is vouched: the IO node that sent it answers for it. The case keeps
         // it where only this code writes until it registers, so a later turn (a handoff without
-        // an email, or the conversation) still registers it as vouched. An email from the thread
-        // state, which the LLM writes, stays the person's claim.
+        // an email, or a registration's answer) still registers it as vouched.
         let vouched_email = match handoff_email {
             Some(email) => {
                 self.store_vouched_email(ctx, &email).await?;
@@ -2065,11 +2011,13 @@ impl GenericAiNode {
                 "frontdesk handoff REGISTERED (ILK_REGISTER complete)"
             );
             self.delete_frontdesk_thread_state(ctx).await?;
+            if let Some(person) = ctx.src_ilk.as_deref() {
+                self.registered_by_a_handoff(person).await;
+            }
         } else {
             result.tenant_id.get_or_insert_with(|| tenant_id.clone());
             // A failure that may pass, which the tool already retried, leaves the case open: the
-            // handoff sent again, or the person's confirmation in a conversation, retries it
-            // (FINDINGS A-216). Any other failure closes it.
+            // handoff sent again retries it (FINDINGS A-216). Any other failure closes it.
             let failed_for_now = result
                 .error_code
                 .as_deref()
@@ -2116,94 +2064,702 @@ impl GenericAiNode {
         build_frontdesk_result_reply(msg, result)
     }
 
-    async fn build_frontdesk_result_for_conversation(
+    /// The identity SHM's ILKs, read again after each of `shm_read_retry`'s waits while they
+    /// cannot be read (FINDINGS A-303).
+    async fn read_ilks(&self) -> Result<Vec<fluxbee_sdk::IdentityIlkOption>, String> {
+        let mut reads = 0usize;
+        loop {
+            let reason = match (self.ilks)() {
+                Ok(ilks) => return Ok(ilks),
+                Err(reason) => reason,
+            };
+            let Some(wait) = self.shm_read_retry.backoff.get(reads).copied() else {
+                return Err(reason);
+            };
+            reads += 1;
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Asks SY.identity `action` for `person`: `ILK_BEGIN_REGISTRATION` or
+    /// `ILK_CANCEL_REGISTRATION`, the frontdesk's alone.
+    async fn identity_call(
         &self,
-        ctx: &BehaviorContext,
-        human_message: String,
-        prior_state: Option<FrontdeskThreadState>,
-    ) -> fluxbee_ai_sdk::Result<FrontdeskResultPayload> {
-        // A model that closed the case on a failure that may pass leaves it open all the same.
-        let after_state = self.load_open_frontdesk_thread_state(ctx).await?;
-        // The turn's result is its own attempt's (FINDINGS A-216). The turn whose ilk_register
-        // failed for a reason that may pass answers IDENTITY_UNAVAILABLE, and its case waits for
-        // the person's confirmation with that failure saved, whatever the model saved: the model
-        // reads it there on the next turn. A later turn of the case only awaits the confirmation,
-        // and answers as any case that does: no error, so the IO node shows none once SY.identity
-        // is back.
-        if let Some(error) = ctx.register_failed_for_now() {
-            let mut payload =
-                frontdesk_result_payload("error", "IDENTITY_UNAVAILABLE", human_message);
-            payload.ilk_id = ctx.src_ilk.clone();
-            payload.registration_status = Some("temporary".to_string());
-            payload.error_code = error.error_code.clone();
-            payload.error_detail = error.message.clone();
-            match after_state {
-                Some(mut state) => {
-                    payload.tenant_id = state.tenant_id.clone();
-                    state.status = Some("awaiting_confirmation".to_string());
-                    state.register_attempted = false;
-                    state.register_error = Some(error);
-                    self.store_frontdesk_thread_state(ctx, &state).await?;
-                }
-                None => payload.tenant_id = prior_state.and_then(|state| state.tenant_id),
-            }
-            return Ok(payload);
-        }
-        if let Some(state) = after_state {
-            if state.status.as_deref() == Some("completed") {
-                let mut payload = frontdesk_result_payload("ok", "ALREADY_COMPLETE", human_message);
-                payload.ilk_id = ctx.src_ilk.clone();
-                payload.tenant_id = state.tenant_id.clone();
-                payload.registration_status = state
-                    .registration_status
-                    .clone()
-                    .or(Some("complete".to_string()));
-                return Ok(payload);
-            }
-            if state.status.as_deref() == Some("completed_error") {
-                let mut payload =
-                    frontdesk_result_payload("error", "REGISTER_FAILED", human_message);
-                payload.ilk_id = ctx.src_ilk.clone();
-                payload.tenant_id = state.tenant_id.clone();
-                payload.registration_status = state.registration_status.clone();
-                payload.error_code = state
-                    .register_error
-                    .as_ref()
-                    .and_then(|error| error.error_code.clone());
-                payload.error_detail = state
-                    .register_error
-                    .as_ref()
-                    .and_then(|error| error.message.clone());
-                return Ok(payload);
-            }
+        action: &str,
+        person: &str,
+    ) -> std::result::Result<(), IdentityError> {
+        let Some(bridge) = &self.gov_identity_bridge else {
+            return Err(identity_bridge_missing());
+        };
+        bridge
+            .call_ok(&self.gov_identity, action, json!({ "ilk_id": person }))
+            .await
+            .map(|_| ())
+    }
 
-            let missing_fields = frontdesk_missing_fields(
-                state.collected.name.as_deref(),
-                state.collected.email.as_deref(),
+    /// The registration the frontdesk holds for `person`, if it holds one. A record that does not
+    /// read as one is deleted and taken as none: stored data is never migrated.
+    async fn load_registration(
+        &self,
+        person: &str,
+    ) -> fluxbee_ai_sdk::Result<Option<Registration>> {
+        let Some(store) = &self.thread_state_store else {
+            return Ok(None);
+        };
+        let key = registration_key(person);
+        let Some(record) = store.get(&key).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_value(record.data) {
+            Ok(registration) => Ok(Some(registration)),
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    person = %person,
+                    error = %err,
+                    "frontdesk: a kept registration does not read as one: deleted"
+                );
+                store.delete(&key).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn store_registration(
+        &self,
+        person: &str,
+        registration: &Registration,
+    ) -> fluxbee_ai_sdk::Result<()> {
+        let Some(store) = &self.thread_state_store else {
+            return Err(AiSdkError::Protocol(
+                "the frontdesk has no state store: it keeps no registration".to_string(),
+            ));
+        };
+        store
+            .put(
+                &registration_key(person),
+                serde_json::to_value(registration)?,
+                None,
+            )
+            .await
+    }
+
+    async fn close_registration(&self, person: &str) {
+        let Some(store) = &self.thread_state_store else {
+            return;
+        };
+        if let Err(err) = store.delete(&registration_key(person)).await {
+            tracing::warn!(
+                node_name = %self.node_name,
+                person = %person,
+                error = %err,
+                "frontdesk: a registration that ended stays kept"
             );
-            let mut payload =
-                frontdesk_result_payload("needs_input", "MISSING_REQUIRED_FIELDS", human_message);
-            payload.missing_fields = missing_fields;
-            payload.ilk_id = ctx.src_ilk.clone();
-            payload.tenant_id = state.tenant_id.clone();
-            payload.registration_status = state
-                .registration_status
-                .clone()
-                .or(Some("temporary".to_string()));
-            return Ok(payload);
+        }
+    }
+
+    /// A door's `registration_request` (docs/registration-by-capability-v1.md §6): it refused a
+    /// request because its person is not registered. It is taken only from a capability of the ED
+    /// it names, as identity says. A person the frontdesk is already registering gets one more
+    /// asker and no new question (detail 5). Otherwise the model writes the question, identity
+    /// takes the person to `registering`, the registration is kept, and the question goes into the
+    /// person's conversation; when any of that fails nobody was asked, and the ED is told so
+    /// (detail 3). The door gets no answer: it already refused its request.
+    async fn take_registration_request(&self, msg: &Message) {
+        let request = match registration_request_of(msg) {
+            Ok(request) => request,
+            Err(why) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    src_l2_name = ?msg.routing.src_l2_name,
+                    why = %why,
+                    "frontdesk: a registration_request refused: nobody is asked, nobody is told"
+                );
+                return;
+            }
+        };
+        let person = request.person().trim().to_string();
+        let ilks = match self.read_ilks().await {
+            Ok(ilks) => ilks,
+            Err(reason) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    capability = %request.capability,
+                    reason = %reason,
+                    "frontdesk: a registration_request dropped: the identity SHM cannot be read, so whether its sender is a capability of its ED is unknown"
+                );
+                return;
+            }
+        };
+        let ed = ilks
+            .iter()
+            .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(request.ed_ilk.trim()));
+        let asked_by_a_door =
+            capabilities_of(&ilks, &request.ed_ilk, ed.map(|ed| ed.tenant_id.as_str()))
+                .iter()
+                .any(|door| door.node_name == request.capability);
+        if !asked_by_a_door {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                capability = %request.capability,
+                ed_ilk = %request.ed_ilk,
+                "frontdesk: a registration_request refused: identity names its sender no capability of that ED"
+            );
+            return;
         }
 
-        // No thread_state was written this turn: the LLM chatted (greeting / asked for a field) but
-        // NO registration happened. Report the TRUTH — a non-terminal in-conversation turn — NOT a
-        // phantom REGISTERED. A genuine success persists status="completed" (prompt: put, not delete)
-        // and is caught by the Some(state)=="completed" branch above, so None here unambiguously
-        // means "no registration this turn". frontdesk_structured_response_payload maps any non-"ok"
-        // status to success:false, so no consumer can read this as a completed registration.
-        let mut payload = frontdesk_result_payload("needs_input", "IN_CONVERSATION", human_message);
-        payload.ilk_id = ctx.src_ilk.clone();
-        payload.tenant_id = prior_state.and_then(|state| state.tenant_id);
-        payload.registration_status = Some("temporary".to_string());
-        Ok(payload)
+        let _gate = self.person_gates.hold(&person).await;
+        match self.load_registration(&person).await {
+            Ok(Some(mut registration)) => {
+                if registration
+                    .askers
+                    .iter()
+                    .any(|asker| asker.same_asker(&request))
+                {
+                    tracing::info!(
+                        node_name = %self.node_name,
+                        trace_id = %msg.routing.trace_id,
+                        person = %person,
+                        ed_ilk = %request.ed_ilk,
+                        "frontdesk: asked again from the same conversation: nothing changes"
+                    );
+                    return;
+                }
+                registration.askers.push(request.clone());
+                match self.store_registration(&person, &registration).await {
+                    Ok(()) => tracing::info!(
+                        node_name = %self.node_name,
+                        trace_id = %msg.routing.trace_id,
+                        person = %person,
+                        ed_ilk = %request.ed_ilk,
+                        askers = registration.askers.len(),
+                        "frontdesk: one more ED waits for the registration's end (the person is asked nothing more)"
+                    ),
+                    Err(err) => {
+                        tracing::warn!(
+                            node_name = %self.node_name,
+                            trace_id = %msg.routing.trace_id,
+                            person = %person,
+                            error = %err,
+                            "frontdesk: one more asker could not be kept: it is told now"
+                        );
+                        self.tell_asker(
+                            &request,
+                            Some(NotRegistered::Failed),
+                            &registration.conversation,
+                            None,
+                        )
+                        .await;
+                    }
+                }
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    error = %err,
+                    "frontdesk: its registrations cannot be read: nobody is asked"
+                );
+                self.tell_asker(
+                    &request,
+                    Some(NotRegistered::NeverAsked),
+                    &request.conversation,
+                    None,
+                )
+                .await;
+                return;
+            }
+        }
+
+        // The door's copy of identity was behind: the person is registered already.
+        let registered = ilks
+            .iter()
+            .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(&person))
+            .is_some_and(|ilk| {
+                ilk.registration_status != REGISTRATION_STATUS_TEMPORARY
+                    && ilk.registration_status != REGISTRATION_STATUS_REGISTERING
+            });
+        if registered {
+            tracing::info!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                person = %person,
+                ed_ilk = %request.ed_ilk,
+                "frontdesk: the person is registered already: its ED is told so"
+            );
+            self.tell_asker(&request, None, &request.conversation, None)
+                .await;
+            return;
+        }
+
+        let ctx = BehaviorContext {
+            thread_id: Some(request.conversation.thread_id.clone()),
+            src_ilk: Some(person.clone()),
+            trace_id: Some(msg.routing.trace_id.clone()),
+            register_answer: RegisterAnswerSlot::default(),
+        };
+        let language = ed.and_then(|ed| (self.ed_language)(ed));
+        let question = match self
+            .write_question(&request, language.as_deref(), &ctx)
+            .await
+        {
+            Ok(question) => question,
+            Err(err) => {
+                let provider = provider_error_of(&err);
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    provider_status = ?provider.map(|provider| provider.status),
+                    provider_request_id = ?provider.and_then(|provider| provider.request_id.as_deref()),
+                    error = %err,
+                    "frontdesk: the question could not be written: nobody is asked"
+                );
+                self.tell_asker(
+                    &request,
+                    Some(NotRegistered::NeverAsked),
+                    &request.conversation,
+                    None,
+                )
+                .await;
+                return;
+            }
+        };
+        if let Err(err) = self
+            .identity_call(MSG_ILK_BEGIN_REGISTRATION, &person)
+            .await
+        {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                person = %person,
+                error = %identity_error_log_summary(&err),
+                "frontdesk: identity did not take the person to registering: nobody is asked"
+            );
+            self.tell_asker(
+                &request,
+                Some(NotRegistered::NeverAsked),
+                &request.conversation,
+                None,
+            )
+            .await;
+            return;
+        }
+        let registration = Registration {
+            conversation: request.conversation.clone(),
+            question,
+            askers: vec![request.clone()],
+        };
+        let sent = match self.store_registration(&person, &registration).await {
+            Ok(()) => match build_text_response(registration.question.clone()) {
+                Ok(payload) => self.outbox.ask(&registration.conversation, payload).await,
+                Err(err) => Err(err),
+            },
+            Err(err) => Err(err),
+        };
+        match sent {
+            Ok(question_trace) => tracing::info!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                question_trace = %question_trace,
+                person = %person,
+                ed_ilk = %request.ed_ilk,
+                capability = %request.capability,
+                action = %request.action,
+                io_node = %request.conversation.io_node,
+                channel = ?request.conversation.channel,
+                language = ?language,
+                "frontdesk: a registration started: the person is asked their name"
+            ),
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    error = %err,
+                    "frontdesk: the registration could not be kept or its question sent: it ends as never asked"
+                );
+                self.end_not_registered(&person, &registration, NotRegistered::NeverAsked, None)
+                    .await;
+            }
+        }
+    }
+
+    /// The question a registration asks, written by the model for `request`'s person: in the
+    /// default language of the ED that asked, with the name the channel shows when it shows one
+    /// (docs/registration-by-capability-v1.md §6, detail 8).
+    async fn write_question(
+        &self,
+        request: &RegistrationRequest,
+        language: Option<&str>,
+        ctx: &BehaviorContext,
+    ) -> fluxbee_ai_sdk::Result<String> {
+        let input = format!(
+            "Channel: {}\nName the channel shows: {}\nLanguage: {}",
+            request
+                .conversation
+                .channel
+                .as_deref()
+                .unwrap_or("not known"),
+            request
+                .conversation
+                .sender_name
+                .as_deref()
+                .unwrap_or("none"),
+            language.unwrap_or("not known: write in English"),
+        );
+        let behavior = self.behavior.read().await.clone();
+        let question = match behavior {
+            None => {
+                return Err(AiSdkError::Protocol(
+                    "the frontdesk has no AI behavior: it writes no question".to_string(),
+                ))
+            }
+            Some(NodeBehavior::Echo) => format!("Echo: {input}"),
+            Some(NodeBehavior::OpenAiChat(openai)) => {
+                self.run_ai_chat(
+                    &openai,
+                    QUESTION_TURN,
+                    input,
+                    None,
+                    ctx,
+                    FunctionToolRegistry::new(),
+                )
+                .await?
+            }
+        };
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(AiSdkError::Protocol(
+                "the model wrote no question".to_string(),
+            ));
+        }
+        Ok(question.to_string())
+    }
+
+    /// A person's message (docs/registration-by-capability-v1.md §6). In the conversation of the
+    /// registration the frontdesk holds for them it is their answer, and ends it one way or the
+    /// other. In any other conversation it ends the registration as not registered, and is given
+    /// back so it reaches the node it named (detail 2). With no registration here, the router
+    /// brought it for one that is over, or that the frontdesk lost: identity is asked to cancel
+    /// it, and the message is given back. A message nobody brought as a registering person's is
+    /// refused for good: the frontdesk registers whom a capability asks it to.
+    async fn take_person_message(&self, msg: &Message) -> Option<Message> {
+        let ctx = BehaviorContext::of(msg);
+        let brought = brought_as_registering(msg);
+        // No text and no sender id: what a frontdesk receives is the person's own identity data.
+        tracing::info!(
+            node_name = %self.node_name,
+            trace_id = %msg.routing.trace_id,
+            src_ilk = ?ctx.src_ilk,
+            sender_kind = ?incoming_sender_kind(msg),
+            thread_id = ?ctx.thread_id,
+            brought_as_registering = brought,
+            "incoming user message"
+        );
+        let Some(person) = ctx.src_ilk.clone() else {
+            return not_taken(msg, false, "the message names no person");
+        };
+        let _gate = self.person_gates.hold(&person).await;
+        let registration = match self.load_registration(&person).await {
+            Ok(registration) => registration,
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    error = %err,
+                    "frontdesk: its registrations cannot be read: the message is given back for the moment"
+                );
+                return not_taken(msg, true, "the frontdesk cannot read its registrations now");
+            }
+        };
+        let Some(registration) = registration else {
+            if !brought {
+                tracing::info!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    "frontdesk: a message of a person nobody asked it to register (refused)"
+                );
+                return not_taken(
+                    msg,
+                    false,
+                    "the frontdesk registers a person a capability asks it to: nobody asked for this one",
+                );
+            }
+            match self
+                .identity_call(MSG_ILK_CANCEL_REGISTRATION, &person)
+                .await
+            {
+                Ok(()) => tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    "frontdesk: a person was registering with no registration here: cancelled, and the message given back"
+                ),
+                Err(err) => tracing::info!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    person = %person,
+                    identity = %identity_error_log_summary(&err),
+                    "frontdesk: a message brought for a registration that is over: given back"
+                ),
+            }
+            return not_taken(
+                msg,
+                true,
+                "the registration is over: the message goes to the node it named",
+            );
+        };
+        let here = CapabilityConversation::of_turn(msg)
+            .is_some_and(|turn| same_conversation(&turn, &registration.conversation));
+        if !here {
+            tracing::info!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                person = %person,
+                "frontdesk: the person wrote in another conversation: the registration ends, and the message is given back"
+            );
+            self.end_not_registered(&person, &registration, NotRegistered::WroteElsewhere, None)
+                .await;
+            return not_taken(
+                msg,
+                true,
+                "the registration ended: the message goes to the node it named",
+            );
+        }
+        match self.read_answer(&registration, msg, &ctx).await {
+            AnswerRead::Registered => self.end_registered(&person, &registration).await,
+            AnswerRead::NotGiven => {
+                self.end_not_registered(&person, &registration, NotRegistered::NotGiven, Some(msg))
+                    .await
+            }
+            AnswerRead::Failed => {
+                self.end_not_registered(&person, &registration, NotRegistered::Failed, Some(msg))
+                    .await
+            }
+        }
+        None
+    }
+
+    /// Reads the person's answer to `registration`'s question with the model, which registers them
+    /// with `ilk_register` when they gave their name. What happened is the tool's to say, never
+    /// the model's text: registered when its registration answered ok, failed when it answered an
+    /// error or the model failed before any, and not given when the model called no tool.
+    async fn read_answer(
+        &self,
+        registration: &Registration,
+        msg: &Message,
+        ctx: &BehaviorContext,
+    ) -> AnswerRead {
+        let behavior = self.behavior.read().await.clone();
+        let openai = match behavior {
+            Some(NodeBehavior::OpenAiChat(openai)) => openai,
+            // An echo reads nothing: nobody gave a name.
+            Some(NodeBehavior::Echo) => return AnswerRead::NotGiven,
+            None => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    "frontdesk: no AI behavior to read the person's answer with"
+                );
+                return AnswerRead::Failed;
+            }
+        };
+        let options = ModelInputOptions {
+            multimodal: openai.multimodal,
+            ..ModelInputOptions::default()
+        };
+        let input =
+            match resolve_model_input_from_payload_with_options(&msg.payload, &options).await {
+                Ok(input) => input,
+                Err(err) => {
+                    tracing::warn!(
+                        node_name = %self.node_name,
+                        trace_id = %msg.routing.trace_id,
+                        error = %err,
+                        "frontdesk: the person's answer could not be read"
+                    );
+                    return AnswerRead::Failed;
+                }
+            };
+        let input_parts = openai
+            .multimodal
+            .then(|| build_model_user_content_parts(&input));
+        let mut tools = FunctionToolRegistry::new();
+        if let Err(err) = tools.register(Arc::new(self.register_tool(ctx))) {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                error = %err,
+                "frontdesk: ilk_register could not be given to the model"
+            );
+            return AnswerRead::Failed;
+        }
+        let turn = format!(
+            "{ANSWER_TURN}\nThe question you asked: {}",
+            json!(registration.question)
+        );
+        let ran = self
+            .run_ai_chat(
+                &openai,
+                &turn,
+                input.prompt_text.clone(),
+                input_parts,
+                ctx,
+                tools,
+            )
+            .await;
+        match (ctx.registration(), ran) {
+            (Some(answer), _) if answer.get("status").and_then(Value::as_str) == Some("ok") => {
+                AnswerRead::Registered
+            }
+            (Some(answer), _) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    error_code = ?answer.get("error_code").and_then(Value::as_str),
+                    "frontdesk: the person gave their name and the registration failed"
+                );
+                AnswerRead::Failed
+            }
+            (None, Ok(_)) => AnswerRead::NotGiven,
+            (None, Err(err)) => {
+                let provider = provider_error_of(&err);
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    model = %openai.model,
+                    provider_status = ?provider.map(|provider| provider.status),
+                    provider_request_id = ?provider.and_then(|provider| provider.request_id.as_deref()),
+                    error = %err,
+                    "frontdesk: the model could not read the person's answer"
+                );
+                AnswerRead::Failed
+            }
+        }
+    }
+
+    /// The person is registered: the registration closes, and every ED that asked is told. The
+    /// frontdesk says nothing more to the person: the next word is their ED's
+    /// (docs/registration-by-capability-v1.md §5).
+    async fn end_registered(&self, person: &str, registration: &Registration) {
+        tracing::info!(
+            node_name = %self.node_name,
+            person = %person,
+            askers = registration.askers.len(),
+            "frontdesk: a registration ended: registered"
+        );
+        self.close_registration(person).await;
+        for asker in &registration.askers {
+            self.tell_asker(asker, None, &registration.conversation, None)
+                .await;
+        }
+    }
+
+    /// Nobody was registered, for `reason`: in this order, identity takes the person back to
+    /// `temporary`, the registration closes, and every ED that asked is told
+    /// (docs/registration-by-capability-v1.md §6, detail 3). A step that fails never stops the
+    /// next. `last` is the person's message that ended it, which nobody answered.
+    async fn end_not_registered(
+        &self,
+        person: &str,
+        registration: &Registration,
+        reason: NotRegistered,
+        last: Option<&Message>,
+    ) {
+        tracing::info!(
+            node_name = %self.node_name,
+            person = %person,
+            reason = ?reason,
+            askers = registration.askers.len(),
+            "frontdesk: a registration ended: not registered"
+        );
+        if let Err(err) = self
+            .identity_call(MSG_ILK_CANCEL_REGISTRATION, person)
+            .await
+        {
+            tracing::warn!(
+                node_name = %self.node_name,
+                person = %person,
+                error = %identity_error_log_summary(&err),
+                "frontdesk: identity did not take the person back to temporary (their next message cancels it)"
+            );
+        }
+        self.close_registration(person).await;
+        for asker in &registration.askers {
+            self.tell_asker(asker, Some(reason), &registration.conversation, last)
+                .await;
+        }
+    }
+
+    /// Tells the ED of `asker` how the registration ended: `reason` is None for a person
+    /// registered. `asked_in` is the conversation the person was asked in. The ED of that
+    /// conversation gets `last`, the person's message nobody answered, as the result's payload,
+    /// when the registration ended on it; every other result carries a line that says it.
+    async fn tell_asker(
+        &self,
+        asker: &RegistrationRequest,
+        reason: Option<NotRegistered>,
+        asked_in: &CapabilityConversation,
+        last: Option<&Message>,
+    ) {
+        let mut result = RegistrationResult::of(asker, reason, asked_in);
+        let unanswered = last.filter(|_| {
+            result.asked_here
+                && matches!(
+                    reason,
+                    Some(NotRegistered::NotGiven | NotRegistered::Failed)
+                )
+        });
+        result.carries_message = unanswered.is_some();
+        let payload = match unanswered {
+            Some(msg) => Ok(msg.payload.clone()),
+            None => build_text_response(result.line()),
+        };
+        let sent = match payload {
+            Ok(payload) => self.outbox.tell(&asker.ed_node, &result, payload).await,
+            Err(err) => Err(err),
+        };
+        match sent {
+            Ok(result_trace) => tracing::info!(
+                node_name = %self.node_name,
+                result_trace = %result_trace,
+                ed_node = %asker.ed_node,
+                ed_ilk = %asker.ed_ilk,
+                request_id = %asker.request_id,
+                status = %result.status,
+                reason = ?result.reason,
+                asked_here = result.asked_here,
+                carries_message = result.carries_message,
+                "frontdesk: an ED was told its registration's result"
+            ),
+            Err(err) => tracing::warn!(
+                node_name = %self.node_name,
+                ed_node = %asker.ed_node,
+                ed_ilk = %asker.ed_ilk,
+                request_id = %asker.request_id,
+                status = %result.status,
+                error = %err,
+                "frontdesk: an ED could not be told its registration's result"
+            ),
+        }
+    }
+
+    /// A handoff registered a person the frontdesk was asking their name: that registration ends
+    /// registered too, and its EDs are told.
+    async fn registered_by_a_handoff(&self, person: &str) {
+        let _gate = self.person_gates.hold(person).await;
+        if let Ok(Some(registration)) = self.load_registration(person).await {
+            self.end_registered(person, &registration).await;
+        }
     }
 
     /// A turn's key.
@@ -2785,7 +3341,7 @@ impl FunctionTool for IlkRegisterTool {
     fn definition(&self) -> FunctionToolDefinition {
         FunctionToolDefinition {
             name: "ilk_register".to_string(),
-            description: "Register the person of this conversation (its temporary ILK) in SY.identity. The person's ILK and the organization (tenant) come with the case: never name an ILK, and never ask for an organization. A failure that may pass is already retried for a few seconds; an error's `retryable` says whether a later confirmation can still retry it."
+            description: "Register the person of this conversation in SY.identity under the name they confirmed. The person's ILK and the organization (tenant) come with the case: never name an ILK, and never ask for an organization. The name is all it needs; an email, a phone or a company go with it only when the person gave them unasked. A failure that may pass is already retried for a few seconds."
                 .to_string(),
             parameters_json_schema: json!({
                 "type": "object",
@@ -2799,7 +3355,7 @@ impl FunctionTool for IlkRegisterTool {
                             "company_name": { "type": "string" },
                             "attributes": { "type": "object" }
                         },
-                        "required": ["name", "email"],
+                        "required": ["name"],
                         "additionalProperties": false
                     }
                 },
@@ -2812,10 +3368,10 @@ impl FunctionTool for IlkRegisterTool {
     async fn call(&self, arguments: Value) -> fluxbee_ai_sdk::Result<Value> {
         // At most one ILK_REGISTER per turn, whatever the model does (the runner calls the tools
         // one after another): a later call gets the answer of the turn's registration again, and
-        // nothing is sent. A call that sent nothing (a candidate without its name or email, a
-        // case without its ILK or with no tenant to register into) leaves the turn its
-        // registration; one whose case's tenant could not be read for now (FINDINGS A-303) is
-        // the turn's attempt, as an ILK_REGISTER that failed for a reason that may pass.
+        // nothing is sent. A call that sent nothing for what the model gave (a candidate without
+        // its name) leaves the turn its registration; one whose case has no tenant to register
+        // into, or whose tenant could not be read for now (FINDINGS A-303), is the turn's
+        // attempt, as an ILK_REGISTER that failed.
         if let Some(sent) = self.turn_registration() {
             tracing::warn!(
                 op = "ilk_register",
@@ -2830,8 +3386,8 @@ impl FunctionTool for IlkRegisterTool {
 
 impl IlkRegisterTool {
     /// The tenant the case registers into: the one its handoff already read (`case_tenant`), or,
-    /// in a conversation, the one read from the identity SHM here, read again while it cannot be
-    /// read (`case_tenant_to_register`).
+    /// in a registration's turn, the one read from the identity SHM here, read again while it
+    /// cannot be read (`case_tenant_to_register`).
     async fn tenant_to_register(&self, src_ilk: &str) -> Result<String, &'static str> {
         match &self.case_tenant {
             Some(tenant_id) => Ok(tenant_id.clone()),
@@ -2863,13 +3419,11 @@ impl IlkRegisterTool {
             return Ok(missing_src_ilk_payload());
         };
 
-        if args.identity_candidate.name.trim().is_empty()
-            || args.identity_candidate.email.trim().is_empty()
-        {
+        if args.identity_candidate.name.trim().is_empty() {
             return Ok(json!({
                 "status": "error",
                 "error_code": "invalid_identity_candidate",
-                "message": "identity_candidate.name and identity_candidate.email are required",
+                "message": "identity_candidate.name is required",
                 "retryable": false
             }));
         }
@@ -2887,9 +3441,6 @@ impl IlkRegisterTool {
                         error_code,
                         "the tenant of the case could not be read for now: ILK_REGISTER not sent; the same registration again may pass"
                     );
-                    // The turn's attempt, as an ILK_REGISTER that failed for a reason that may
-                    // pass: the turn answers it, and a later call in the turn gets it again.
-                    self.keep_turn_answer(&answer);
                 } else {
                     tracing::warn!(
                         op = "ilk_register",
@@ -2898,6 +3449,9 @@ impl IlkRegisterTool {
                         "no tenant to register the case into: ILK_REGISTER not sent, no tenant created"
                     );
                 }
+                // The turn's attempt, as an ILK_REGISTER that failed: the turn answers it, and a
+                // later call in the turn gets it again.
+                self.keep_turn_answer(&answer);
                 return Ok(answer);
             }
         };
@@ -3002,7 +3556,7 @@ impl IlkRegisterTool {
     }
 
     /// Keeps `answer` as the turn's registration attempt (`turn_answer`), if the tool runs in a
-    /// conversation's turn.
+    /// registration's turn.
     fn keep_turn_answer(&self, answer: &Value) {
         if let Some(Ok(mut slot)) = self.turn_answer.as_ref().map(|slot| slot.lock()) {
             *slot = Some(answer.clone());
@@ -3071,16 +3625,19 @@ impl IlkRegisterTool {
 
 /// The identification a person's `ILK_REGISTER` carries (docs/control-path-hardening-v1.md §7).
 /// The vouched email goes in `email`, SY.identity's key for the person, where an email already
-/// registered in the tenant merges. The candidate's email, when it is another one, is what the
-/// person typed: it goes in `claimed_email`, which SY.identity stores and shows but never keys on
-/// or merges, so the answer is the same whether or not that email is known.
+/// registered in the tenant merges. The candidate's email, when it gives one and it is another
+/// one, is what the person typed: it goes in `claimed_email`, which SY.identity stores and shows
+/// but never keys on or merges, so the answer is the same whether or not that email is known.
 fn person_identification(
     candidate: IlkRegisterIdentityCandidate,
     vouched_email: Option<&str>,
 ) -> Value {
-    let claimed_email = Some(candidate.email).filter(|typed| {
-        !vouched_email.is_some_and(|vouched| vouched.trim().eq_ignore_ascii_case(typed.trim()))
-    });
+    let claimed_email = candidate
+        .email
+        .filter(|typed| !typed.trim().is_empty())
+        .filter(|typed| {
+            !vouched_email.is_some_and(|vouched| vouched.trim().eq_ignore_ascii_case(typed.trim()))
+        });
     json!({
         "display_name": candidate.name,
         "email": vouched_email,
@@ -3283,6 +3840,7 @@ async fn run_unconfigured_bootstrap(
     let gov_identity_bridge: Option<Arc<dyn IdentityCaller>> =
         Some(Arc::new(GovIdentityBridge::new(dispatcher.clone())));
     let usage = UsageRecorder::start(dispatcher.clone());
+    let runtime_load = RuntimeLoad::new();
     let ai_node = GenericAiNode {
         node_name: node_name.clone(),
         self_ilk_id: self_ilk_id.clone(),
@@ -3297,7 +3855,11 @@ async fn run_unconfigured_bootstrap(
         vault,
         control_plane: Arc::new(RwLock::new(state)),
         usage,
-        runtime_load: RuntimeLoad::new(),
+        ilks: identity_shm_ilks(&node_name),
+        ed_language: people_folder_language(),
+        outbox: Arc::new(runtime_load.outbox()),
+        person_gates: PersonGates::default(),
+        runtime_load,
     };
     // Now that the dispatcher/vault exist, resolve the AI token from SY.vault, waiting for a vault
     // that does not answer yet (up to VAULT_BOOT_WAIT, FINDINGS A-141), and flip to Configured
@@ -3730,18 +4292,6 @@ fn redact_secrets(value: &Value) -> Value {
     }
 }
 
-fn node_not_configured_payload(state: NodeLifecycleState) -> Value {
-    json!({
-        "type": "error",
-        "code": "node_not_configured",
-        "message": "AI node is not configured yet. Retry later.",
-        "retryable": true,
-        "details": {
-            "state": state.as_str()
-        }
-    })
-}
-
 fn extract_instructions_from_effective_config(
     behavior: &EffectiveBehaviorSection,
 ) -> Option<String> {
@@ -3769,129 +4319,12 @@ fn extract_model_settings_from_effective_config(
         .unwrap_or_default()
 }
 
-fn node_runtime_not_ready_payload() -> Value {
-    json!({
-        "type": "error",
-        "code": "node_runtime_not_ready",
-        "message": "AI node runtime is not ready to process user messages yet.",
-        "retryable": true
-    })
-}
-
-fn missing_ai_api_key_payload(provider: AiProvider) -> Value {
-    json!({
-        "type": "error",
-        "code": "missing_ai_api_key",
-        "message": format!("Missing AI API key in SY.vault resource_type={provider}."),
-        "retryable": true
-    })
-}
-
-/// The reply to a message whose AI run failed, and which one it is, for the log, as in ai.generic:
-/// when the provider gave no answer (`is_provider_failure`), the person gets
-/// `PROVIDER_FAILURE_TEXT` as the frontdesk's text (FINDINGS A-184), and a response envelope's
-/// sender, io.api or SY.cloud, the error payload it reads, whose `reply` is that text. The
-/// frontdesk takes no WF menu. Any other failure is the error payload
-/// (`ai_chat_failure_payload`).
-fn ai_chat_failure_reply(
-    err: &fluxbee_ai_sdk::errors::AiSdkError,
-    has_envelope: bool,
-    tool_ran: bool,
-) -> (Value, &'static str) {
-    if err.is_provider_failure() && !has_envelope {
-        match build_text_response(PROVIDER_FAILURE_TEXT) {
-            Ok(payload) => return (payload, "provider_failure_text"),
-            Err(build_err) => tracing::warn!(
-                error = %build_err,
-                "the provider-failure text could not be built; replying with the error payload"
-            ),
-        }
-    }
-    (ai_chat_failure_payload(err, tool_ran), "error_payload")
-}
-
 /// The provider's error status in `err`, if that is what it is.
 fn provider_error_of(err: &fluxbee_ai_sdk::errors::AiSdkError) -> Option<&ProviderError> {
     match err {
         fluxbee_ai_sdk::errors::AiSdkError::Provider(provider) => Some(provider),
         _ => None,
     }
-}
-
-/// What the sender gets for a failed AI run. Once a tool has run, no failure is `retryable`
-/// (`provider_timeout` on a later turn included): sending the same message again would run that
-/// tool again.
-fn ai_chat_failure_payload(err: &fluxbee_ai_sdk::errors::AiSdkError, tool_ran: bool) -> Value {
-    let mut payload = ai_runtime_error_payload(err);
-    if tool_ran {
-        payload["retryable"] = Value::Bool(false);
-    }
-    payload
-}
-
-fn ai_runtime_error_payload(err: &fluxbee_ai_sdk::errors::AiSdkError) -> Value {
-    let mut payload = match err {
-        fluxbee_ai_sdk::errors::AiSdkError::Http(http_err)
-            if http_err.is_timeout() || http_err.is_connect() =>
-        {
-            json!({
-                "type": "error",
-                "code": "provider_unreachable",
-                "message": "The AI provider is temporarily unreachable. Please retry shortly.",
-                "retryable": true
-            })
-        }
-        fluxbee_ai_sdk::errors::AiSdkError::Timeout(_)
-        | fluxbee_ai_sdk::errors::AiSdkError::RecoverableExhausted(_) => json!({
-            "type": "error",
-            "code": "provider_timeout",
-            "message": "The AI provider did not respond in time. Please retry.",
-            "retryable": true
-        }),
-        // Either provider, with ai.generic's code: the answer was billed and cut, so the same
-        // request gets the same cut. The frontdesk's token limit is baked, so there is nothing to
-        // raise.
-        _ if err.is_truncated_answer() => json!({
-            "type": "error",
-            "code": "provider_output_truncated",
-            "message": "The AI's answer hit its token limit and was cut.",
-            "retryable": false
-        }),
-        fluxbee_ai_sdk::errors::AiSdkError::Provider(provider) => provider_error_payload(provider),
-        fluxbee_ai_sdk::errors::AiSdkError::Refused { .. } => json!({
-            "type": "error",
-            "code": "provider_refused",
-            "message": "The AI model declined to answer.",
-            "retryable": false
-        }),
-        fluxbee_ai_sdk::errors::AiSdkError::NoAnswer { .. } => json!({
-            "type": "error",
-            "code": "provider_no_answer",
-            "message": "The AI provider answered with no text.",
-            "retryable": false
-        }),
-        fluxbee_ai_sdk::errors::AiSdkError::MissingKey { provider, .. } => {
-            missing_ai_api_key_payload(*provider)
-        }
-        fluxbee_ai_sdk::errors::AiSdkError::Protocol(_) => json!({
-            "type": "error",
-            "code": "provider_error",
-            "message": "The AI provider returned an unexpected error.",
-            "retryable": false
-        }),
-        other => json!({
-            "type": "error",
-            "code": "ai_runtime_error",
-            "message": format!("AI runtime failure: {}", trim_chars(&other.to_string(), 220)),
-            "retryable": other.is_recoverable()
-        }),
-    };
-    // A provider failure's payload also carries the text for the person, wherever it goes: a WF
-    // catches an agent's error and can send it, `event.payload.reply` (FINDINGS A-184).
-    if err.is_provider_failure() {
-        payload["reply"] = json!(PROVIDER_FAILURE_TEXT);
-    }
-    payload
 }
 
 fn build_frontdesk_result_reply(
@@ -4181,83 +4614,6 @@ fn build_frontdesk_result_from_register_response(
     payload
 }
 
-/// The error payload of a provider's error status, by its kind, as in ai.generic (FINDINGS A-184:
-/// the SDK's typed error, where this read the error's text).
-fn provider_error_payload(err: &ProviderError) -> Value {
-    let detail = trim_chars(&err.message, 280);
-    let (code, retryable, message) = match err.kind() {
-        ProviderErrorKind::InvalidRequest => (
-            "provider_invalid_request",
-            false,
-            "The request is not valid for the AI provider.",
-        ),
-        ProviderErrorKind::Auth => (
-            "provider_auth_error",
-            false,
-            "AI provider authentication failed. Check configured credentials.",
-        ),
-        ProviderErrorKind::Timeout => (
-            "provider_timeout",
-            true,
-            "The AI provider timed out while processing the request.",
-        ),
-        ProviderErrorKind::RateLimited => (
-            "provider_rate_limited",
-            true,
-            "The AI provider is rate limiting requests. Retry shortly.",
-        ),
-        ProviderErrorKind::Unavailable => (
-            "provider_unavailable",
-            true,
-            "The AI provider is temporarily unavailable.",
-        ),
-        ProviderErrorKind::Other => (
-            "provider_error",
-            true,
-            "The AI provider returned an error while processing the request.",
-        ),
-    };
-    json!({
-        "type": "error",
-        "code": code,
-        "message": message,
-        "retryable": retryable,
-        "provider_status": err.status,
-        "provider_detail": detail
-    })
-}
-
-#[derive(Debug, Default)]
-struct AttachmentObservabilitySummary {
-    count: usize,
-    total_bytes: u64,
-    mimes: Vec<String>,
-}
-
-fn attachment_summary_for_observability(
-    resolved_user_input: Option<&ResolvedModelInput>,
-) -> AttachmentObservabilitySummary {
-    let Some(input) = resolved_user_input else {
-        return AttachmentObservabilitySummary::default();
-    };
-    let count = input.attachments.len();
-    let total_bytes = input
-        .attachments
-        .iter()
-        .map(|attachment| attachment.blob_ref.size)
-        .sum();
-    let mimes = input
-        .attachments
-        .iter()
-        .map(|attachment| attachment.blob_ref.mime.clone())
-        .collect::<Vec<_>>();
-    AttachmentObservabilitySummary {
-        count,
-        total_bytes,
-        mimes,
-    }
-}
-
 fn infer_state_dir_from_dynamic(dynamic_config_dir: &std::path::Path) -> PathBuf {
     dynamic_config_dir
         .parent()
@@ -4382,15 +4738,6 @@ fn trim_chars(value: &str, max_chars: usize) -> String {
     out
 }
 
-fn invalid_payload_missing_thread_id() -> Value {
-    json!({
-        "type": "error",
-        "code": "invalid_payload",
-        "message": "Missing required thread_id for user message.",
-        "retryable": false
-    })
-}
-
 fn extract_thread_id(msg: &Message) -> Option<String> {
     msg.meta
         .thread_id
@@ -4407,19 +4754,6 @@ fn extract_src_ilk(msg: &Message) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(ToString::to_string)
-}
-
-fn src_ilk_source(msg: &Message) -> &'static str {
-    if msg
-        .meta
-        .src_ilk
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|v| !v.is_empty())
-    {
-        return "meta";
-    }
-    "missing"
 }
 
 /// The IO sender's kind only: its id is the person's handle (a phone number, a user id).
@@ -4454,17 +4788,13 @@ mod tests {
     }
 
     use super::*;
-    use fluxbee_ai_sdk::{Destination, Meta, Routing};
+    use fluxbee_ai_sdk::{extract_text, Destination, Meta, Routing, REGISTRATION_REQUEST_MSG};
     use gov_common::frontdesk_contract::FRONTDESK_RESULT_PAYLOAD_TYPE;
     use std::fs;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::sync::{Mutex, OnceLock};
     use tokio::sync::RwLock;
-
-    fn env_lock() -> &'static Mutex<()> {
-        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        ENV_LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     /// The frontdesk's entry in the message's trace says whether it assigned the person an identity,
     /// once it decided, with its result's code (docs/message-trace-v1.md §5).
@@ -4568,6 +4898,10 @@ mod tests {
             control_plane: Arc::new(RwLock::new(ControlPlaneState::default())),
             usage: UsageRecorder::disabled(),
             runtime_load: RuntimeLoad::new(),
+            ilks: Arc::new(|| Ok::<Vec<fluxbee_sdk::IdentityIlkOption>, String>(Vec::new())),
+            ed_language: Arc::new(|_: &fluxbee_sdk::IdentityIlkOption| None::<String>),
+            outbox: Arc::new(SentRecord::default()),
+            person_gates: PersonGates::default(),
         }
     }
 
@@ -5031,100 +5365,6 @@ mod tests {
         }
     }
 
-    /// The frontdesk's tools are its own (agent-tools-v1 T10): it reads and saves its case and
-    /// registers it, and never deletes it. A registered case ends saved as `completed`, which the
-    /// turn's result is read from.
-    #[tokio::test]
-    async fn the_frontdesk_reads_and_saves_its_case_but_never_deletes_it() {
-        let (node, _state) = test_node_with_state();
-        let ctx = BehaviorContext {
-            src_ilk: Some(TEST_ILK.to_string()),
-            ..BehaviorContext::default()
-        };
-        let definitions = node
-            .build_tool_registry(&ctx)
-            .expect("registry")
-            .definitions();
-        let names = definitions
-            .iter()
-            .map(|definition| definition.name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            ["ilk_register", "thread_state_get", "thread_state_put"]
-        );
-        for definition in &definitions {
-            assert!(
-                !definition.description.contains("thread_state_delete"),
-                "{}",
-                definition.name
-            );
-        }
-        assert!(!FRONTDESK_DEFAULT_SYSTEM_PROMPT.contains("delete"));
-    }
-
-    /// As in ai.generic: without a key, the person gets the fixed text, never a fatal error; io.api
-    /// and SY.cloud, whose messages carry a response envelope, get `missing_ai_api_key` (FINDINGS
-    /// A-184).
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // the env lock spans the whole test, awaits included
-    async fn ai_chat_missing_api_key_answers_the_fixed_text_instead_of_fatal() {
-        let _guard = env_lock().lock().expect("env lock");
-        std::env::remove_var("OPENAI_API_KEY_MISSING_FOR_TEST");
-        let node = test_node();
-        {
-            let mut state = node.control_plane.write().await;
-            state.current_state = NodeLifecycleState::Configured;
-        }
-        {
-            let mut behavior = node.behavior.write().await;
-            *behavior = Some(NodeBehavior::OpenAiChat(OpenAiChatRuntime {
-                provider: AiProvider::OpenAi,
-                model: "gpt-4.1-mini".to_string(),
-                instructions: Some("Test instructions".to_string()),
-                model_settings: ModelSettings::default(),
-                base_url: None,
-                immediate_memory: ImmediateMemorySection::default(),
-                multimodal: false,
-            }));
-        }
-
-        let msg = sample_user_request_with_context(
-            json!({ "thread_id": "sim-thread-1" }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let response = node
-            .on_message(msg)
-            .await
-            .expect("on_message should not fail fatally")
-            .expect("response should be present");
-        assert_eq!(response.payload["type"], json!("text"));
-        assert_eq!(response.payload["content"], json!(PROVIDER_FAILURE_TEXT));
-
-        let msg = sample_user_request_with_context(
-            json!({
-                "thread_id": "sim-thread-1",
-                "response_envelope": producer_contract()
-            }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let response = node
-            .on_message(msg)
-            .await
-            .expect("on_message should not fail fatally")
-            .expect("response should be present");
-        assert_eq!(
-            response.payload.get("code").and_then(Value::as_str),
-            Some("missing_ai_api_key")
-        );
-        assert_eq!(
-            response.payload.get("retryable").and_then(Value::as_bool),
-            Some(true)
-        );
-        assert_eq!(response.payload["reply"], json!(PROVIDER_FAILURE_TEXT));
-        std::env::remove_var("OPENAI_API_KEY_MISSING_FOR_TEST");
-    }
-
     #[tokio::test]
     async fn frontdesk_handoff_incomplete_returns_text_payload_without_envelope() {
         let node = test_node();
@@ -5275,161 +5515,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn gov_user_echo_returns_text_payload_without_envelope() {
-        let node = test_node();
-        {
-            let mut state = node.control_plane.write().await;
-            state.current_state = NodeLifecycleState::Configured;
-        }
-        {
-            let mut behavior = node.behavior.write().await;
-            *behavior = Some(NodeBehavior::Echo);
-        }
-
-        let msg = sample_user_request_with_context(
-            json!({ "thread_id": "frontdesk-thread-2" }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let response = node
-            .on_message(msg)
-            .await
-            .expect("on_message should not fail")
-            .expect("response should exist");
-        assert_eq!(
-            response.payload.get("type").and_then(Value::as_str),
-            Some("text")
-        );
-        assert_eq!(
-            extract_text(&response.payload).as_deref(),
-            Some("Echo: hello")
-        );
-    }
-
-    #[tokio::test]
-    async fn gov_user_echo_with_response_envelope_returns_structured_text_payload() {
-        let node = test_node();
-        {
-            let mut state = node.control_plane.write().await;
-            state.current_state = NodeLifecycleState::Configured;
-        }
-        {
-            let mut behavior = node.behavior.write().await;
-            *behavior = Some(NodeBehavior::Echo);
-        }
-
-        let msg = sample_user_request_with_context(
-            json!({
-                "thread_id": "frontdesk-thread-structured-2",
-                "response_envelope": {
-                    "kind": "json_object_v1",
-                    "required": ["success", "human_message"],
-                    "properties": {
-                        "success": { "type": "boolean" },
-                        "human_message": { "type": "string" },
-                        "error_code": { "type": "string" }
-                    }
-                }
-            }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let response = node
-            .on_message(msg)
-            .await
-            .expect("on_message should not fail")
-            .expect("response should exist");
-        assert_eq!(
-            response.payload.get("type").and_then(Value::as_str),
-            Some("text")
-        );
-        let content = extract_text(&response.payload).expect("structured text");
-        let structured: Value = serde_json::from_str(&content).expect("valid structured json");
-        // A plain conversational turn (Echo: no tool call, no thread_state written) must NOT be
-        // reported as a completed registration — that was the false-REGISTERED bug. The response is
-        // structured (envelope present) but success=false with error_code=in_conversation.
-        assert_eq!(
-            structured.get("success").and_then(Value::as_bool),
-            Some(false)
-        );
-        assert_eq!(
-            structured.get("human_message").and_then(Value::as_str),
-            Some("Echo: hello")
-        );
-        assert_eq!(
-            structured.get("error_code").and_then(Value::as_str),
-            Some("in_conversation")
-        );
-    }
-
-    #[tokio::test]
-    async fn frontdesk_rejects_invalid_response_envelope() {
-        let node = test_node();
-        {
-            let mut state = node.control_plane.write().await;
-            state.current_state = NodeLifecycleState::Configured;
-        }
-        {
-            let mut behavior = node.behavior.write().await;
-            *behavior = Some(NodeBehavior::Echo);
-        }
-
-        let msg = sample_user_request_with_context(
-            json!({
-                "thread_id": "frontdesk-thread-invalid-envelope",
-                "response_envelope": {
-                    "kind": "json_object_v1",
-                    "required": ["success"]
-                }
-            }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let err = node
-            .on_message(msg)
-            .await
-            .expect_err("invalid envelope should fail");
-        assert!(matches!(
-            err,
-            fluxbee_ai_sdk::errors::AiSdkError::InvalidResponseContract { .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn frontdesk_rejects_unfulfillable_response_envelope() {
-        let node = test_node();
-        {
-            let mut state = node.control_plane.write().await;
-            state.current_state = NodeLifecycleState::Configured;
-        }
-        {
-            let mut behavior = node.behavior.write().await;
-            *behavior = Some(NodeBehavior::Echo);
-        }
-
-        let msg = sample_user_request_with_context(
-            json!({
-                "thread_id": "frontdesk-thread-unfulfillable-envelope",
-                "response_envelope": {
-                    "kind": "json_object_v1",
-                    "required": ["success", "human_message", "missing_fields"],
-                    "properties": {
-                        "success": { "type": "boolean" },
-                        "human_message": { "type": "string" },
-                        "missing_fields": { "type": "string" }
-                    }
-                }
-            }),
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let err = node
-            .on_message(msg)
-            .await
-            .expect_err("unfulfillable envelope should fail");
-        assert!(matches!(
-            err,
-            fluxbee_ai_sdk::errors::AiSdkError::InvalidResponseContract { .. }
-        ));
-    }
-
     fn sample_user_request_with_context(
         context: Value,
         top_level_src_ilk: Option<&str>,
@@ -5466,20 +5551,6 @@ mod tests {
     }
 
     #[test]
-    fn frontdesk_registry_exposes_ilk_register_by_default() {
-        let node = test_node();
-        let registry = node
-            .build_tool_registry(&BehaviorContext::default())
-            .expect("registry");
-        let names = registry
-            .definitions()
-            .into_iter()
-            .map(|d| d.name)
-            .collect::<Vec<_>>();
-        assert!(names.iter().any(|name| name == "ilk_register"));
-    }
-
-    #[test]
     fn extract_src_ilk_reads_from_meta_top_level_first() {
         let msg = sample_user_request_with_context(
             json!({ "src_ilk": "ilk:legacy-context-value" }),
@@ -5489,7 +5560,6 @@ mod tests {
             extract_src_ilk(&msg).as_deref(),
             Some("ilk:11111111-1111-4111-8111-111111111111")
         );
-        assert_eq!(src_ilk_source(&msg), "meta");
     }
 
     #[test]
@@ -5499,14 +5569,12 @@ mod tests {
             None,
         );
         assert_eq!(extract_src_ilk(&msg), None);
-        assert_eq!(src_ilk_source(&msg), "missing");
     }
 
     #[test]
     fn extract_src_ilk_reports_missing_when_absent() {
         let msg = sample_user_request_with_context(json!({}), None);
         assert_eq!(extract_src_ilk(&msg), None);
-        assert_eq!(src_ilk_source(&msg), "missing");
     }
 
     #[test]
@@ -5586,114 +5654,6 @@ mod tests {
         // agent-tools-v1 T9: the model's images are `behavior.multimodal`, off for the frontdesk.
         assert_eq!(baked["behavior"]["multimodal"], json!(false));
         assert!(baked["behavior"].get("capabilities").is_none());
-    }
-
-    /// As in ai.generic: a model call that times out is retryable only while no tool has run
-    /// (here `ilk_register` could already have registered the person).
-    #[test]
-    fn a_failure_after_a_tool_ran_is_not_retryable() {
-        let timeout = fluxbee_ai_sdk::errors::AiSdkError::Timeout("model call".to_string());
-        assert_eq!(
-            ai_chat_failure_payload(&timeout, false)["retryable"],
-            json!(true)
-        );
-        let after = ai_chat_failure_payload(&timeout, true);
-        assert_eq!(after["code"], json!("provider_timeout"));
-        assert_eq!(after["retryable"], json!(false));
-    }
-
-    #[test]
-    fn a_cut_answer_has_the_same_error_code_as_in_ai_generic() {
-        for (provider, limit) in [
-            (AiProvider::OpenAi, "max_output_tokens"),
-            (AiProvider::Anthropic, "max_tokens"),
-        ] {
-            let payload =
-                ai_runtime_error_payload(&fluxbee_ai_sdk::errors::AiSdkError::Truncated {
-                    provider,
-                    limit,
-                });
-            assert_eq!(
-                payload["code"],
-                json!("provider_output_truncated"),
-                "{provider}"
-            );
-            assert_eq!(payload["retryable"], json!(false));
-        }
-    }
-
-    fn provider_error(status: u16) -> ProviderError {
-        ProviderError {
-            provider: AiProvider::Anthropic,
-            status,
-            error_type: "invalid_request_error".to_string(),
-            param: None,
-            request_id: None,
-            message: "Invalid value".to_string(),
-        }
-    }
-
-    /// As in ai.generic: a provider's error status gets the payload of its kind, from the SDK's
-    /// typed error (FINDINGS A-184).
-    #[test]
-    fn a_provider_error_status_gets_the_same_payload_as_in_ai_generic() {
-        for (status, code, retryable) in [
-            (400, "provider_invalid_request", false),
-            (401, "provider_auth_error", false),
-            (408, "provider_timeout", true),
-            (409, "provider_error", true),
-            (429, "provider_rate_limited", true),
-            (529, "provider_unavailable", true),
-        ] {
-            let payload = provider_error_payload(&provider_error(status));
-            assert_eq!(payload["code"], json!(code), "{status}");
-            assert_eq!(payload["retryable"], json!(retryable), "{status}");
-            assert_eq!(payload["provider_status"], json!(status));
-        }
-    }
-
-    /// As in ai.generic: when the provider gives no answer, a person gets the fixed text as the
-    /// frontdesk's text, and a response envelope's sender (io.api, SY.cloud) the error payload it
-    /// reads, whose `reply` is the fixed text (FINDINGS A-184).
-    #[test]
-    fn a_provider_failure_reaches_the_person_as_the_fixed_text() {
-        for err in [
-            fluxbee_ai_sdk::errors::AiSdkError::Provider(provider_error(503)),
-            fluxbee_ai_sdk::errors::AiSdkError::Refused {
-                provider: AiProvider::OpenAi,
-                reason: "refusal",
-            },
-            fluxbee_ai_sdk::errors::AiSdkError::Timeout("model call".to_string()),
-            fluxbee_ai_sdk::errors::AiSdkError::NoAnswer {
-                provider: AiProvider::Anthropic,
-                reason: "stop_reason=end_turn".to_string(),
-            },
-            fluxbee_ai_sdk::errors::AiSdkError::MissingKey {
-                provider: AiProvider::Anthropic,
-                reason: "SY.vault has no anthropic key for the frontdesk".to_string(),
-            },
-        ] {
-            let (payload, reply) = ai_chat_failure_reply(&err, false, false);
-            assert_eq!(reply, "provider_failure_text", "{err}");
-            assert_eq!(payload["type"], json!("text"), "{err}");
-            assert_eq!(payload["content"], json!(PROVIDER_FAILURE_TEXT), "{err}");
-            let (payload, reply) = ai_chat_failure_reply(&err, true, false);
-            assert_eq!(reply, "error_payload", "{err}");
-            assert_eq!(payload["type"], json!("error"), "{err}");
-            assert_eq!(payload["reply"], json!(PROVIDER_FAILURE_TEXT), "{err}");
-        }
-        // A cut answer keeps its error payload, with no reply.
-        let (payload, reply) = ai_chat_failure_reply(
-            &fluxbee_ai_sdk::errors::AiSdkError::Truncated {
-                provider: AiProvider::OpenAi,
-                limit: "max_output_tokens",
-            },
-            false,
-            false,
-        );
-        assert_eq!(reply, "error_payload");
-        assert_eq!(payload["code"], json!("provider_output_truncated"));
-        assert_eq!(payload.get("reply"), None);
     }
 
     #[test]
@@ -6425,52 +6385,6 @@ mod tests {
         assert!(state.0.lock().expect("thread state").is_empty());
     }
 
-    #[tokio::test]
-    async fn a_conversation_of_a_root_tenant_case_ends_before_the_llm() {
-        // No LLM configured: a case of the root tenant still gets its final answer.
-        let (node, state) = test_node_with_state();
-        let mut msg = sample_user_request_with_context(
-            json!({
-                "thread_id": "frontdesk-thread-root",
-                "response_envelope": producer_contract()
-            }),
-            Some(ROOT_ILK),
-        );
-        msg.payload = json!({ "type": "text", "content": "hello, I want to register" });
-        let reply = structured_reply(&node, msg).await;
-        assert_eq!(reply["success"], false);
-        assert_eq!(reply["error_code"], "tenant_not_registrable");
-        assert!(state.0.lock().expect("thread state").is_empty());
-
-        // Without an envelope the person reads the human message.
-        let plain = sample_user_request_with_context(
-            json!({ "thread_id": "frontdesk-thread-root" }),
-            Some(ROOT_ILK),
-        );
-        let response = node
-            .on_message(plain)
-            .await
-            .expect("on_message")
-            .expect("response");
-        let text = extract_text(&response.payload).expect("text");
-        assert!(
-            text.contains("it does not belong to any organization"),
-            "{text}"
-        );
-
-        // Any other case goes on to the conversation, which here needs the LLM.
-        let other = sample_user_request_with_context(
-            json!({ "thread_id": "frontdesk-thread-other" }),
-            Some(TEST_ILK),
-        );
-        let response = node
-            .on_message(other)
-            .await
-            .expect("on_message")
-            .expect("response");
-        assert_eq!(response.payload["code"], "node_not_configured");
-    }
-
     #[test]
     fn a_merge_is_reported_with_the_ilk_the_person_ended_on() {
         let tool_output = |identity_payload: Value| {
@@ -6773,8 +6687,6 @@ mod tests {
     #[tokio::test]
     async fn incoming_user_message_log_has_no_text_or_sender_id() {
         let node = test_node();
-        node.control_plane.write().await.current_state = NodeLifecycleState::Configured;
-        *node.behavior.write().await = Some(NodeBehavior::Echo);
         let mut msg = sample_user_request_with_context(
             json!({
                 "thread_id": "frontdesk-thread-privacy-2",
@@ -6787,10 +6699,15 @@ mod tests {
             "content": "I am Jane Secret, jane.secret@example.com"
         });
         let (logs, _guard) = LogCapture::start();
-        node.on_message(msg)
+        // Nobody asked the frontdesk to register this person: refused for good.
+        let refusal = node
+            .on_message(msg)
             .await
             .expect("on_message should not fail")
-            .expect("response should exist");
+            .expect("a refusal");
+        assert_eq!(refusal.meta.msg.as_deref(), Some("NOT_TAKEN"));
+        assert_eq!(refusal.payload["reason"], NO_REGISTRATION);
+        assert_eq!(refusal.payload["retryable"], false);
 
         let text = logs.text();
         assert_no_personal_data(&text);
@@ -6804,7 +6721,7 @@ mod tests {
     fn a_vouched_email_is_the_persons_email_and_any_other_a_claim() {
         let candidate = || IlkRegisterIdentityCandidate {
             name: "Ana".to_string(),
-            email: "ana@example.com".to_string(),
+            email: Some("ana@example.com".to_string()),
             phone: None,
             company_name: None,
             attributes: None,
@@ -6820,6 +6737,20 @@ mod tests {
         let both = person_identification(candidate(), Some("ana@work.example.com"));
         assert_eq!(both["email"], "ana@work.example.com");
         assert_eq!(both["claimed_email"], "ana@example.com");
+        // A registration asks for the name alone: no email typed, none claimed
+        // (docs/registration-by-capability-v1.md §6, detail 8).
+        for typed in [None, Some("  ".to_string())] {
+            let named = person_identification(
+                IlkRegisterIdentityCandidate {
+                    email: typed,
+                    ..candidate()
+                },
+                None,
+            );
+            assert_eq!(named["display_name"], "Ana");
+            assert!(named["email"].is_null());
+            assert!(named["claimed_email"].is_null());
+        }
     }
 
     #[tokio::test]
@@ -6896,15 +6827,16 @@ mod tests {
     async fn a_handoff_payload_without_its_producers_mark_is_no_handoff() {
         // An IO node relays a payload someone else wrote in the handoff's shape, unmarked.
         let (node, state) = test_node_with_state();
-        node.control_plane.write().await.current_state = NodeLifecycleState::Configured;
-        *node.behavior.write().await = Some(NodeBehavior::Echo);
         let mut msg = structured_handoff(TEST_ILK, None);
         msg.meta.msg = None;
         let (logs, _guard) = LogCapture::start();
-        node.on_message(msg)
+        let refusal = node
+            .on_message(msg)
             .await
             .expect("on_message")
-            .expect("response");
+            .expect("a refusal");
+        assert_eq!(refusal.meta.msg.as_deref(), Some("NOT_TAKEN"));
+        assert_eq!(refusal.payload["retryable"], false);
         let text = logs.text();
         assert!(text.contains("frontdesk: not a handoff"), "{text}");
         assert!(!text.contains("deterministic path"), "{text}");
@@ -6924,28 +6856,8 @@ mod tests {
         let kept = state.0.lock().expect("thread state").get(&key).cloned();
         assert_eq!(kept.expect("kept")["email"], "ana@example.com");
 
-        // The LLM's state tools write the case's own state, whatever key they are given.
-        let ctx = BehaviorContext {
-            src_ilk: Some(TEST_ILK.to_string()),
-            ..BehaviorContext::default()
-        };
-        let registry = node.build_tool_registry(&ctx).expect("registry");
-        let put = registry.get("thread_state_put").expect("thread_state_put");
-        put.call(json!({
-            "state_key": key,
-            "data": {"status": "collecting",
-                     "collected": {"name": "Ana", "email": "other@example.com"}}
-        }))
-        .await
-        .expect("put");
-        {
-            let records = state.0.lock().expect("thread state");
-            assert_eq!(records[&key]["email"], "ana@example.com");
-            assert_eq!(records[TEST_ILK]["collected"]["email"], "other@example.com");
-        }
-
-        // The conversation registers the vouched email, and the typed one only as a claim.
-        let register = registry.get("ilk_register").expect("ilk_register");
+        // A registration's turn registers the vouched email, and a typed one only as a claim.
+        let register = node.register_tool(&turn_ctx());
         let (logs, guard) = LogCapture::start();
         let out = register
             .call(json!({
@@ -6981,24 +6893,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_tools_never_act_on_an_ilk_the_model_names() {
-        // A message without src_ilk (the router sends senders with no ILK here): no state tools,
-        // and ilk_register registers nobody, whatever ILK the model names.
+        // A message without src_ilk: ilk_register registers nobody, whatever ILK the model names.
         let (node, state) = test_node_with_state();
         state.0.lock().expect("thread state").insert(
             vouched_email_key(TEST_ILK),
             json!({ "email": "ana@example.com" }),
         );
-        let registry = node
-            .build_tool_registry(&BehaviorContext::default())
-            .expect("registry");
-        for name in [
-            "thread_state_get",
-            "thread_state_put",
-            "thread_state_delete",
-        ] {
-            assert!(registry.get(name).is_none(), "{name}");
-        }
-        let register = registry.get("ilk_register").expect("ilk_register");
+        let register = node.register_tool(&BehaviorContext::default());
         let (logs, guard) = LogCapture::start();
         let out = register
             .call(json!({
@@ -7052,12 +6953,13 @@ mod tests {
         Silent,
     }
 
-    /// SY.identity as a test scripts it: one answer per `ILK_REGISTER`, the last one repeated.
-    /// It keeps the timeout each call was given.
+    /// SY.identity as a test scripts it: one answer per call, the last one repeated. It keeps the
+    /// timeout each call was given, and what each asked: its action and its payload.
     struct ScriptedIdentity {
         answers: Vec<IdentityAnswer>,
         calls: std::sync::atomic::AtomicUsize,
         timeouts: Mutex<Vec<Duration>>,
+        asked: Mutex<Vec<(String, Value)>>,
     }
 
     impl ScriptedIdentity {
@@ -7066,7 +6968,23 @@ mod tests {
                 answers: answers.to_vec(),
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 timeouts: Mutex::new(Vec::new()),
+                asked: Mutex::new(Vec::new()),
             })
+        }
+
+        /// The action of each call, in order.
+        fn actions(&self) -> Vec<String> {
+            self.asked
+                .lock()
+                .expect("asked")
+                .iter()
+                .map(|(action, _)| action.clone())
+                .collect()
+        }
+
+        /// The payload of the call number `call`, from 0.
+        fn payload(&self, call: usize) -> Value {
+            self.asked.lock().expect("asked")[call].1.clone()
         }
 
         fn calls(&self) -> usize {
@@ -7101,6 +7019,10 @@ mod tests {
                 .lock()
                 .expect("timeouts")
                 .push(identity.timeout);
+            self.asked
+                .lock()
+                .expect("asked")
+                .push((action.to_string(), payload.clone()));
             let answer = self
                 .answers
                 .get(call)
@@ -7164,17 +7086,6 @@ mod tests {
 
     fn register_ana() -> Value {
         json!({ "identity_candidate": { "name": "Ana", "email": "ana@example.com" } })
-    }
-
-    /// What the no-loop rule had the model save after `ilk_register` failed with `error_code`.
-    fn closed_case(error_code: &str) -> Value {
-        json!({
-            "status": "completed_error",
-            "collected": { "name": "Ana", "email": "ana@example.com" },
-            "tenant_id": TEST_TENANT,
-            "register_attempted": true,
-            "register_error": { "error_code": error_code, "message": "failed to register ilk" }
-        })
     }
 
     fn kept_case(state: &MemoryThreadState) -> Value {
@@ -7271,8 +7182,8 @@ mod tests {
         assert_eq!(identity.calls(), 1);
     }
 
-    /// The same deadline on both paths: a handoff and a conversation's `ilk_register` answer
-    /// within it when SY.identity does not answer, and the case stays open.
+    /// The same deadline on both paths: a handoff and a registration's `ilk_register` answer
+    /// within it when SY.identity does not answer, and the handoff's case stays open.
     #[tokio::test]
     async fn a_handoff_and_a_conversation_answer_within_the_deadline() {
         let retry = SHORT_DEADLINE_RETRY;
@@ -7386,7 +7297,7 @@ mod tests {
         assert_eq!(kept["register_error"]["error_code"], "TENANT_PENDING");
     }
 
-    /// A conversational turn of the test case.
+    /// A registration's turn of the test case.
     fn turn_ctx() -> BehaviorContext {
         BehaviorContext {
             src_ilk: Some(TEST_ILK.to_string()),
@@ -7394,101 +7305,24 @@ mod tests {
         }
     }
 
-    /// A case whose data the person is asked to confirm, as the model saves it before asking.
-    fn awaiting_case() -> Value {
-        json!({
-            "status": "awaiting_confirmation",
-            "collected": { "name": "Ana", "email": "ana@example.com" },
-            "tenant_id": TEST_TENANT,
-            "register_attempted": false,
-            "register_error": null
-        })
-    }
-
-    fn save_case(state: &MemoryThreadState, case: Value) {
-        state
-            .0
-            .lock()
-            .expect("thread state")
-            .insert(TEST_ILK.to_string(), case);
-    }
-
-    /// The model's `ilk_register` in a turn: through the turn's registry, as the runner calls it.
+    /// The model's `ilk_register` in a registration's turn, as the runner calls it.
     async fn register_in_turn(node: &GenericAiNode, ctx: &BehaviorContext) -> Value {
-        node.build_tool_registry(ctx)
-            .expect("registry")
-            .get("ilk_register")
-            .expect("ilk_register")
+        node.register_tool(ctx)
             .call(register_ana())
             .await
             .expect("tool call")
     }
 
-    /// The turn's result is its own attempt's: the turn whose `ilk_register` failed for a reason
-    /// that may pass answers IDENTITY_UNAVAILABLE, and the case awaits the confirmation with that
-    /// failure saved for the model, though the model saved nothing. A later turn, while the case
-    /// only awaits the confirmation, answers what a case awaiting it answers before any attempt:
-    /// no error.
+    /// FINDINGS A-303: in a registration's turn, a case whose tenant cannot be read, after reading
+    /// the identity SHM again, is the turn's attempt: the tool sends nothing and answers
+    /// retryable, the turn keeps that answer, and a later call in the turn gets it and reads
+    /// nothing again. Another turn, once the region reads, registers.
     #[tokio::test]
-    async fn only_the_turn_of_a_transient_failure_answers_it() {
-        let identity = ScriptedIdentity::new(&[IdentityAnswer::Rejected("DB_NOT_READY")]);
-        let (node, state) = test_node_with_identity(&identity);
-        let model_text = || "Shall I register Ana, ana@example.com?".to_string();
-
-        // Before any attempt.
-        save_case(&state, awaiting_case());
-        let before = node
-            .build_frontdesk_result_for_conversation(&turn_ctx(), model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(before.status, "needs_input");
-        assert_eq!(before.result_code, "MISSING_REQUIRED_FIELDS");
-
-        // The person confirms; SY.identity cannot write yet.
-        let ctx = turn_ctx();
-        let out = register_in_turn(&node, &ctx).await;
-        assert_eq!(out["retryable"], true);
-        let result = node
-            .build_frontdesk_result_for_conversation(&ctx, model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(result.status, "error");
-        assert_eq!(result.result_code, "IDENTITY_UNAVAILABLE");
-        assert_eq!(result.error_code.as_deref(), Some("DB_NOT_READY"));
-        assert_eq!(result.tenant_id.as_deref(), Some(TEST_TENANT));
-        let kept = kept_case(&state);
-        assert_eq!(kept["status"], "awaiting_confirmation");
-        assert_eq!(kept["register_attempted"], false);
-        assert_eq!(kept["register_error"]["error_code"], "DB_NOT_READY");
-
-        // A later turn without an attempt: the same answer as before any, and the failure stays
-        // saved for the model.
-        let later = node
-            .build_frontdesk_result_for_conversation(&turn_ctx(), model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(later.status, before.status);
-        assert_eq!(later.result_code, before.result_code);
-        assert_eq!(later.missing_fields, before.missing_fields);
-        assert_eq!(later.error_code, None);
-        assert_eq!(
-            kept_case(&state)["register_error"]["error_code"],
-            "DB_NOT_READY"
-        );
-    }
-
-    /// FINDINGS A-303: in a conversation, a case whose tenant cannot be read, after reading the
-    /// identity SHM again, is the turn's attempt that may pass: the tool sends nothing and answers
-    /// retryable, a later call in the turn gets that answer and reads nothing again, the turn
-    /// answers IDENTITY_UNAVAILABLE, and the case awaits the confirmation that retries it, which
-    /// registers once the region reads.
-    #[tokio::test]
-    async fn a_turn_whose_case_tenant_cannot_be_read_awaits_the_confirmation() {
+    async fn a_turn_whose_case_tenant_cannot_be_read_keeps_that_answer() {
         let identity = ScriptedIdentity::new(&[IdentityAnswer::Registered]);
-        let (mut node, state) = test_node_with_identity(&identity);
+        let (mut node, _state) = test_node_with_identity(&identity);
         let (unreadable, reads) = flaky_ilk_tenant(usize::MAX);
         node.ilk_tenant = unreadable;
-        save_case(&state, awaiting_case());
 
         let ctx = turn_ctx();
         let out = register_in_turn(&node, &ctx).await;
@@ -7501,28 +7335,8 @@ mod tests {
         assert_eq!(again, out);
         assert_eq!(shm_reads(&reads), turn_reads, "a later call reads nothing");
         assert_eq!(identity.calls(), 0);
+        assert_eq!(ctx.registration(), Some(out));
 
-        let result = node
-            .build_frontdesk_result_for_conversation(
-                &ctx,
-                "The registration could not be done right now.".to_string(),
-                None,
-            )
-            .await
-            .expect("result");
-        assert_eq!(result.status, "error");
-        assert_eq!(result.result_code, "IDENTITY_UNAVAILABLE");
-        assert_eq!(result.error_code.as_deref(), Some(CASE_TENANT_UNREADABLE));
-        let kept = kept_case(&state);
-        assert_eq!(kept["status"], "awaiting_confirmation");
-        assert_eq!(kept["register_error"]["error_code"], CASE_TENANT_UNREADABLE);
-
-        // A case closed on it, by a model that did not follow the prompt, is open again.
-        let mut closed: FrontdeskThreadState =
-            serde_json::from_value(closed_case(CASE_TENANT_UNREADABLE)).expect("case");
-        assert!(closed.reopen_failed_for_now());
-
-        // The person confirms again, the region reads: the next turn registers.
         node.ilk_tenant = test_ilk_tenant();
         let out = register_in_turn(&node, &turn_ctx()).await;
         assert_eq!(out["status"], "ok", "{out}");
@@ -7532,7 +7346,7 @@ mod tests {
     /// At most one ILK_REGISTER per turn, whatever the model does: a later `ilk_register` in the
     /// turn gets the answer of the turn's registration and sends nothing, so it can neither
     /// register again without the vouched email the first one used nor turn a registration into a
-    /// failure. A call that sent nothing does not count.
+    /// failure. A call that sent nothing does not count, and the turn's result is its attempt's.
     #[tokio::test]
     async fn a_turn_sends_at_most_one_registration() {
         let identity = ScriptedIdentity::new(&[
@@ -7544,10 +7358,8 @@ mod tests {
             vouched_email_key(TEST_ILK),
             json!({ "email": "ana@example.com" }),
         );
-        save_case(&state, awaiting_case());
         let ctx = turn_ctx();
-        let registry = node.build_tool_registry(&ctx).expect("registry");
-        let register = registry.get("ilk_register").expect("ilk_register");
+        let register = node.register_tool(&ctx);
 
         let unnamed = register
             .call(json!({ "identity_candidate": { "name": " ", "email": "ana@example.com" } }))
@@ -7555,143 +7367,14 @@ mod tests {
             .expect("tool call");
         assert_eq!(unnamed["error_code"], "invalid_identity_candidate");
         assert_eq!(identity.calls(), 0);
+        assert_eq!(ctx.registration(), None);
 
         let first = register.call(register_ana()).await.expect("tool call");
         assert_eq!(first["status"], "ok");
         let again = register.call(register_ana()).await.expect("tool call");
         assert_eq!(again, first);
         assert_eq!(identity.calls(), 1);
-
-        // The model saves the case as registered: the turn answers so.
-        save_case(
-            &state,
-            json!({
-                "status": "completed",
-                "collected": { "name": "Ana", "email": "ana@example.com" },
-                "tenant_id": TEST_TENANT,
-                "registration_status": "complete"
-            }),
-        );
-        let result = node
-            .build_frontdesk_result_for_conversation(&ctx, "Done.".to_string(), None)
-            .await
-            .expect("result");
-        assert_eq!(result.status, "ok");
-        assert_eq!(kept_case(&state)["status"], "completed");
-    }
-
-    /// A model that closes the case on a failure that may pass does not end it: the turn of that
-    /// attempt answers IDENTITY_UNAVAILABLE and the case awaits the confirmation that retries it.
-    /// One closed that way earlier, by an older prompt, is open again and no error. A final
-    /// failure ends the case.
-    #[tokio::test]
-    async fn the_conversation_keeps_open_a_case_closed_on_a_transient_failure() {
-        let identity = ScriptedIdentity::new(&[IdentityAnswer::Unreachable]);
-        let (node, state) = test_node_with_identity(&identity);
-        let model_text = || "The registration could not be done right now.".to_string();
-
-        save_case(&state, awaiting_case());
-        let ctx = turn_ctx();
-        register_in_turn(&node, &ctx).await;
-        save_case(&state, closed_case("UNREACHABLE"));
-        let result = node
-            .build_frontdesk_result_for_conversation(&ctx, model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(result.status, "error");
-        assert_eq!(result.result_code, "IDENTITY_UNAVAILABLE");
-        assert_eq!(result.error_code.as_deref(), Some("UNREACHABLE"));
-        assert_eq!(result.human_message, model_text());
-        let kept = kept_case(&state);
-        assert_eq!(kept["status"], "awaiting_confirmation");
-        assert_eq!(kept["register_attempted"], false);
-        assert_eq!(kept["collected"]["email"], "ana@example.com");
-
-        save_case(&state, closed_case("UNREACHABLE"));
-        let result = node
-            .build_frontdesk_result_for_conversation(&turn_ctx(), model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(result.status, "needs_input");
-        assert_eq!(result.result_code, "MISSING_REQUIRED_FIELDS");
-        assert_eq!(kept_case(&state)["status"], "awaiting_confirmation");
-
-        save_case(&state, closed_case("TENANT_PENDING"));
-        let result = node
-            .build_frontdesk_result_for_conversation(&turn_ctx(), model_text(), None)
-            .await
-            .expect("result");
-        assert_eq!(result.result_code, "REGISTER_FAILED");
-        assert_eq!(kept_case(&state)["status"], "completed_error");
-    }
-
-    /// A case the no-loop rule closed on a failure that may pass is open again when the person
-    /// writes, before the model reads it: that turn made no attempt, so it answers as a case
-    /// awaiting confirmation, and the confirmation retries the registration. One closed for good
-    /// stays closed.
-    #[tokio::test]
-    async fn a_case_closed_on_a_transient_failure_is_reopened_by_a_confirmation() {
-        let identity = ScriptedIdentity::new(&[IdentityAnswer::Registered]);
-        let (node, state) = test_node_with_identity(&identity);
-        node.control_plane.write().await.current_state = NodeLifecycleState::Configured;
-        // No model here: the turn runs, and what it leaves for the model is checked.
-        *node.behavior.write().await = Some(NodeBehavior::Echo);
-        let hello = || {
-            sample_user_request_with_context(
-                json!({
-                    "thread_id": "frontdesk-thread-reopen",
-                    "response_envelope": producer_contract()
-                }),
-                Some(TEST_ILK),
-            )
-        };
-
-        save_case(&state, closed_case("UNREACHABLE"));
-        let reads_before = state.case_reads().len();
-        let reply = structured_reply(&node, hello()).await;
-        // The turn's start reads the case as saved and reopens it there: from then on the store
-        // holds it open, which is what the model reads (thread_state_get), and what the result's
-        // read, the next one, finds before the result is built.
-        let reads = state.case_reads()[reads_before..].to_vec();
-        assert_eq!(reads.len(), 2, "{reads:?}");
-        assert_eq!(reads[0]["status"], "completed_error");
-        assert_eq!(reads[1]["status"], "awaiting_confirmation");
-        assert_eq!(reads[1]["register_attempted"], false);
-        assert_eq!(reply["success"], false);
-        assert_eq!(reply["error_code"], "missing_required_fields");
-        let kept = kept_case(&state);
-        assert_eq!(kept["status"], "awaiting_confirmation");
-        assert_eq!(kept["register_attempted"], false);
-        assert_eq!(kept["register_error"]["error_code"], "UNREACHABLE");
-
-        // The model calls ilk_register on the person's confirmation: the person is registered.
-        let out = register_in_turn(&node, &turn_ctx()).await;
-        assert_eq!(out["status"], "ok");
-        assert_eq!(identity.calls(), 1);
-
-        save_case(&state, closed_case("TENANT_PENDING"));
-        let reply = structured_reply(&node, hello()).await;
-        assert_eq!(reply["error_code"], "register_failed");
-        assert_eq!(kept_case(&state)["status"], "completed_error");
-    }
-
-    /// The prompt's no-loop rule: one `ilk_register` per turn, a transient failure keeps the case
-    /// awaiting confirmation, and a later confirmation retries it; a failure saved on a case
-    /// awaiting confirmation is no error to the person.
-    #[test]
-    fn the_prompt_keeps_a_case_open_after_a_transient_failure() {
-        let prompt = frontdesk_default_instructions();
-        assert!(prompt.contains("at most one ilk_register call per turn"));
-        let transient = prompt.find("retryable=true").expect("the transient branch");
-        let keep_open = prompt
-            .find("keep status=awaiting_confirmation")
-            .expect("the case stays open");
-        let closed = prompt.find("retryable=false").expect("the final branch");
-        assert!(transient < keep_open && keep_open < closed);
-        assert!(prompt.contains("A later turn's positive confirmation"));
-        assert!(prompt.contains("the case is open, and that is not an error"));
-        assert!(prompt.contains("do not present it as an error"));
-        assert!(!prompt.contains("If register_attempted==true"));
+        assert_eq!(ctx.registration(), Some(first));
     }
 
     // ---- every fixed text in English; the model answers in the person's language (A-214) ----
@@ -7715,7 +7398,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_fixed_text_is_english() {
-        let mut texts = vec![PROVIDER_FAILURE_TEXT.to_string()];
+        let mut texts = Vec::new();
         for missing in [
             &["display_name"][..],
             &["email"],
@@ -7758,22 +7441,26 @@ mod tests {
             assert_eq!(reply["error_code"], "invalid_request");
             texts.push(reply["human_message"].as_str().expect("text").to_string());
         }
-        // What a sender gets while the conversation cannot run.
-        for payload in [
-            node_not_configured_payload(NodeLifecycleState::Unconfigured),
-            node_runtime_not_ready_payload(),
-            invalid_payload_missing_thread_id(),
+        // What an ED reads of a registration's result that carries no message of the person.
+        let request =
+            registration_request_of(&door_request(ED_ILK, ED_NODE, "thread:a")).expect("a request");
+        for reason in [
+            None,
+            Some(NotRegistered::NotGiven),
+            Some(NotRegistered::WroteElsewhere),
+            Some(NotRegistered::NeverAsked),
+            Some(NotRegistered::Failed),
         ] {
-            texts.push(payload["message"].as_str().expect("text").to_string());
+            texts.push(RegistrationResult::of(&request, reason, &request.conversation).line());
         }
-        assert_eq!(texts.len(), 17);
+        assert_eq!(texts.len(), 18);
         for text in &texts {
             assert_english(text);
         }
     }
 
-    /// The model answers in the person's language: the prompt names none, and it still reads a
-    /// confirmation in the forms it lists.
+    /// The question is written in the language its turn names, the default one of the ED that
+    /// asked: the prompt names none.
     #[test]
     fn the_prompt_names_no_language() {
         let prompt = frontdesk_default_instructions().to_lowercase();
@@ -7782,17 +7469,776 @@ mod tests {
         ] {
             assert!(!prompt.contains(language), "{language}");
         }
-        assert!(prompt.contains("answer in the language the person writes in"));
-        assert!(prompt.contains("keep replies short"));
-        for word in [
-            "yes",
-            "confirm",
-            "sí",
-            "confirmo",
-            "de acuerdo",
-            "incorrecto",
+        assert!(prompt.contains("in the language the turn names"));
+    }
+
+    /// The prompt asks for the name alone, once, and leaves what happened to the tool
+    /// (docs/registration-by-capability-v1.md §6, detail 8): its two turns are the two the code
+    /// names.
+    #[test]
+    fn the_prompt_asks_for_the_name_alone() {
+        let prompt = frontdesk_default_instructions();
+        assert!(prompt.contains("You never ask for an email"));
+        assert!(prompt.contains("call ilk_register once with that name"));
+        assert!(prompt.contains("call no tool"));
+        assert!(prompt.contains("never name an ILK"));
+        assert!(!prompt.contains("thread_state"));
+        for (turn, named) in [
+            (QUESTION_TURN, "Turn \"write the question\""),
+            (ANSWER_TURN, "Turn \"read the answer\""),
         ] {
-            assert!(prompt.contains(word), "{word}");
+            assert!(prompt.contains(named), "{named}");
+            let words = named.trim_start_matches("Turn \"").trim_end_matches('"');
+            assert!(turn.contains(words), "{turn}");
         }
+    }
+
+    // ---- a registration a capability asks for (docs/registration-by-capability-v1.md §6) ----
+
+    /// The capability's door, as its router stamps it, and its ILK.
+    const DOOR: &str = "WF.imprenta.ed33nqduod@worker1";
+    const DOOR_ILK: &str = "ilk:99999999-9999-4999-8999-999999999999";
+    /// Two EDs of the person's tenant, each with its conscious.
+    const ED_ILK: &str = "ilk:77777777-7777-4777-8777-777777777777";
+    const ED_NODE: &str = "AI.ed33nqduod@worker1";
+    const OTHER_ED_ILK: &str = "ilk:88888888-8888-4888-8888-888888888888";
+    const OTHER_ED_NODE: &str = "AI.ed363xzufv@worker1";
+    /// The IO node the person writes through.
+    const IO_NODE: &str = "IO.imap.ed33nqduod@worker1";
+
+    /// The identity SHM of a registration's tests: the person (TEST_ILK) in `person_status`, two
+    /// EDs of their tenant, and the door, a capability of every ED of that tenant.
+    fn registration_ilks(person_status: &'static str) -> IlkListLookup {
+        Arc::new(move || {
+            let mut person = region_ilk(TEST_ILK, TEST_TENANT);
+            person.registration_status = person_status.to_string();
+            let ed = |ilk_id: &str, node: &str| {
+                let mut ed = region_ilk(ilk_id, TEST_TENANT);
+                ed.registration_status = "complete".to_string();
+                ed.is_virtual = true;
+                ed.handler_node = Some(node.to_string());
+                ed
+            };
+            let mut door = region_ilk(DOOR_ILK, TEST_TENANT);
+            door.ilk_type = "agent".to_string();
+            door.registration_status = "complete".to_string();
+            door.handler_node = Some(DOOR.to_string());
+            door.work_role = Some("capability".to_string());
+            Ok::<Vec<fluxbee_sdk::IdentityIlkOption>, String>(vec![
+                person,
+                ed(ED_ILK, ED_NODE),
+                ed(OTHER_ED_ILK, OTHER_ED_NODE),
+                door,
+            ])
+        })
+    }
+
+    /// What the frontdesk sent that is no turn's answer: each question (its conversation, its
+    /// payload) and each result (its ED's conscious, the result, its payload). With
+    /// `refuse_asks`, no question goes out.
+    #[derive(Default)]
+    struct SentRecord {
+        asks: Mutex<Vec<(CapabilityConversation, Value)>>,
+        tells: Mutex<Vec<(String, RegistrationResult, Value)>>,
+        refuse_asks: bool,
+    }
+
+    impl SentRecord {
+        fn asks(&self) -> Vec<(CapabilityConversation, Value)> {
+            self.asks.lock().expect("asks").clone()
+        }
+
+        fn tells(&self) -> Vec<(String, RegistrationResult, Value)> {
+            self.tells.lock().expect("tells").clone()
+        }
+    }
+
+    #[async_trait]
+    impl RegistrationSend for SentRecord {
+        async fn ask(
+            &self,
+            conversation: &CapabilityConversation,
+            payload: Value,
+        ) -> fluxbee_ai_sdk::Result<String> {
+            if self.refuse_asks {
+                return Err(AiSdkError::Protocol(
+                    "the router's link is down: nothing was sent".to_string(),
+                ));
+            }
+            self.asks
+                .lock()
+                .expect("asks")
+                .push((conversation.clone(), payload));
+            Ok("trace-question".to_string())
+        }
+
+        async fn tell(
+            &self,
+            ed_node: &str,
+            result: &RegistrationResult,
+            payload: Value,
+        ) -> fluxbee_ai_sdk::Result<String> {
+            self.tells
+                .lock()
+                .expect("tells")
+                .push((ed_node.to_string(), result.clone(), payload));
+            Ok("trace-result".to_string())
+        }
+    }
+
+    /// A frontdesk for a registration's tests: its state in memory, a scripted SY.identity, the
+    /// tests' identity SHM, an echo for a model, the first ED's language known, and what it sends
+    /// kept.
+    struct RegistrationRig {
+        node: GenericAiNode,
+        state: Arc<MemoryThreadState>,
+        identity: Arc<ScriptedIdentity>,
+        sent: Arc<SentRecord>,
+    }
+
+    impl RegistrationRig {
+        async fn new(person_status: &'static str, answers: &[IdentityAnswer]) -> Self {
+            Self::sending(person_status, answers, SentRecord::default()).await
+        }
+
+        async fn sending(
+            person_status: &'static str,
+            answers: &[IdentityAnswer],
+            sent: SentRecord,
+        ) -> Self {
+            let identity = ScriptedIdentity::new(answers);
+            let (mut node, state) = test_node_with_identity(&identity);
+            let sent = Arc::new(sent);
+            node.outbox = sent.clone() as Arc<dyn RegistrationSend>;
+            node.ilks = registration_ilks(person_status);
+            node.ed_language = Arc::new(|ed: &fluxbee_sdk::IdentityIlkOption| {
+                (ed.ilk_id == ED_ILK).then(|| "es".to_string())
+            });
+            *node.behavior.write().await = Some(NodeBehavior::Echo);
+            Self {
+                node,
+                state,
+                identity,
+                sent,
+            }
+        }
+
+        /// Gives the node `msg`, and what it answers its sender.
+        async fn take(&self, msg: Message) -> Option<Message> {
+            self.node.on_message(msg).await.expect("on_message")
+        }
+
+        /// The registration the frontdesk keeps for the person, if it keeps one.
+        fn kept(&self) -> Option<Registration> {
+            self.state
+                .0
+                .lock()
+                .expect("thread state")
+                .get(&registration_key(TEST_ILK))
+                .cloned()
+                .map(|kept| serde_json::from_value(kept).expect("a registration"))
+        }
+
+        /// The results sent: each ED's conscious, its status and its reason.
+        fn told(&self) -> Vec<(String, String, Option<NotRegistered>)> {
+            self.sent
+                .tells()
+                .into_iter()
+                .map(|(ed_node, result, _)| (ed_node, result.status, result.reason))
+                .collect()
+        }
+    }
+
+    /// The person's conversation with an ED, in `thread_id`, as a door's request carries it. The
+    /// name its medium shows is one of the values no log may hold (`PERSONAL_VALUES`).
+    fn person_conversation(thread_id: &str) -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: thread_id.to_string(),
+            person_ilk: Some(TEST_ILK.to_string()),
+            io_node: IO_NODE.to_string(),
+            ich: Some("ich:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()),
+            channel: Some("email".to_string()),
+            takes_answer: true,
+            sender_name: Some("Jane Secret".to_string()),
+        }
+    }
+
+    /// The door's `registration_request` for the person: the ED `ed_ilk` asked from `thread_id`.
+    fn door_request(ed_ilk: &str, ed_node: &str, thread_id: &str) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-of-the-door".to_string(),
+                src_l2_name: Some(DOOR.to_string()),
+                dst: Destination::Unicast("SY.frontdesk.gov@motherbee".to_string()),
+                ttl: 16,
+                trace_id: "trace-door".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                msg: Some(REGISTRATION_REQUEST_MSG.to_string()),
+                src_ilk: Some(TEST_ILK.to_string()),
+                thread_id: Some(thread_id.to_string()),
+                ..Meta::default()
+            },
+            payload: json!({
+                "request_id": format!("req-{thread_id}"),
+                "ed_ilk": ed_ilk,
+                "ed_node": ed_node,
+                "action": "emitir_orden",
+                "conversation": person_conversation(thread_id),
+            }),
+        }
+    }
+
+    /// What the person writes in `thread_id`, as it reaches the frontdesk: `brought` by the
+    /// router because they are being registered, which its entry in the trace says, or sent here
+    /// by a node.
+    fn person_message(thread_id: &str, text: &str, brought: bool) -> Message {
+        let mut msg = Message {
+            routing: Routing {
+                src: "uuid-of-the-io-node".to_string(),
+                src_l2_name: Some(IO_NODE.to_string()),
+                dst: Destination::Unicast("SY.frontdesk.gov@motherbee".to_string()),
+                ttl: 16,
+                trace_id: "trace-person".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                src_ilk: Some(TEST_ILK.to_string()),
+                thread_id: Some(thread_id.to_string()),
+                ..Meta::default()
+            },
+            payload: json!({ "type": "text", "content": text }),
+        };
+        if brought {
+            fluxbee_sdk::message_trace::write_entry(
+                &mut msg,
+                "RT.router@worker1",
+                fluxbee_sdk::message_trace::TraceNote {
+                    to: Some("SY.frontdesk.gov@motherbee".to_string()),
+                    act: vec![fluxbee_sdk::message_trace::ACT_REGISTERING.to_string()],
+                },
+            );
+        }
+        msg
+    }
+
+    /// The frontdesk's `NOT_TAKEN` `answer` to the IO node: whether it gives the message back for
+    /// the moment (`retryable`), so the node sends it again, or refuses it for good.
+    fn given_back(answer: Option<Message>) -> bool {
+        let answer = answer.expect("a NOT_TAKEN");
+        assert_eq!(answer.meta.msg.as_deref(), Some("NOT_TAKEN"));
+        assert!(matches!(
+            &answer.routing.dst,
+            Destination::Unicast(node) if node == "uuid-of-the-io-node"
+        ));
+        assert_eq!(answer.payload["reason"], NO_REGISTRATION);
+        answer.payload["retryable"].as_bool().expect("retryable")
+    }
+
+    /// A door's request starts the registration: identity takes the person to `registering`, the
+    /// registration is kept, and one question goes into the person's conversation, in the
+    /// language of the ED that asked and with the name the medium shows. Asked again from the same
+    /// conversation, nothing changes; another ED that asks is added, and the person is asked
+    /// nothing more (details 1, 5 and 8). No log holds the person's name.
+    #[tokio::test]
+    async fn a_doors_request_starts_a_registration_and_asks_the_person_once() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        let (logs, guard) = LogCapture::start();
+        assert!(rig
+            .take(door_request(ED_ILK, ED_NODE, "thread:a"))
+            .await
+            .is_none());
+        let text = logs.text();
+        drop(guard);
+        assert_no_personal_data(&text);
+        assert!(text.contains("a registration started"), "{text}");
+
+        assert_eq!(rig.identity.actions(), [MSG_ILK_BEGIN_REGISTRATION]);
+        assert_eq!(rig.identity.payload(0), json!({ "ilk_id": TEST_ILK }));
+        let asks = rig.sent.asks();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].0, person_conversation("thread:a"));
+        let question = extract_text(&asks[0].1).expect("the question's text");
+        assert_eq!(
+            question,
+            "Echo: Channel: email\nName the channel shows: Jane Secret\nLanguage: es"
+        );
+        let kept = rig.kept().expect("a registration kept");
+        assert_eq!(kept.conversation, person_conversation("thread:a"));
+        assert_eq!(kept.question, question);
+        assert_eq!(kept.askers.len(), 1);
+        assert_eq!(kept.askers[0].capability, DOOR);
+        assert!(rig.sent.tells().is_empty());
+
+        // The same ED, from the same conversation.
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        assert_eq!(rig.kept().expect("kept").askers.len(), 1);
+        // Another ED, from its own conversation with the person: no language of its own here.
+        rig.take(door_request(OTHER_ED_ILK, OTHER_ED_NODE, "thread:b"))
+            .await;
+        let kept = rig.kept().expect("kept");
+        assert_eq!(kept.askers.len(), 2);
+        assert_eq!(kept.askers[1].ed_node, OTHER_ED_NODE);
+        assert_eq!(kept.conversation, person_conversation("thread:a"));
+        assert_eq!(rig.identity.calls(), 1);
+        assert_eq!(rig.sent.asks().len(), 1);
+        assert!(rig.sent.tells().is_empty());
+    }
+
+    /// A request is taken only from a capability of the ED it names, as identity says, and only
+    /// whole: any other is dropped, with nobody asked and nobody told.
+    #[tokio::test]
+    async fn a_request_is_taken_only_from_a_capability_of_its_ed() {
+        let mut rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        let mut from_another_node = door_request(ED_ILK, ED_NODE, "thread:a");
+        from_another_node.routing.src_l2_name = Some("WF.other@worker1".to_string());
+        let for_an_ed_identity_lacks = door_request(UNKNOWN_ILK, ED_NODE, "thread:a");
+        let mut takes_no_answer = door_request(ED_ILK, ED_NODE, "thread:a");
+        takes_no_answer.payload["conversation"]["takes_answer"] = json!(false);
+        let mut by_another_person = door_request(ED_ILK, ED_NODE, "thread:a");
+        by_another_person.meta.src_ilk = Some(ED_ILK.to_string());
+        for msg in [
+            from_another_node,
+            for_an_ed_identity_lacks,
+            takes_no_answer,
+            by_another_person,
+        ] {
+            let (logs, guard) = LogCapture::start();
+            assert!(rig.take(msg).await.is_none());
+            let text = logs.text();
+            drop(guard);
+            assert!(text.contains("WARN"), "{text}");
+        }
+        // The identity SHM cannot be read: whether the sender is a capability is unknown.
+        rig.node.ilks = Arc::new(|| {
+            Err::<Vec<fluxbee_sdk::IdentityIlkOption>, String>(
+                "identity SHM seqlock read timeout".to_string(),
+            )
+        });
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+
+        assert_eq!(rig.identity.calls(), 0);
+        assert!(rig.sent.asks().is_empty());
+        assert!(rig.sent.tells().is_empty());
+        assert!(rig.kept().is_none());
+    }
+
+    /// The door's copy of identity was behind: a person registered already is asked nothing, and
+    /// the ED is told so at once.
+    #[tokio::test]
+    async fn a_person_registered_already_is_told_to_its_ed_at_once() {
+        for status in ["complete", "partial"] {
+            let rig = RegistrationRig::new(status, &[IdentityAnswer::Registered]).await;
+            rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+            let tells = rig.sent.tells();
+            assert_eq!(tells.len(), 1, "{status}");
+            let (ed_node, result, payload) = &tells[0];
+            assert_eq!(ed_node, ED_NODE);
+            assert_eq!(result.status, fluxbee_ai_sdk::REGISTERED);
+            assert_eq!(result.reason, None);
+            assert_eq!(result.request_id, "req-thread:a");
+            assert_eq!(result.capability, DOOR);
+            assert_eq!(result.action, "emitir_orden");
+            assert!(!result.carries_message);
+            assert_eq!(
+                extract_text(payload).as_deref(),
+                Some("registration_result: registered")
+            );
+            assert_eq!(rig.identity.calls(), 0);
+            assert!(rig.sent.asks().is_empty());
+            assert!(rig.kept().is_none());
+        }
+    }
+
+    /// Detail 3: when the person cannot be asked, nobody was, and the ED that asked is told
+    /// `never_asked`, with no registration left: identity refuses to take the person to
+    /// `registering`, the model cannot write the question (no behavior, or no key), or the
+    /// question does not go out, which takes the person back to `temporary` first.
+    #[tokio::test]
+    async fn a_question_that_cannot_be_asked_ends_as_never_asked() {
+        let never_asked = vec![(
+            ED_NODE.to_string(),
+            fluxbee_ai_sdk::NOT_REGISTERED.to_string(),
+            Some(NotRegistered::NeverAsked),
+        )];
+
+        // SY.identity refuses.
+        let rig = RegistrationRig::new(
+            "temporary",
+            &[IdentityAnswer::Rejected("INVALID_REGISTRATION_STATUS")],
+        )
+        .await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        assert_eq!(rig.identity.actions(), [MSG_ILK_BEGIN_REGISTRATION]);
+        assert_eq!(rig.told(), never_asked);
+        assert!(rig.sent.asks().is_empty());
+        assert!(rig.kept().is_none());
+
+        // No model to write the question with: identity is not asked at all.
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        *rig.node.behavior.write().await = None;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        assert_eq!(rig.identity.calls(), 0);
+        assert_eq!(rig.told(), never_asked);
+
+        // A model with no key (here, no vault to read it from).
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        *rig.node.behavior.write().await = Some(keyless_model());
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        assert_eq!(rig.identity.calls(), 0);
+        assert_eq!(rig.told(), never_asked);
+        assert!(rig.kept().is_none());
+
+        // The question does not go out: in this order, the person is taken back to temporary,
+        // the registration closes, the ED is told.
+        let rig = RegistrationRig::sending(
+            "temporary",
+            &[IdentityAnswer::Registered],
+            SentRecord {
+                refuse_asks: true,
+                ..SentRecord::default()
+            },
+        )
+        .await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION]
+        );
+        assert_eq!(rig.told(), never_asked);
+        assert!(rig.kept().is_none());
+        let (_, result, payload) = &rig.sent.tells()[0];
+        assert!(result.asked_here && !result.carries_message);
+        assert_eq!(
+            extract_text(payload).as_deref(),
+            Some("registration_result: not_registered (never_asked)")
+        );
+    }
+
+    /// A model the node has no key for: every call of it fails before it reaches a provider.
+    fn keyless_model() -> NodeBehavior {
+        NodeBehavior::OpenAiChat(OpenAiChatRuntime {
+            provider: AiProvider::OpenAi,
+            model: "gpt-4.1-mini".to_string(),
+            instructions: Some("Test instructions".to_string()),
+            model_settings: ModelSettings::default(),
+            base_url: None,
+            immediate_memory: ImmediateMemorySection::default(),
+            multimodal: false,
+        })
+    }
+
+    /// Every message of the person in the registration's conversation ends it. One that gives no
+    /// name ends it not registered: the person goes back to `temporary`, the registration closes,
+    /// and each ED that asked is told. The ED of that conversation gets the person's message,
+    /// which nobody answered, as the result's payload; another one gets a line. The IO node gets
+    /// no answer: the frontdesk took the message.
+    #[tokio::test]
+    async fn an_answer_that_gives_no_name_ends_the_registration_not_registered() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        rig.take(door_request(OTHER_ED_ILK, OTHER_ED_NODE, "thread:b"))
+            .await;
+
+        // An echo reads no name in it.
+        let asked = person_message("thread:a", "do you print banners too?", true);
+        let (logs, guard) = LogCapture::start();
+        assert!(rig.take(asked.clone()).await.is_none());
+        let text = logs.text();
+        drop(guard);
+        assert!(text.contains("not registered"), "{text}");
+        assert!(!text.contains("banners"), "{text}");
+
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION]
+        );
+        assert!(rig.kept().is_none());
+        let tells = rig.sent.tells();
+        assert_eq!(tells.len(), 2);
+        let (ed_node, here, payload) = &tells[0];
+        assert_eq!(ed_node, ED_NODE);
+        assert_eq!(here.status, fluxbee_ai_sdk::NOT_REGISTERED);
+        assert_eq!(here.reason, Some(NotRegistered::NotGiven));
+        assert!(here.asked_here && here.carries_message);
+        assert_eq!(here.conversation, person_conversation("thread:a"));
+        assert_eq!(payload, &asked.payload);
+        let (ed_node, elsewhere, payload) = &tells[1];
+        assert_eq!(ed_node, OTHER_ED_NODE);
+        assert_eq!(elsewhere.reason, Some(NotRegistered::NotGiven));
+        assert!(!elsewhere.asked_here && !elsewhere.carries_message);
+        assert_eq!(elsewhere.conversation, person_conversation("thread:b"));
+        assert_eq!(
+            extract_text(payload).as_deref(),
+            Some("registration_result: not_registered (not_given)")
+        );
+    }
+
+    /// The answer could not be read (here, a model with no key): the registration ends `failed`,
+    /// and the ED of its conversation gets the person's message to answer.
+    #[tokio::test]
+    async fn an_answer_the_model_cannot_read_ends_the_registration_failed() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        *rig.node.behavior.write().await = Some(keyless_model());
+        let answer = person_message("thread:a", "Jane Secret", true);
+        assert!(rig.take(answer.clone()).await.is_none());
+
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION]
+        );
+        assert!(rig.kept().is_none());
+        let tells = rig.sent.tells();
+        assert_eq!(tells.len(), 1);
+        let (_, result, payload) = &tells[0];
+        assert_eq!(result.reason, Some(NotRegistered::Failed));
+        assert!(result.asked_here && result.carries_message);
+        assert_eq!(payload, &answer.payload);
+    }
+
+    /// The person gave their name: `ilk_register` registers them with it alone, no email asked
+    /// (detail 8). What the turn did is its registration's answer, never the model's text; the
+    /// registration closes with no cancel, and each ED that asked is told `registered`.
+    #[tokio::test]
+    async fn a_name_registers_the_person_and_every_ed_is_told() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        rig.take(door_request(OTHER_ED_ILK, OTHER_ED_NODE, "thread:b"))
+            .await;
+        let registration = rig.kept().expect("kept");
+
+        // The model's one call, in the turn of the person's answer.
+        let ctx = BehaviorContext::of(&person_message("thread:a", "Jane Secret", true));
+        let out = rig
+            .node
+            .register_tool(&ctx)
+            .call(json!({ "identity_candidate": { "name": "Jane Secret" } }))
+            .await
+            .expect("tool call");
+        assert_eq!(out["status"], "ok", "{out}");
+        assert_eq!(ctx.registration(), Some(out));
+        let registered = rig.identity.payload(1);
+        assert_eq!(registered["ilk_id"], TEST_ILK);
+        assert_eq!(registered["tenant_id"], TEST_TENANT);
+        assert_eq!(registered["identification"]["display_name"], "Jane Secret");
+        assert!(registered["identification"]["email"].is_null());
+        assert!(registered["identification"]["claimed_email"].is_null());
+
+        rig.node.end_registered(TEST_ILK, &registration).await;
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_REGISTER]
+        );
+        assert!(rig.kept().is_none());
+        assert_eq!(
+            rig.told(),
+            [
+                (
+                    ED_NODE.to_string(),
+                    fluxbee_ai_sdk::REGISTERED.to_string(),
+                    None::<NotRegistered>
+                ),
+                (
+                    OTHER_ED_NODE.to_string(),
+                    fluxbee_ai_sdk::REGISTERED.to_string(),
+                    None::<NotRegistered>
+                ),
+            ]
+        );
+        let tells = rig.sent.tells();
+        assert!(tells[0].1.asked_here && !tells[1].1.asked_here);
+        assert!(tells.iter().all(|(_, result, _)| !result.carries_message));
+    }
+
+    /// Detail 2's neighbor: the person writes in another conversation while being registered. By
+    /// code, with no model: the registration ends not registered, its ED is told with no message
+    /// of the person, and the message is given back, so its IO node sends it again and it reaches
+    /// the node it named.
+    #[tokio::test]
+    async fn a_message_in_another_conversation_ends_the_registration_and_is_given_back() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        // No model at all: none is needed.
+        *rig.node.behavior.write().await = None;
+
+        let elsewhere = person_message("thread:z", "hello, a question for sales", true);
+        assert!(given_back(rig.take(elsewhere).await));
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION]
+        );
+        assert!(rig.kept().is_none());
+        let tells = rig.sent.tells();
+        assert_eq!(tells.len(), 1);
+        let (ed_node, result, payload) = &tells[0];
+        assert_eq!(ed_node, ED_NODE);
+        assert_eq!(result.reason, Some(NotRegistered::WroteElsewhere));
+        assert!(result.asked_here && !result.carries_message);
+        assert_eq!(
+            extract_text(payload).as_deref(),
+            Some("registration_result: not_registered (wrote_elsewhere)")
+        );
+    }
+
+    /// Detail 2: a message that reaches the frontdesk for a person it holds no registration of.
+    /// One the router brought, for a registration that is over or lost, is given back, after
+    /// identity is asked to cancel it, whatever identity answers. One nobody brought as a
+    /// registering person's, or with no person, is refused for good.
+    #[tokio::test]
+    async fn a_message_with_no_registration_here_is_given_back_or_refused() {
+        for answer in [
+            IdentityAnswer::Registered,
+            IdentityAnswer::Rejected("INVALID_REGISTRATION_STATUS"),
+            IdentityAnswer::Unreachable,
+        ] {
+            let rig = RegistrationRig::new("registering", &[answer]).await;
+            assert!(
+                given_back(rig.take(person_message("thread:a", "hello", true)).await),
+                "{answer:?}"
+            );
+            assert_eq!(rig.identity.actions(), [MSG_ILK_CANCEL_REGISTRATION]);
+            assert_eq!(rig.identity.payload(0), json!({ "ilk_id": TEST_ILK }));
+            assert!(rig.sent.tells().is_empty());
+        }
+
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        assert!(!given_back(
+            rig.take(person_message("thread:a", "hello", false)).await
+        ));
+        let mut nobody = person_message("thread:a", "hello", true);
+        nobody.meta.src_ilk = None;
+        assert!(!given_back(rig.take(nobody).await));
+        assert_eq!(rig.identity.calls(), 0);
+        assert!(rig.sent.tells().is_empty());
+    }
+
+    /// Detail 3: the runtime says a message the frontdesk sent never reached its node. When it is
+    /// a registration's question, nobody asked the person: the registration ends `never_asked`.
+    /// A message of another conversation, or a result an ED never got, ends none.
+    #[tokio::test]
+    async fn a_lost_question_ends_the_registration_as_never_asked() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        let question = |thread_id: &str| Message {
+            routing: Routing {
+                src: NODE_UUID.to_string(),
+                src_l2_name: None,
+                dst: Destination::Unicast(IO_NODE.to_string()),
+                ttl: 16,
+                trace_id: "trace-question".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                dst_ilk: Some(TEST_ILK.to_string()),
+                thread_id: Some(thread_id.to_string()),
+                ..Meta::default()
+            },
+            payload: json!({ "type": "text", "content": "Shall I register you as Jane Secret?" }),
+        };
+
+        rig.node
+            .on_lost(question("thread:other"), "not taken for an hour")
+            .await;
+        let mut a_result = question("thread:a");
+        a_result.meta.msg = Some(REGISTRATION_RESULT_MSG.to_string());
+        rig.node.on_lost(a_result, "NODE_NOT_FOUND").await;
+        assert!(rig.kept().is_some());
+        assert!(rig.sent.tells().is_empty());
+        assert_eq!(rig.identity.actions(), [MSG_ILK_BEGIN_REGISTRATION]);
+
+        let (logs, guard) = LogCapture::start();
+        rig.node
+            .on_lost(question("thread:a"), "not taken for an hour")
+            .await;
+        let text = logs.text();
+        drop(guard);
+        assert_no_personal_data(&text);
+        assert!(text.contains("never reached the person"), "{text}");
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION]
+        );
+        assert!(rig.kept().is_none());
+        assert_eq!(
+            rig.told(),
+            [(
+                ED_NODE.to_string(),
+                fluxbee_ai_sdk::NOT_REGISTERED.to_string(),
+                Some(NotRegistered::NeverAsked)
+            )]
+        );
+    }
+
+    /// A handoff registers a person the frontdesk was asking their name: that registration ends
+    /// registered too, and its ED is told.
+    #[tokio::test]
+    async fn a_handoff_ends_an_open_registration_as_registered() {
+        let rig = RegistrationRig::new("temporary", &[IdentityAnswer::Registered]).await;
+        rig.take(door_request(ED_ILK, ED_NODE, "thread:a")).await;
+        let reply = structured_reply(&rig.node, structured_handoff(TEST_ILK, None)).await;
+        assert_eq!(reply["success"], true, "{reply}");
+        assert_eq!(
+            rig.identity.actions(),
+            [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_REGISTER]
+        );
+        assert!(rig.kept().is_none());
+        assert_eq!(
+            rig.told(),
+            [(
+                ED_NODE.to_string(),
+                fluxbee_ai_sdk::REGISTERED.to_string(),
+                None::<NotRegistered>
+            )]
+        );
+    }
+
+    /// A kept registration that does not read as one is deleted and taken as none: stored data is
+    /// never migrated.
+    #[tokio::test]
+    async fn a_kept_registration_that_does_not_read_is_deleted() {
+        let rig = RegistrationRig::new("registering", &[IdentityAnswer::Registered]).await;
+        rig.state.0.lock().expect("thread state").insert(
+            registration_key(TEST_ILK),
+            json!({ "status": "collecting", "collected": { "name": "Ana" } }),
+        );
+        assert!(given_back(
+            rig.take(person_message("thread:a", "hello", true)).await
+        ));
+        assert!(!rig
+            .state
+            .0
+            .lock()
+            .expect("thread state")
+            .contains_key(&registration_key(TEST_ILK)));
+        assert_eq!(rig.identity.actions(), [MSG_ILK_CANCEL_REGISTRATION]);
+    }
+
+    /// The language of a registration's question is the asking ED's default one, read from its
+    /// person's document in the people folder, which the identity SHM names by its hash.
+    #[test]
+    fn an_eds_language_is_read_from_its_persons_document() {
+        let dir =
+            std::env::temp_dir().join(format!("frontdesk-people-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).expect("people dir");
+        let mut ed = region_ilk(ED_ILK, TEST_TENANT);
+        assert_eq!(ed_language_in(&dir, &ed), None, "the SHM names no document");
+        ed.document_hash = Some("0123456789ABCDEF".to_string());
+        assert_eq!(ed_language_in(&dir, &ed), None, "no such file");
+        let file = dir.join(format!(
+            "person-{}_0123456789abcdef.json",
+            ED_ILK.trim_start_matches("ilk:")
+        ));
+        fs::write(&file, r#"{"personality": {"primary_language": " es "}}"#).expect("document");
+        assert_eq!(ed_language_in(&dir, &ed).as_deref(), Some("es"));
+        fs::write(&file, r#"{"personality": {"primary_language": " "}}"#).expect("document");
+        assert_eq!(ed_language_in(&dir, &ed), None, "it names no language");
+        fs::write(&file, "not json").expect("document");
+        assert_eq!(ed_language_in(&dir, &ed), None);
+        // A hash that is no file name reads nothing.
+        ed.document_hash = Some("../0123456789abcdef".to_string());
+        assert_eq!(ed_language_in(&dir, &ed), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

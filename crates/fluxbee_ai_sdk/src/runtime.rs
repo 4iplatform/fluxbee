@@ -40,6 +40,7 @@ use crate::message::{
 };
 use crate::node_trait::AiNode;
 use crate::refusal_log::RefusalLog;
+use crate::registration::{registration_result_message, RegistrationResult};
 use crate::sent_answers::{SentAnswer, SentAnswers};
 use crate::speaks_as::{configured_person, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus};
 use crate::tasks::{is_task_answer, task_fire_of, Task};
@@ -399,6 +400,26 @@ impl Outbox {
         };
         let to = conversation.io_node.clone();
         self.send_now(send, to, message, trace_id).await
+    }
+
+    /// Tells the conscious `ed_node` how a registration it asked for ended
+    /// (docs/registration-by-capability-v1.md §6): a `user` message to that node, for its ED, in
+    /// the thread of the conversation it asked from, with `result` in its context and `payload` as
+    /// its payload, on a trace of its own, kept to go again as any message of the outbox. Its
+    /// trace's id once the router took it; an error as `send_into` gives one.
+    pub async fn send_registration_result(
+        &self,
+        ed_node: &str,
+        result: &RegistrationResult,
+        payload: Value,
+    ) -> Result<String> {
+        let send = self.metrics.tool_send.get().ok_or_else(|| {
+            AiSdkError::Protocol("the AI runtime does not run: nothing was sent".to_string())
+        })?;
+        let trace_id = uuid::Uuid::new_v4().to_string();
+        let message = registration_result_message(ed_node, result, payload, &trace_id);
+        self.send_now(send, ed_node.to_string(), message, trace_id)
+            .await
     }
 
     async fn send_now(
@@ -1399,21 +1420,23 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// hour. So does one its IO gives back because the channel's server does not take it for the moment
     /// (`not_sent`, retryable; FINDINGS A-459). False for any other message, and for word of something
     /// that does not pass, as an IO's `not_sent` of what was refused for good or may have gone: the
-    /// node's control plane logs it (`note_infrastructure_message`).
+    /// node's control plane logs it (`note_infrastructure_message`). An answer that will not go
+    /// again, refused for good or not taken for the hour, is the node's to know (`tell_lost`).
     fn hear(&mut self, msg: &Message) -> bool {
         let Some(word) = Undelivered::of(msg) else {
             return false;
         };
-        let Some(answer) = self
-            .metrics
-            .sent
-            .undelivered(&word)
-            .filter(|_| word.passing)
-        else {
+        let Some(answer) = self.metrics.sent.undelivered(&word) else {
             return false;
         };
+        if !word.passing {
+            self.tell_lost(answer, word.reason.clone());
+            return false;
+        }
         let Some(wait) = answer.goes_again() else {
-            answer_lost(&answer, &format!("{} for an hour", word.reason));
+            let why = format!("{} for an hour", word.reason);
+            answer_lost(&answer, &why);
+            self.tell_lost(answer, why);
             return true;
         };
         tracing::warn!(
@@ -1437,6 +1460,16 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             ),
         ));
         true
+    }
+
+    /// Tells the node that `answer`, a message it sent, reaches no one (`AiNode::on_lost`), in a
+    /// task of its own that the runtime's stop waits for.
+    fn tell_lost(&mut self, answer: SentAnswer, why: String) {
+        let node = self.node.clone();
+        self.resends
+            .spawn(holding(self.metrics.stop.hold(), async move {
+                node.on_lost(answer.reply, &why).await;
+            }));
     }
 
     /// The runtime's stop begins (`NodeRuntime::run_until`). A task's fire that waits for a worker
@@ -3466,6 +3499,8 @@ mod tests {
         turns: tokio::sync::Semaphore,
         held: tokio::sync::Semaphore,
         conscious: bool,
+        /// What it was told is lost (`on_lost`): each message's trace id and why.
+        lost: std::sync::Mutex<Vec<(String, String)>>,
     }
 
     impl GatedNode {
@@ -3475,6 +3510,7 @@ mod tests {
                 turns: tokio::sync::Semaphore::new(0),
                 held: tokio::sync::Semaphore::new(0),
                 conscious: false,
+                lost: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -3490,10 +3526,21 @@ mod tests {
         fn started(&self) -> Vec<String> {
             self.started.lock().unwrap().clone()
         }
+
+        fn lost(&self) -> Vec<(String, String)> {
+            self.lost.lock().unwrap().clone()
+        }
     }
 
     #[async_trait]
     impl AiNode for GatedNode {
+        async fn on_lost(&self, lost: Message, why: &str) {
+            self.lost
+                .lock()
+                .unwrap()
+                .push((lost.routing.trace_id, why.to_string()));
+        }
+
         async fn on_message(&self, msg: Message) -> Result<Option<Message>> {
             self.started
                 .lock()
@@ -5582,11 +5629,53 @@ mod tests {
             assert_eq!(note.act, ["answered", "handover", "resent"]);
         }
 
-        // What does not pass is not tried again: its node's control plane logs it.
+        // What does not pass is not tried again: its node's control plane logs it, and the node
+        // is told its answer is lost, once.
+        assert!(runtime.node.lost().is_empty(), "it went again so far");
         runtime.send(unreachable("VPN_BLOCKED")).await;
         assert_eq!(runtime.answer().await.meta.msg_type, "system");
         runtime.send(unreachable("NODE_NOT_FOUND")).await;
         assert_eq!(runtime.answer().await.meta.msg_type, "system");
+        assert_eq!(
+            runtime.node.lost(),
+            [("turn-1".to_string(), "VPN_BLOCKED".to_string())]
+        );
+    }
+
+    /// An answer its node does not take for an hour is lost, and the node is told.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_not_taken_for_an_hour_is_lost_and_its_node_told() {
+        let mut runtime = Harness::start(RuntimeConfig::default());
+        runtime.let_turns_go(1);
+        runtime.send(turn("turn-1")).await;
+        runtime.answer().await;
+        let unreachable = || {
+            build_unreachable(
+                "uuid-router",
+                "uuid-own",
+                "turn-1",
+                "uuid-io",
+                "NODE_NOT_FOUND",
+            )
+        };
+        let started = Instant::now();
+        loop {
+            runtime.send(unreachable()).await;
+            match timeout(Duration::from_secs(90), runtime.answers.recv()).await {
+                Ok(again) => {
+                    assert_eq!(again.expect("the runtime runs").routing.trace_id, "turn-1")
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(started.elapsed() >= fluxbee_sdk::delivery::RETRY_WINDOW);
+        assert_eq!(
+            runtime.node.lost(),
+            [(
+                "turn-1".to_string(),
+                "NODE_NOT_FOUND for an hour".to_string()
+            )]
+        );
     }
 
     /// With the router's link down an answer waits for it, and a stop waits for the answer.

@@ -19,6 +19,7 @@ pub mod output;
 pub mod own_files;
 pub mod own_files_tools;
 mod refusal_log;
+pub mod registration;
 pub mod runtime;
 mod sent_answers;
 pub mod speaks_as;
@@ -122,6 +123,11 @@ pub use own_files::{
 pub use own_files_tools::{
     warn_own_file_too_large, OwnFileEditTool, OwnFileReadTool, OwnFilesToolsProvider,
     OWN_FILE_EDIT_TOOL, OWN_FILE_READ_TOOL,
+};
+pub use registration::{
+    is_registration_request, registration_request_of, registration_result_of, same_conversation,
+    NotRegistered, RegistrationRequest, RegistrationResult, FRONTDESK_NODE, NOT_REGISTERED,
+    REGISTERED, REGISTRATION_REQUEST_MSG, REGISTRATION_RESULT_KEY, REGISTRATION_RESULT_MSG,
 };
 pub use runtime::{
     busy_reply, runs_without_model, NodeRuntime, Outbox, RetryPolicy, RuntimeConfig, RuntimeLoad,

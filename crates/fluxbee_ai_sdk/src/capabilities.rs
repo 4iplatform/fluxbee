@@ -220,6 +220,11 @@ pub struct CapabilityConversation {
     /// copied on.
     #[serde(default)]
     pub takes_answer: bool,
+    /// The name the medium shows for the person, as its IO node wrote of the message it came with
+    /// (`meta.context.io.sender.name`), when the medium shows one: the frontdesk offers it to a
+    /// person it registers (docs/registration-by-capability-v1.md §6, detail 8). Never an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
 }
 
 fn trimmed(value: Option<&str>) -> Option<String> {
@@ -263,6 +268,10 @@ impl CapabilityConversation {
                 .and_then(|io| io.pointer("/message/takes_answer"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            sender_name: trimmed(
+                io.and_then(|io| io.pointer("/sender/name"))
+                    .and_then(Value::as_str),
+            ),
         })
     }
 }
@@ -1690,6 +1699,7 @@ mod tests {
             ich: Some(ICH.to_string()),
             channel: Some("whatsapp".to_string()),
             takes_answer: true,
+            sender_name: None,
         }
     }
 

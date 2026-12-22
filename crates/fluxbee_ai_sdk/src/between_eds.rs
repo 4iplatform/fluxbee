@@ -294,6 +294,7 @@ pub fn internal_conversation(thread: &str, ed: &str, node: &str) -> CapabilityCo
         ich: None,
         channel: Some(INTERNAL_CHANNEL.to_string()),
         takes_answer: false,
+        sender_name: None,
     }
 }
 

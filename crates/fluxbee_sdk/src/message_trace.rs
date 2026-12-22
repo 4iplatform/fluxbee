@@ -15,6 +15,9 @@ pub const TRACE_KEY: &str = "trace";
 pub const MAX_ACT_WORDS: usize = 8;
 /// The most characters an `act` word keeps (§3, decision 13).
 pub const MAX_ACT_WORD_CHARS: usize = 32;
+/// The word the router notes when it sends a registering person's message to the frontdesk (§5):
+/// the frontdesk reads it to tell a message the router brought it from one a node addressed to it.
+pub const ACT_REGISTERING: &str = "registering";
 
 /// A node's entry in a trace: when it sent the message, its own name, the destination by name, and
 /// the actions it took.
