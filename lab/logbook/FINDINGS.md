@@ -1481,6 +1481,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   3. `case_write` to a person the case already has a conversation with is refused, pointing to `case_tell`, as its card says (*"To write again to someone the case has, open or closed, use case_tell"*). Narrow: here it holds only because the first mail landed 3.3 s before the second.
 - **My recommendation:** 1, and 3 with it.
 - **Severity:** 🟡. A customer gets two mails for one pass; nothing is lost and nothing goes to the wrong person.
+- **Read again for the talk (2026-12-22, on 0.1.225; the operator: *"charlemos A-530 con A-529"*):** the AI side's passes and notices are as they were (0.1.224 changed only which mailbox writes first). What the ways lean on:
+  - The pass's block tells the new owner, on mail: *"their answer to that introduction reaches you through your case, and you answer them there. When they should hear from you first, write to them (case_write, naming your case)"* (`between_eds_prompt_block`). Writing first is its leave, and `case_write` opens a new conversation: that mail is a thread apart from the introduction's.
+  - The introduction's copy reaches the new owner as `copy`, place `ed_answer` (another ED's answer to someone else, io-email's `copy_place`), and runs a notice's turn.
+  - The runtime already keeps notices it does not run (`kept_notice`, a `loop_bound`): no model is called, and the message is in its thread's history for the next turn there.
+  - LLM turns take any free worker (`Lanes`), in no order by person or case: two messages seconds apart run blind to each other.
+  - The new owner's case is opened by its model (`case_open`), 0.42 s before the copy came in the gate: a rule on "an open case passed by the copy's writer" would race. One on "the copy's writer is another ED of this ED's legal entity" (the structure the runtime reads, as `screen_between_eds` does) does not.
+  - Way 2 would take back A-484's leave (0.1.202: on a notice `case_tell` writes to the conversation's person, the card's *"except on a notice"*), which a bounce's turn uses to tell whoever asked.
+  - The same exposure is on the other side: the new owner's answers to the contact reach the ED that passed the case in copy, and each runs a turn there.
+  - **Put to the operator (waiting):** way 1 in its wide form, a copy written by another ED of the legal entity runs no turn and stays in its thread's history; then, apart, way 3, and in which thread a new owner writes first.
 
 ### A-529 🔵 [io.email, the ED's cases] for stage 4 of the ICH revamp, with the copies — The mail's text carries its From/To/Cc lines, so the model writes addresses
 
