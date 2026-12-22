@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.226** | 2026-12-22 | `931e91b9` | motherbee + spokes (core), the AI runtime alone: a copy of a mail another ED of the same legal entity wrote runs no turn at the ED that gets it and stays in its thread's history (A-530 way 1); `case_write` is refused, nothing sent, when the case named already talks by mail with that person (`in_conversation`, `this_conversation`; A-530 way 3); riding: Archi's handbook says two tries in a row (A-542's count). No package changes, nothing stored converts, the Cloud contract untouched | ✅ live, health clean on the four hives; the gate's 13 checks (10 PASS at its first reading and 3 FAIL of the tool's, then both runs' journals read again with the tool corrected: 4 PASS), the smoke's 24, the standing EDs' 9 and their files: a real pass from Laura Gate to Laura Sur, the introduction's copy kept with no turn, one case and one mail to the contact, her answer's copy kept at Laura Gate. The control on 0.1.225 with the same steps: both copies ran a turn, two cases, two mails to the contact. `case_write`'s refusal is the unit tests' (not seen live). Found: the dispatch line that says a notice runs before its node decides (A-544, low; it gave the gate's first reading 3 FAIL, the tool's); a test case's daily alarm that ends in a WARN of a lost promise (A-545, low) | the snapshots `pre-0-1-226` (each machine at 0.1.225, on fb-pve0012) |
 | **0.1.225** | 2026-12-22 | `58987273` | motherbee + spokes (core): an ED's removal frees every address its person holds and deletes its mailbox's key (A-535, A-540: identity's reason `ed_removed`, SY.deploy's alone through SY.admin); the IO skeleton's one order: the login, then the channel written, then `connected` once identity holds it, a refusal straight to `address_refused` (A-539, A-537; SY.deploy checks a connection after its relation); "try again" is an order, `cd_upgrade` of a connection to the version it runs with nothing changed, and the same credential saved again or SY.vault's start begins nothing (A-538, A-541); Archi's four reads (A-532, A-534). No package changes, nothing stored converts | ✅ live, health clean on the four hives; gate 102 PASS, the smoke's 24 and the standing EDs' 9: an ED removed and born again with its name and no purge, a person marked by hand freed by the removal, a birth that made nothing removed clean, a blocked login that takes no address, the same credential and a vault restart that begin nothing, the order to try again (a refused login, then a refused address), a refused channel that never says `connected` in 180 readings, Archi's four reads. The control on 0.1.224 with the same steps: 9 FAIL, each fix's "before". Cleaned in pruebas, approved: Gate Buzon's five marked ILKs, five removed records, four `ed_mailbox:` keys of EDs that are no more. Found: nothing new in the product (A-542, low, from the build) | the snapshots `pre-0-1-225` (each machine at 0.1.224, on fb-pve0012), or `apt install fluxbee=0.1.224`: nothing stored changed shape |
 | **0.1.224** | 2026-12-21 | `9dc26aa7` | motherbee + spokes (core): every ED is born with its own mailbox at the installation's mail server (A-516 stage 2): `plain-ed` 7 with the blank `mailbox_name`, SY.admin's `ed_mailbox_status` / `ed_mailbox_make` / `ed_mailbox_delete`, hive.yaml's `ed_mailbox` section; each mailbox's IO named by its address (`IO.imap.<short id>.<local part>_<domain>@<hive>`, R8), so an ED holds as many customer's mailboxes as it has (`ONE_EMAIL_PER_ED` gone). By hand: hive.yaml's section on the motherbee; SY.admin's key registered on the mail service (VM 104) as `fluxbee-8x`. Nothing converts: the EDs born before keep running with no system mailbox | ✅ live, health clean on the four hives; gate 51 PASS, the smoke's 21 and the standing ED's 4: a birth before the key is registered, a birth with its mailbox, mail in and out, a name taken, the service stopped at a birth and its resume, three customer's mailboxes in one ED (one truly connected, each answering from itself), a removal. In pruebas, to stay: Laura Buzon (`ed2coxbmyx`, gate224b@ed.fluxbee.ai). Found: Archi cannot read `ed_mailbox_status` (A-532, and three more reads, A-534); a stale blank text (A-533); a removed ED's name is not given again until its person is purged (A-535); making the standing ED again after the gate: the check says `connected` for a refused channel (A-537), the same credential saved again tells no node (A-538) | the snapshots `pre-0-1-224` (each machine at 0.1.223, on fb-pve0012); the mail service's installation and hive.yaml's section came after them |
 | **0.1.223** | 2026-12-21 | `cc4b28db` | motherbee + spokes (core): the ICH revamp's stage 4, naming whom to write to (A-515): an open takes a person's ILK or `{address, register}` and the node refuses `not_registered` and `own_address`; a copy names a person by ILK and the IO skeleton finds its address; the ED's software reads no identifier, kept so by a guard in CI; a pass's contact is an ILK, a name and a medium. No stored data changes shape, nothing deleted | ✅ live, health clean on the four hives; gate 39 PASS, the smoke's 21 and the standing ED's 4: a person written to by name, an address written in the mail, a name two people hold, a case's person told again by name, a pass with its copy and the new owner's own mail. In pruebas, to stay: the legal entity's structure, Marta Ruiz and Raul Rumbo. Found: a pass's new owner writes to its contact twice (A-530); shown again: A-529 | the snapshots `pre-0-1-223` (each machine at 0.1.222, on fb-pve0012) |
@@ -235,6 +236,110 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.226 — A copy another ED of the legal entity wrote runs no turn; `case_write` refused where the case already talks with them
+
+- **Date:** 2026-12-22 (2026-12-22 12:54Z; 09:54 ART) · **Previous version:** 0.1.225 · **Commit:** `931e91b9`
+  (over `061a3bfb`, A-542's count in Archi's handbook and the contract, on the working branch since 11:25Z).
+- **Scope:** motherbee and the three spokes (core). The code is the AI SDK's and ai.generic's alone: the
+  conscious's `screen` (a fellow ED's copy), the legal entity's structure (`OrgChart::fellow_ed`), the cases'
+  `case_write`. With it SY.admin's handbook text (two tries in a row) and the docs (cases, layer 3, memory,
+  the tools' reference). No package changes; nothing stored converts; the Cloud contract is not touched.
+- **Why:** the operator's four decisions of 2026-12-22 in the talk of A-530 with A-529 (FINDINGS A-530,
+  A-529, A-543), their go on the scope put to them, *"si, arrancá con la release 0.1.226"*, and their word on
+  what the code narrowed, *"ok, el rechazo solo por mail está bien, seguí"*.
+- **What changed:**
+  - **A fellow ED's copy (A-530 way 1):** a notice `copy`, whatever its place, whose writer is an ED that
+    holds a position in this ED's legal entity takes no turn: an INFO line names its thread and its writer,
+    and the copy stays in its thread's history, as the router stored it. A node that speaks as no ED, or
+    reads no structure, runs its copies as before; so does a copy a person wrote (a passed case's contact's
+    runs as their message, decided 1 of layer 3).
+  - **`case_write`'s refusal (A-530 way 3):** for a mail, nothing is sent when the case named already has a
+    conversation by mail with that person: `in_conversation` (`case_tell` writes there) or
+    `this_conversation` (the turn's own answer goes to them). A conversation on another channel, or one that
+    takes no answer, does not count. A write to an ED by the internal path is untouched.
+  - **Archi's handbook (A-542):** two tries in a row, not three, leave `cd_rollback` nothing to go back to.
+- **What it does to what was there:** nothing stored changes. A copy that reached an ED before the install
+  ran its turn then; from the install on, a fellow ED's copy runs none. Every AI node restarts with the
+  release, as in every one.
+- **Verified before:** on the Mac, `cargo fmt --check` and the guards (doc links, the ED reads no
+  identifier, the IO skeleton). GitHub CI green on `931e91b9` (branch `coa/a530-copies-between-eds`):
+  rust-tests 6.6 min (fmt, clippy with warnings denied, every test of the workspace), posture-guards
+  0.5 min, router-dispatcher-guards 0.3 min. One test changed with the code
+  (`writing_in_a_closed_case_opens_it_again` wrote by `case_write` to someone its case had).
+- **The control, on 0.1.225, with the gate's own steps** (`r226_gate.py control`, 12:38:32Z to 12:44Z, the
+  contact a `+` address of the lab's nobody had seen; 9 PASS and 1 FAIL, the FAIL the bug): Laura Gate
+  introduced Laura Sur in the contact's thread in 10 s and passed the case at 12:38:47Z; the introduction's
+  copy ran a notice's turn at Laura Sur (12:38:50Z to 12:39:11Z); she opened two cases for the one pass, one
+  of them for Laura Gate, sent four messages (two to her director, two to the contact, one of these by the
+  address in the copy's head) and the contact got two mails of hers, each a thread of its own. After his
+  answer to all (12:41:36Z) she answered in that thread in 12 s, and her answer's copy ran a notice's turn at
+  Laura Gate (12:41:46Z to 12:41:51Z).
+- **Build:** 12:41:34Z to 12:53:40Z, 12 min 6 s (0.1.225: 18 min 17 s),
+  `fluxbee_0.1.226_amd64.deb` 260,441,400 bytes; published in 7 s (the repo dropped `fluxbee_0.1.216`).
+- **The deploy:** `ops deploy 0.1.226 --snapshot pre-0-1-226 --drop pre-0-1-225`, from 12:54:16Z, 155 s in all
+  (0.1.225: 172 s): the snapshots 34.9 s (36.8), apt install on the motherbee 54.3 s (60.7), the motherbee's
+  admin on the version 17.4 s (25.3), the spokes answering 7.9 s (8.9). `update_installation` answered in
+  11.5 s (partial; 13.6 s then), then: the motherbee on target at +4.3 s, egress1 and worker1 +22.2 s,
+  ingress1 +26.4 s (26.3 s then). Core `0cc38d25cd8ca406`, installation file v7.
+- **No slow phase, no race seen.** Each phase at or under 0.1.225's time; the motherbee's admin answered on
+  the version 7.9 s sooner.
+- **The timeline, read after** (`ops timeline`, 426 lines from 12:55:01Z): the restarts' own noise, as in
+  0.1.225. The motherbee's services stopped at 12:55:48Z and started in their order; SY.identity asked
+  SY.vault before it was back, once (12:55:55Z); worker1's identity lost its stream to the motherbee's and tried
+  again until it listened (12:55:56Z to 12:56:05Z); the spokes' services restarted from 12:56:20Z (ingress1,
+  egress1, worker1); at 12:56:31Z the motherbee's identity gave up on the stream of worker1's process of
+  before the restart (3 tries, closed). The two ERROR lines of `plain-ed` 6's copy at SY.deploy's start
+  (12:55:55Z), expected since 0.1.224. Nothing new.
+- **After it:** the four hives on 0.1.226 (`0cc38d25cd8ca406`), `failed=0` and no denial or drop on each at
+  the deploy's end and again after the gate (13:12Z); the edge's certificate and the web exposure as before.
+  The installed SY.admin holds the handbook's "two in a row" and no "three in a row" (its binary's text
+  counted, not run).
+- **The standing EDs (9 PASS and their files, `standing_ed.py before / during / after / files`):** before
+  (12:44:58Z) their five nodes RUNNING and HEALTHY on 0.1.225; a mail sent to each during apt's install
+  (12:55:19Z) answered once; after, the five on 0.1.226 with new processes, each mailbox `connected`; a new
+  mail answered in 6.4 s by Pedro Prueba and in 14.4 s by Laura Buzon; the PDF and the Excel file asked of
+  Pedro Prueba came attached and open, in 16.1 s.
+- **The smoke (24 PASS, `r220_gate.py nodes stopped records`):** a throwaway node launched in 1.93 s, retired
+  in 1.40 s, purged in 2.41 s; the standing stopped node read while stopped in 1.23 s; the records of Pedro
+  Prueba, Laura Gate and Laura Sur as they were.
+- **The gate, `scratchpad/gate-tools/r226_gate.py pass`, 13:00:06Z to 13:06Z, a real pass with its model
+  calls, the control's steps with another new contact:**
+  - The pass: the contact's mail to Laura Gate; her introduction of Laura Sur in his thread 12 s later, Laura
+    Sur in copy; the case passed at 13:00:19Z.
+  - **The introduction's copy runs no turn:** at Laura Sur, 13:00:23Z, the copy kept in its thread's history,
+    its writer Laura Gate's ILK; no notice's turn after it.
+  - **One case, one mail:** Laura Sur opened one case for the pass (the director asked, the contact its
+    person) and sent two messages at 13:00:30Z, both by name: to her director and to the contact, who got
+    one mail of hers.
+  - **Her answer's copy runs no turn either:** he answered to all at 13:03:12Z; she answered in that thread
+    in 13 s, Laura Gate in copy; at Laura Gate, 13:03:19Z, the copy kept, its writer Laura Sur's ILK. After
+    it one more mail of Laura Sur's at the contact and none of Laura Gate's.
+  - The contact's own answer, a `cc` copy at Laura Sur, ran as his message, as before. Both EDs' copies are
+    in their threads' history at SY.storage (`ed_answer`).
+  - **Its first reading: 10 PASS and 3 FAIL, the tool's.** It took the runtime's line at a notice's dispatch
+    ("it runs the model … nothing it answers is sent") for a turn; that line is logged before the node's
+    screen and stands beside the node's "kept … it runs no turn" (A-544). The tool now reads the line after
+    the handler ("a notice ran the model"), and both runs' journals were read again with it, no model call
+    (`reread`, 2 PASS each): on 0.1.225 two copies ran a turn and none was kept; on 0.1.226 none ran and two
+    were kept.
+- **The control and the gate, the same steps on both versions:** on 0.1.225 the introduction's copy ran a
+  turn, the new owner opened two cases, sent four messages and the contact got two mails of hers; on 0.1.226
+  the copy ran none, one case, two messages, one mail. On 0.1.225 her answer's copy ran a turn at the ED
+  that passed the case; on 0.1.226 it ran none.
+- **Not proven live:** `case_write`'s refusal. The model made no such call in the run, and I cannot make it
+  err: it is the unit tests' (by name, by address, the turn's own person, a passed case's contact written
+  once then refused, a machine's mail and a Slack conversation not counting).
+- **What the gate found:** A-544 (low), the dispatch line above. And, in Laura Gate's journal at 13:00:00Z,
+  not of this release: A-545 (low), a test case's daily alarm whose turn writes by its tools and ends with
+  the WARN "a task of the ED is lost: a promise not kept".
+- **Left in pruebas, to stay:** two contacts the gate made (`+` addresses of the lab's rumbo79), their cases
+  at Laura Gate and Laura Sur (the control's two at Laura Sur among them), their mails in the lab's
+  mailboxes. Nothing of the Cloud developer's was touched.
+- **By hand:** nothing on 8.x beyond the install. `fb-check.sh clean` on fb-build at the close (46 GB free;
+  this release ran no check there).
+- **Rollback:** the snapshots `pre-0-1-226` of VMs 100 to 103 (each machine at 0.1.225), on fb-pve0012;
+  `pre-0-1-225` dropped by the deploy.
 
 ## 0.1.225 — An ED's removal frees its name and its mailbox's key; `connected` once identity holds the channel; the order to try again
 

@@ -97,12 +97,14 @@ no change required
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
   operator registers them. The operator (2026-12-19): a temporary ILK should not enter the ED, to be
   restored; to see. To talk, with the frontdesk's reinforced process (low).
-- A-530 🟡 A passed case's new owner writes to its contact twice: the pass by the internal path and the
-  copy of the introduction reach her seconds apart and run as two turns at once, and the copy's turn (a
-  notice, whose answer is never sent) writes by `case_write`. Found in 0.1.223's gate; of 0.1.213's
-  build, not of stage 4. DECIDED 2026-12-22, in its talk: a copy of a mail written by another ED of the
-  same legal entity runs no turn and stays in its conversation's history; and `case_write` is refused
-  when the case already has a conversation with that person (`case_tell` is the way). Not coded.
+- A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
+  ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
+  test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
+  and logs the WARN (one model call and one mail a day, on test data). Pending, low: to talk.
+- A-544 🟢 The runtime's line at a notice's dispatch says "it runs the model … nothing it answers is
+  sent" before its node's screen decides: untrue for a copy the node keeps (0.1.226) and for one it
+  takes as its writer's message (0.1.213). Found in 0.1.226's gate, whose tool read it as a turn.
+  Pending, low: the line's words, on the working branch, with the next release.
 - A-543 🔵 After a pass on mail the contact holds two threads: their own, with the introduction, and the
   new owner's first mail. Decided 2026-12-22: it stays (the new owner writes first in a mail of its own,
   as on a channel of messages). Noted for the demo: one thread would take three changes (low).
@@ -112,8 +114,8 @@ no change required
   by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
 - A-542 🟢 Each order to try again is a version of the same content: two in a row leave `cd_rollback`
   nothing to go back to (the way back is a `cd_upgrade` with the earlier values). Found 2026-12-22 coding
-  A-538; live as built in 0.1.225, the contract says it (the count corrected from three the same day:
-  Archi's handbook on 8.x says three until the next install). Not for now (low).
+  A-538; live as built in 0.1.225, the contract says it (the count corrected from three the same day;
+  Archi's handbook on 8.x says two since 0.1.226). Not for now (low).
 - A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
   and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
   code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
@@ -128,7 +130,7 @@ no change required
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its four stages LIVE: 1 (identity's store) and 2 (one
   person, one ILK), with the end of a channel (A-519, A-520) and A-523, in 0.1.220; 3 (the message)
   in 0.1.222; 4 (naming whom to write to) in 0.1.223 (2026-12-21, gate 39 PASS). Open from it:
-  A-528, A-530 (decided 2026-12-22, to build); A-529 closed by decision. Next: A-517 (the frontdesk). The design:
+  A-528; A-530 LIVE in 0.1.226; A-529 closed by decision. Next: A-517 (the frontdesk). The design:
   docs/ich-and-identifiers-v1.md.
 - A-525 🔵 Publishing Cloud's door under another ICH on the same edge leaves the old ICH's URL open on
   that edge, with its secret in the vault; only a move between edges closes the old door (low; a
@@ -1302,6 +1304,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-545 🟢 [the AI runtime, the ED's tasks] pending, low — A task whose conversation takes no answer ends with "a promise not kept", whatever its turn did by its tools
+
+**Found 2026-12-22 in Laura Gate's journal during 0.1.226's gate; read in the code. Not of this release.**
+
+- **Seen on 8.x:** Laura Gate's test case `cbebke` (Sofia's credit note, opened 2026-12-20 by an earlier gate, waiting on the director) holds an alarm. At 13:00:00Z its task `tzzeei` came due and its turn ran: it read the case (13:00:02Z), wrote to the director in the case's conversation by `case_tell` (13:00:08Z), set the next alarm (`t52xuu`, due 2026-12-23 10:00 ART) and then the runtime logged WARN *"a task of the ED is lost: a promise not kept"* (13:00:11Z; *"its turn ran, and its answer cannot reach its person: its conversation takes no answer (a copy's does not), so nothing is sent"*). The same WARN once on 2026-12-21.
+- **In the code:** `send_task_answer` (crates/fluxbee_ai_sdk/src/runtime.rs): a task that names a conversation whose `takes_answer` is false logs that WARN after its turn, always. It does not look at what the turn did: here the turn kept its promise by its tools, and the WARN says it was not kept.
+- **What it costs:** a WARN a day that names a lost promise where none is lost, so a real one would not stand out; and, on 8.x, one model call and one mail to the director's test mailbox each day at 13:00Z for as long as nobody answers that case. Test data: nothing was changed or deleted.
+- **Ways, to talk:** a task set in a conversation that takes no answer is told so when it is set (`task_add`), or its turn's answer is dropped with the INFO a task of the ED's own gets when the turn acted by a tool. And the test case: answered as the director, or closed, at the next gate that touches Laura Gate.
+
+### A-544 🟢 [the AI runtime, its log] pending, low — The line at a notice's dispatch says the notice runs the model and that nothing it answers is sent, before its node decides
+
+**Found 2026-12-22 in 0.1.226's gate, whose tool read that line as proof of a turn; read in the code.**
+
+- **In the code:** `kept_notice` (crates/fluxbee_ai_sdk/src/runtime.rs) logs INFO *"a notice to a confirmed ED's conscious: it runs the model, so the ED notes what matters, and nothing it answers is sent"* as it hands a notice that may run to a worker. The worker then asks the node's `screen` (`process_one`), which keeps a copy another ED of the legal entity wrote with no turn (0.1.226, A-530), or takes a passed case's contact's copy as their message, whose answer IS sent (0.1.213, decided 1 of layer 3). The line that proves a notice's turn is the one after its handler: *"a notice ran the model; its answer is never sent"*.
+- **Seen live:** in 0.1.226's gate each kept copy has both lines, the dispatch's and the node's *"… kept in its thread's history, it runs no turn"*, 0 s apart; the gate's first reading counted the first as a turn and gave 3 FAIL for it. The journals read again by the line after the handler: 0 turns.
+- **What it costs:** whoever reads a journal takes a copy that ran nothing for a model call. Nothing else.
+- **Fix:** the dispatch's line says what it does and claims no outcome (the notice goes to a worker; its node says whether it runs). Its doc comment with it (the docs do not quote the line). Small: on the working branch, with the next release.
+
 ### A-543 🔵 [the ED's cases, io.email] noted, not for now — After a pass on mail the contact holds two threads: their own with the introduction, and the new owner's first mail
 
 **Noted 2026-12-22 in A-530's talk. The operator: *"si, dejamos el mail propio como hoy, deja anotado el caso"*.**
@@ -1319,7 +1339,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** a connection whose credentials or hosts were changed by an upgrade, and then tried again twice in a row, cannot be taken back to its earlier values by `cd_rollback`. The way back is a `cd_upgrade` with those values, which Cloud holds. Nothing is lost.
 - **Ways:** leave it (the contract says it, docs/io-cloud-api.md §5.9); or a try again makes no version (its run recorded in the history alone), which changes what an upgrade's end writes; or the kept versions count contents, not tries. Not for now: to see whether Cloud meets it.
 - **Live as built with 0.1.225 (2026-12-22):** the gate's two tries each made version 2 of the same content (`current` 1 to 2, the history's last `upgraded`). Two in a row on one deployment and a `cd_rollback` after them were not exercised.
-- **Corrected 2026-12-22, writing Cloud's page:** this entry, the contract (§5.9), SY.deploy's doc, Archi's handbook and the ledger said three in a row, and so did I to the operator. Read again, `earlier_versions` takes `KEPT_VERSIONS` from the newest, the one it runs among them, and drops that one and those of its content: two tries leave none. Corrected in all five (branch `coa/a542-two-tries`); Cloud's page says two. Archi's handbook is SY.admin's text: on 8.x it says three until the next install.
+- **Corrected 2026-12-22, writing Cloud's page:** this entry, the contract (§5.9), SY.deploy's doc, Archi's handbook and the ledger said three in a row, and so did I to the operator. Read again, `earlier_versions` takes `KEPT_VERSIONS` from the newest, the one it runs among them, and drops that one and those of its content: two tries leave none. Corrected in all five (branch `coa/a542-two-tries`); Cloud's page says two. Archi's handbook is SY.admin's text: on 8.x it said three until the next install.
+- **The handbook's word live with 0.1.226 (2026-12-22):** the installed SY.admin holds "two in a row" once and "three in a row" nowhere (its binary's text counted on the motherbee, not run).
 - **Severity:** 🟢. A going back that is not offered; another order does it.
 
 ### A-541 ✅ LIVE 0.1.225 (2026-12-22) [the IO skeleton, SY.vault] — SY.vault's start makes every IO that waits for a fix try its login again
@@ -1479,7 +1500,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Ways:** identity refuses an ILK whose node's name passes 128, as it refuses a channel's; or the orchestrator refuses a managed node's name past 128 at `run_node`. The second guards every way in.
 - **Severity:** 🟢. Nobody makes such a name today.
 
-### A-530 🟡 [the ED's cases, the AI runtime] to talk, one point — A passed case's new owner writes to its contact twice: the pass and the introduction's copy run as two turns at once
+### A-530 ✅ LIVE 0.1.226 (2026-12-22) [the ED's cases, the AI runtime] — A passed case's new owner writes to its contact twice: the pass and the introduction's copy run as two turns at once
 
 **Found 2026-12-21 in 0.1.223's gate, read in the journal and the code after. Not of stage 4: the pass and the notice are as 0.1.213 built them.**
 
@@ -1509,6 +1530,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     - **Found while writing it, told to the operator and confirmed:** the refusal looks only at conversations by mail that take an answer. `case_write` writes only by the ED's mailbox today, so a person the case talks with on another channel (Slack) who asks for a mail is still written to; and a conversation that takes no answer (a machine's mail) leaves `case_write` the only way, as `case_tell`'s `not_in_case` already says. Narrower than the words decided. The operator (2026-12-22): *"ok, el rechazo solo por mail está bien, seguí"*.
     - One test changed for it: `writing_in_a_closed_case_opens_it_again` wrote by `case_write` to someone the case already had; it now checks that refusal and writes to someone new.
     - **The control on 0.1.225 (12:38Z to 12:44Z, `r226_gate.py control`, a contact nobody had seen):** the bug again, whole. The introduction's copy ran a notice's turn at Laura Sur 2 s after it; she opened two cases for one pass (one of them for Laura Gate, the copy's writer), sent four messages (two to her director, two to the contact, one of these by the address in the copy's head) and the contact got two mails of hers, each a thread of its own. After his answer to all, she answered once in that thread, and her answer, in copy at Laura Gate, ran a notice's turn there too.
+  - **LIVE 0.1.226 (2026-12-22), validated on 8.x** (`r226_gate.py pass`, 13:00:06Z to 13:06Z, the control's steps with another contact nobody had seen; lab/DEPLOYMENTS.md, 0.1.226):
+    - Laura Gate introduced Laura Sur in the contact's thread 12 s after his mail, with her in copy, and passed the case at 13:00:19Z. At Laura Sur the copy (13:00:23Z) was kept with no turn, the line naming its thread and its writer, Laura Gate's ILK. She opened ONE case for the pass and sent two messages, both at 13:00:30Z and by name: to her director and to the contact, who got one mail of hers (a thread of its own, A-543).
+    - He answered to all at 13:03:12Z; she answered in that thread in 13 s, with Laura Gate in copy. At Laura Gate that copy (13:03:19Z) was kept with no turn, its writer Laura Sur's ILK. After it the contact held one more mail of Laura Sur's and none of Laura Gate's.
+    - Both copies are in their threads' history at SY.storage (`ed_answer`, 13:00:23Z and 13:03:19Z). The contact's own answer, a `cc` copy at Laura Sur, ran as his message, as decided 1 of layer 3 says.
+    - **Before and after, the two journals read again (no model call):** on 0.1.225 two copies ran a notice's turn (one at each ED) and none was kept; on 0.1.226 none ran and two were kept. The control's two cases, four sends and two mails to the contact are one case, two sends and one mail.
+    - **Not seen live:** way 3's refusal. The model made no `case_write` to someone its case already talked with, so no `in_conversation` or `this_conversation` was answered in the run; it is the unit tests' (`case_write_opens_no_second_conversation_with_someone_of_the_case`).
+    - The gate's first reading gave 3 FAIL, the tool's: it took the runtime's line at a notice's dispatch for a turn (A-544).
 
 ### A-529 ✅ CLOSED BY DECISION (2026-12-22: the head stays with its addresses) [io.email, the ED's cases] — The mail's text carries its From/To/Cc lines, so the model writes addresses
 
