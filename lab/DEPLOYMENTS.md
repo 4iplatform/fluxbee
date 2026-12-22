@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.224** | 2026-12-21 | `9dc26aa7` | motherbee + spokes (core): every ED is born with its own mailbox at the installation's mail server (A-516 stage 2): `plain-ed` 7 with the blank `mailbox_name`, SY.admin's `ed_mailbox_status` / `ed_mailbox_make` / `ed_mailbox_delete`, hive.yaml's `ed_mailbox` section; each mailbox's IO named by its address (`IO.imap.<short id>.<local part>_<domain>@<hive>`, R8), so an ED holds as many customer's mailboxes as it has (`ONE_EMAIL_PER_ED` gone). By hand: hive.yaml's section on the motherbee; SY.admin's key registered on the mail service (VM 104) as `fluxbee-8x`. Nothing converts: the EDs born before keep running with no system mailbox | ✅ live, health clean on the four hives; gate 51 PASS, the smoke's 21 and the standing ED's 4: a birth before the key is registered, a birth with its mailbox, mail in and out, a name taken, the service stopped at a birth and its resume, three customer's mailboxes in one ED (one truly connected, each answering from itself), a removal. In pruebas, to stay: Laura Buzon (`ed2coxbmyx`, gate224b@ed.fluxbee.ai). Found: Archi cannot read `ed_mailbox_status` (A-532); a stale blank text (A-533) | the snapshots `pre-0-1-224` (each machine at 0.1.223, on fb-pve0012); the mail service's installation and hive.yaml's section came after them |
 | **0.1.223** | 2026-12-21 | `cc4b28db` | motherbee + spokes (core): the ICH revamp's stage 4, naming whom to write to (A-515): an open takes a person's ILK or `{address, register}` and the node refuses `not_registered` and `own_address`; a copy names a person by ILK and the IO skeleton finds its address; the ED's software reads no identifier, kept so by a guard in CI; a pass's contact is an ILK, a name and a medium. No stored data changes shape, nothing deleted | ✅ live, health clean on the four hives; gate 39 PASS, the smoke's 21 and the standing ED's 4: a person written to by name, an address written in the mail, a name two people hold, a case's person told again by name, a pass with its copy and the new owner's own mail. In pruebas, to stay: the legal entity's structure, Marta Ruiz and Raul Rumbo. Found: a pass's new owner writes to its contact twice (A-530); shown again: A-529 | the snapshots `pre-0-1-223` (each machine at 0.1.222, on fb-pve0012) |
 | **0.1.222** | 2026-12-20 | `a79d2466` | motherbee + spokes (core): the ICH revamp's stage 3, the message (A-515, A-513): a message says the connection's ICH and its writer by kind and name, no address and no route; the IO skeleton's index of conversations; the ED's conversations, answers and names alone; WF's `ich` (store's schema 10) | ✅ live, health clean on the four hives; gate 44 PASS and the standing ED's 4: the smoke node, the stopped node's read, the EDs' channels in identity, the thread with copies and its reminder (it left as an answer to the conversation's last mail), no address in any message's meta, a case of the shape before renewed by its person's next mail. Shown and not settled: the mail's text carries its From/To/Cc lines, so the model writes addresses (A-529) | the snapshots `pre-0-1-222` (each machine at 0.1.221, on fb-pve0012); not the package alone: 0.1.221 does not read a WF store at schema 10 nor a conversation kept in the new shape |
 | **0.1.221** | 2026-12-20 | `7cbb0974` | motherbee + spokes (core): a joined person's cases are told to the ED as that same person's (A-527), SY.identity says why it does not start when its database is missing and it may not create it (A-524), the factory reset leaves a legal entity to its tenant's step (A-526). No stored data changes. The first deploy with the hive's machines on fb-pve0012 (moved live the same evening, B-29) | ✅ live, health clean on the four hives; gate 17 PASS: the standing ED before, during and after, the smoke node, the stopped node's read, and A-527 live (after a merge the ED tells the person both of her cases, the one it had denied on 0.1.220 too). A-524 and A-526 not exercised (no database emptied, no reset run) | the snapshots `pre-0-1-221` (each machine at 0.1.220, on fb-pve0012), or `fluxbee=0.1.220` from the repo: nothing stored changed |
@@ -233,6 +234,121 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.224 — Every ED born with its system mailbox; an IO named by its address (A-516 stage 2)
+
+- **Date:** 2026-12-21 (2026-12-22 01:12Z; 22:12 ART) · **Previous version:** 0.1.223 · **Commit:** `9dc26aa7`.
+- **Scope:** motherbee and the three spokes (core): SY.deploy (the mailbox's steps, the nodes' names, the email
+  connections of an ED), SY.admin (three actions, hive.yaml's `ed_mailbox` section), the package format and
+  `plain-ed` 7, the conscious's `system_mailbox`, the docs. By hand, once: hive.yaml's `ed_mailbox` section on
+  the motherbee and SY.admin's key registered on the mail service of VM 104 (`fb-ed-mailbox installation add
+  fluxbee-8x <sha256>`). Nothing stored converts.
+- **Why:** the operator, on the stage's report (2026-12-21): *"si, arrancá con la release, dejá los EDs fijos
+  como están"*; after the reset, *"bueno, podes continuar? … por favor revisa todo porque cambie de modelo"*.
+  The design is [docs/ed-system-mailbox-v1.md](../docs/ed-system-mailbox-v1.md); the IO's name is the
+  operator's five answers of 2026-12-21 (FINDINGS A-516).
+- **What changed:**
+  - An executive's package names its system mailbox (`mailbox`: the blank and the node); `plain-ed` 7 takes
+    `mailbox_name` in place of `email`. At the order SY.deploy reads `ed_mailbox_status`; the first step of a
+    birth is `ed_mailbox_make` (the mail service makes the mailbox, its password goes to the tenant's vault
+    under `ed_mailbox:<short id>`, assigned to the mailbox's IO alone); a removal ends with
+    `ed_mailbox_delete`, and the address stays held.
+  - A node whose order carries its address is named by it: `IO.imap.<short id>.<local part>_<domain>@<hive>`,
+    in lowercase, each character a node's name does not take a `-`; a name past the 128 bytes identity holds
+    is `BLANK_INVALID`; two addresses of one ED that give one name are `ADDRESS_TAKEN`. Slack keeps
+    `IO.slack.<short id>`, one per ED.
+  - `ONE_EMAIL_PER_ED` is gone: an email connection runs again in an ED with another address; one removed and
+    added again takes back the IO of its own address.
+- **What it does to what was there (verified in the code before the deploy):** the EDs born with `plain-ed` 6
+  (the standing ED `ed5dkxmyfu`, Laura Gate, Laura Sur, and the Cloud developer's Pepita `ed43wbbwzu`) keep
+  running, are read and can be removed. SY.deploy no longer reads `plain-ed` 6 (no `mailbox`, an `email`
+  blank), so an upgrade on their own version or a going back answers `SOURCE_NOT_FOUND`, and each start of
+  SY.deploy logs two ERROR lines for that copy. Their email connections keep the old name
+  (`IO.imap.<short id>`), so an order in place on one that changes something is refused (`a version keeps each
+  role's node`): it is removed and added again, and then takes the new name. None of it was exercised on the
+  standing EDs, which stay as they are (the operator).
+- **Verified before:** on fb-build clippy (root and IO) and every Rust test on `b73ddd34` (one failure of 97
+  in SY.deploy, a test whose repeated order met `CREDENTIAL_IN_USE` first: fixed in the test), SY.deploy's 97
+  again on `b5c13875`; GitHub CI green on `9dc26aa7` (cargo-test root and nodes/io, catalog-parity, guards),
+  which holds the same code as `b5c13875`. The run before had failed posture-guards on the IO's name
+  (`IO.mailbox.<short id>`, mine, against R8): redone as the operator's five answers.
+- **Build:** 00:45:14Z to 01:03:58Z, 18 min 44 s, `fluxbee_0.1.224_amd64.deb` 260,458,490 bytes; published in
+  8 s at 01:12:05Z (the session was reset in between).
+- **The deploy:** `ops deploy 0.1.224 --snapshot pre-0-1-224 --drop pre-0-1-223`, from 01:12:55Z, 188 s in all
+  (0.1.223: 165 s): the snapshots 34.0 s (32.7), apt install on the motherbee 77.9 s (50.9), the motherbee's
+  admin on the version 25.8 s (25.2), the spokes answering 8.4 s (10.1). `update_installation` answered in
+  9.9 s (partial), then: the motherbee on target at +4.3 s, egress1 +18.3 s, ingress1 +22.6 s, worker1
+  +26.8 s. Core `867c7a48edc9d870`, installation file v7.
+- **The slow phase:** apt on the motherbee, 27 s over 0.1.223's, in each of its parts: 34 s before apt's
+  transaction began (20 s then: the index and the 260 MB download), the transaction 33 s (25 s), 11 s after it
+  (5.6 s). Every part slower points at the motherbee's disk at that moment, not at one step. No race seen.
+- **The timeline, read after:** the restarts' own noise, as in 0.1.223. Two ERROR lines, expected (above), at
+  01:14:55Z, SY.deploy's start: `a package copy does not read; it is left out package=plain-ed version=6` and
+  `SY.deploy holds no copy of a version a deployment's record holds`.
+- **After it:** the four hives on 0.1.224, `failed=0` on each, again after the gate; the edge's certificate and
+  the web exposure as before.
+- **The gate (51 PASS, 0 FAIL; the smoke's 21 and the standing ED's 4), `scratchpad/gate-tools/r224_gate.py`:**
+  - The standing ED (ed5dkxmyfu): its two nodes on 0.1.224 with new processes (01:15:07Z and 01:15:09Z), the
+    mailbox connected; the mail sent during the install (01:13:50Z) answered once, two seconds later, before
+    its restart; a mail after it answered in 19.1 s.
+  - The smoke (21, `r220_gate.py nodes stopped records`): a throwaway node launched in 4.08 s, its status in
+    1.26 s, retired in 1.42 s, purged in 1.40 s; the standing stopped node stopped in 1.80 s and read while
+    stopped in 1.32 s; each ED's channels are its IO nodes', as before the deploy.
+  - The configuration (1, `config`): hive.yaml's `ed_mailbox` section appended on the motherbee (the lab's
+    mail server, `http://10.10.10.70:8790`, `ed.fluxbee.ai`, the lab's fingerprint); SY.admin reads it at each
+    call, no restart.
+  - Before the key is registered (4, `unregistered`, `sha`): Gate Buzon's order is accepted in 1.05 s and
+    fails at its first step in 2.7 s with `MAILBOX_KEY_NOT_REGISTERED`, whose detail names the SHA-256 to
+    register and the command; no person was made. The same SHA-256 is in SY.admin's journal.
+  - The birth (9, `register`, `birth`): the installation registered on VM 104 and the service restarted; the
+    same order again resumes the failed birth: active 11.7 s after it, `ed7uxgusng`, its IO
+    `IO.imap.ed7uxgusng.gate224_ed.fluxbee.ai@worker1` connected 1.5 s later; the ED's one email channel is
+    that node's; `gate224@ed.fluxbee.ai` is its identifier; the service holds the mailbox for `fluxbee-8x`;
+    the key `ed_mailbox:ed7uxgusng` holds a value in the tenant's vault.
+  - Mail (2, `mail`): rumbo77@lab.test writes to gate224@ed.fluxbee.ai; the answer comes from that address in
+    under 10 s.
+  - A name taken (5, `taken`): the same name again is `ADDRESS_TAKEN` at once (0.80 s); a name the mail server
+    holds by hand is accepted and fails at its first step in 2.5 s with `MAILBOX_TAKEN`, no person made,
+    removed in 1.3 s, the server's own mailbox untouched.
+  - The service stopped (6, `down`): Laura Buzon's order is accepted (0.78 s) and fails at its first step
+    after its four tries, 46.9 s, with `MAILBOX_SERVICE_UNAVAILABLE`, nothing made; the service started, the
+    same order resumes it: active 6.1 s later (59.7 s in all), its IO
+    `IO.imap.ed2coxbmyx.gate224b_ed.fluxbee.ai@worker1` connected.
+  - Customer's mailboxes (9, `customers`): two email connections into Gate Buzon with no password, active in
+    11.2 s and 10.9 s, each IO waiting for its credential and named by its address:
+    `IO.imap.ed7uxgusng.ventas.gate224_lab.test@worker1` and, for `Soporte+Gate@lab.test`,
+    `IO.imap.ed7uxgusng.soporte-gate_lab.test@worker1`. Refused: `soporte-gate@lab.test` (`ADDRESS_TAKEN`, the
+    name the second holds), an address of 110 bytes (`BLANK_INVALID`), `GATE224@ed.fluxbee.ai`
+    (`ADDRESS_TAKEN`, its system mailbox).
+  - Two mailboxes at work in one ED (6, `second`): the mailbox ventas.gate224@lab.test made on the lab's
+    server and its password put under the reserved key (never printed); its IO logged in by itself 3.8 s after
+    the put; the ED holds two email channels, one per connected mailbox, and both addresses as identifiers. A
+    mail to each is answered from that address: the customer's in 6.7 s, the system's in 14.3 s.
+  - The removal (8, `removal`): `cd_remove` of the grouping takes its three deployments, the connections
+    first; removed in 7.5 s, 8.8 s and 10.0 s; the service deleted the mailbox and holds the address
+    (`held`); the three IOs are gone.
+  - The one that stays (1): a mail to gate224b@ed.fluxbee.ai answered from it in 8.4 s.
+- **What the gate found:**
+  - **A-532:** Archi cannot read `ed_mailbox_status`. The action is Archi's by the mesh, but Archi's tools
+    reach SY.admin by path, and the action has none (`unsupported SCMD path: GET /ed-mailbox/status`). Every
+    other read of Archi's has its route. The operator's way to the key's SHA-256 was the failed birth's detail
+    and SY.admin's journal. Pending, a small fix.
+  - **A-533:** `email-imap` 2's `address` blank still says the address is "the ED's email". Pending, low.
+- **Left in pruebas, to stay:** Laura Buzon (`ed2coxbmyx`, `ilk:3cf176b9-f87a-4d00-8f57-45d0b9abfd0f`,
+  deployment `dp6kzjekn7`), with gate224b@ed.fluxbee.ai: the standing ED with a system mailbox. Gate Buzon
+  (`ed7uxgusng`) removed, its records and marked ILKs kept, its address held on the service; Gate Tomada
+  (`ed4nuvo6dc`) failed and removed, no person. The vault keys `ed_mailbox:ed7uxgusng`, `gate224-ventas` and
+  `gate224-soporte` stay, as every secret does.
+- **Left on the infra:** hive.yaml's `ed_mailbox` section on the motherbee; the installation `fluxbee-8x` on
+  the mail service of VM 104 (SHA-256 `d97d3c78…c05d9e`), with gate224b@ed.fluxbee.ai active and
+  gate224@ed.fluxbee.ai held.
+- **Deleted after the gate:** the by-hand mailbox gate224held@ed.fluxbee.ai and the test mailbox
+  ventas.gate224@lab.test on the mail server; the motherbee's `hive.yaml.pre-0-1-224`.
+- **Not exercised:** an upgrade, a going back or an order in place on an ED or a connection born before this
+  release (read in the code only, above); a make cut between the service and the vault (the design's open
+  edge, §6); a domain changed in hive.yaml (`MAILBOX_DOMAIN_CHANGED`); the service's other refusals
+  (`MAILBOX_NAME_INVALID`, `MAILBOX_NOT_YOURS`); Slack beside a system mailbox; an ED that writes first with
+  two mailboxes (which one it writes from).
 
 ## 0.1.223 — The ICH revamp's stage 4: naming whom to write to (A-515)
 

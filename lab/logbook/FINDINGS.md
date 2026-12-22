@@ -76,8 +76,10 @@ no change required
   2026-12-21: docs/ed-system-mailbox-v1.md (a service of ours on the one mail server, SY.admin makes the
   mailbox at the birth). STAGE 1 BUILT 2026-12-21: the service `fb-ed-mailbox`, package
   `fluxbee-ed-mailbox`, running on the mail server (VM 104), serving no installation yet. STAGE 2 (the
-  release: SY.admin, SY.deploy, plain-ed 7) BUILT 2026-12-21 on branch `coa/ed-mailbox-birth` (record's §8),
-  its release 0.1.224 and gate on 8.x next. Pepita (ed43wbbwzu, plain-ed 6, no mailbox) waits (medium).
+  release: SY.admin, SY.deploy, plain-ed 7) LIVE in 0.1.224 (2026-12-22 01:12Z, gate 51 PASS): each
+  mailbox's IO named by its address, an ED holds as many customer's mailboxes as it has. The EDs born
+  before keep running with no system mailbox; Pepita (ed43wbbwzu, plain-ed 6) is made again by its owner,
+  the Cloud developer. Found by the gate: A-532, A-533. Next, each a talk: the IO.email.server, B-19.
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -103,6 +105,12 @@ no change required
   `handler_node` in its shared memory (`copy_bytes_with_len`, sy_identity.rs), while the router takes
   names of 256 and a channel's node past 128 is refused. Found 2026-12-21 while naming a mailbox's IO
   by its address (A-516), where SY.deploy now refuses a name past 128. Pending, low.
+- A-532 🟡 Archi cannot read `ed_mailbox_status`: the action is Archi's by the mesh and has no path, and
+  Archi's tools reach SY.admin by path alone (`unsupported SCMD path`); every other read of Archi's has
+  its route. Found in 0.1.224's gate. Pending, a small fix: its route and Archi's translation.
+- A-533 🟢 `email-imap` 2's `address` blank says the address is "the ED's email", which since A-515 and
+  A-516 it is not (the ED's email is its system mailbox). Found in 0.1.224's gate. Pending, low: the
+  text of the package's next version.
 - A-529 🔵 The mail's text carries its From/To/Cc lines, so the model writes addresses in what it
   writes itself (a case's subject, a mail). The operator's to decide: keep (my recommendation:
   three things lean on those lines) or names alone. Not blocking.
@@ -1278,6 +1286,25 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-533 🟢 [the package email-imap] pending — The `address` blank still calls a connection's address "the ED's email"
+
+**Found 2026-12-22 in 0.1.224's gate, read in the package.**
+
+- **In the package:** `packaging/solutions/email-imap/2.json`, the blank `address`: *"The mailbox's address: the ED's email, which no one else in the installation may hold."* Fluxbee Cloud reads a blank's description from the catalog.
+- **What is true since A-515 and A-516:** the ED's email is its system mailbox's address, made at its birth; a connection's address is a customer's mailbox the ED also reads and answers from, one of as many as it has. That no other deployment may hold it stays true (`ADDRESS_TAKEN`).
+- **Way:** the text of the package's next version (a version's content does not change once deployments hold it).
+- **Severity:** 🟢. A text, read by Fluxbee Cloud's developer.
+
+### A-532 🟡 [SY.admin, Archi] pending, a small fix — Archi cannot read `ed_mailbox_status`: the action has no path, and Archi's tools reach SY.admin by path alone
+
+**Found 2026-12-22 in 0.1.224's gate (seen live), read in the code after.**
+
+- **Seen live:** asked for the mail server's status, Archi read the action's help (`GET /admin/actions/ed_mailbox_status`, which says the callers are *"the operator's Archi; SY.deploy at an executive's order. There is no HTTP route"*), tried `GET /ed-mailbox/status` and got `protocol error: unsupported system get path: unsupported SCMD path: GET /ed-mailbox/status`. It answered that it could not call it and described the fields from the help.
+- **In the code:** `ed_mailbox_status` is an internal action with `MeshAccess::Archi` (src/bin/sy_admin.rs), so SY.admin would take it from Archi. But Archi's read tool, `fluxbee_system_get`, turns a path into an action in `translate_scmd` (src/bin/sy_architect.rs), and no path names this one; the catalog gives it no path pattern and no example either. Every other read that is Archi's (`get_legal_entity`, `list_exposures`, a deployment's reads) has an HTTP route, its pattern in the catalog and its row in `translate_scmd`. This one is the outlier: stage 2 (mine) gave it mesh access and no route.
+- **What it costs:** the operator cannot ask Archi whether the mail server is configured, reachable and authorized, nor for the key's SHA-256 to register. On 8.x the SHA-256 came from the failed birth's detail (`MAILBOX_KEY_NOT_REGISTERED` names it and the command) and from SY.admin's journal. Births, removals and SY.deploy's own read are not touched.
+- **Way, as its peers:** a read route `GET /ed-mailbox/status` in SY.admin (the operator's API and Archi's), its pattern and example in the catalog, its row in `translate_scmd`, a line in Archi's handbook; the two writes stay SY.deploy's alone, with no route.
+- **Severity:** 🟡. The feature works; the operator's read of it does not reach Archi, which is the operator's interface.
+
 ### A-531 🟢 [SY.identity, its shared memory] pending — A node's name past 128 bytes is cut without a word in an ILK's entry
 
 **Found 2026-12-21 while naming a mailbox's IO by its address (A-516); verified in the code, not seen live.**
@@ -1462,6 +1489,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
 ### A-516 🔵 [SY.deploy, the mail server] decided 2026-12-19, to design after the ICH revamp — Every ED is born with a system mailbox
+
+**Stage 2 LIVE in 0.1.224 (2026-12-22 01:12Z; commit `9dc26aa7`; lab/DEPLOYMENTS.md).** Gate 51 PASS, 0 FAIL on 8.x: a birth before SY.admin's key is registered (`MAILBOX_KEY_NOT_REGISTERED` at the first step, nothing made, the same order resumes it once registered); a birth with its mailbox in 11.7 s, its IO `IO.imap.<short id>.gate224_ed.fluxbee.ai@worker1` connected; mail in and out by that address; a name taken (`ADDRESS_TAKEN`, `MAILBOX_TAKEN`); the service stopped at a birth (failed after its tries in 46.9 s, resumed by the same order); three customer's mailboxes in one ED, one truly connected, each answering from itself; a removal (the mailbox deleted, its address held). By hand on 8.x: hive.yaml's `ed_mailbox` section on the motherbee and the installation `fluxbee-8x` registered on VM 104's service. In pruebas stays Laura Buzon (`ed2coxbmyx`, gate224b@ed.fluxbee.ai), the standing ED with a system mailbox. The EDs born before (the three standing ones, Pepita) keep running with no system mailbox: SY.deploy no longer reads `plain-ed` 6 (no upgrade on its version, no going back; two ERROR lines per start), and their email connections keep the old name `IO.imap.<short id>`, so an order in place that changes one is refused and it is removed and added again (read in the code, not exercised on them: the operator left them as they are). The gate found A-532 (Archi cannot read `ed_mailbox_status`) and A-533 (a stale blank text).
 
 **Stage 1 (the service) BUILT 2026-12-21** (commits ac2662eb, 487f6b46, 08e5e232, 487ce014 on `daily_onworking_coa`; GitHub CI green on each; the record's §7). `platform/ed-mailbox/`: `fb-ed-mailbox`, a member of the root workspace, packaged by its own `build-deb.sh` as `fluxbee-ed-mailbox` and published in the same apt repo (fb-build, 192.168.8.241:8900); `fb-ed-mailbox init <listen> <domain>` writes the server's configuration once. On VM 104: installed by apt (its `fluxbee.list` source), active on 10.10.10.70:8790; two firewall rules added there (in: 8790 from the motherbee 10.10.10.10 alone; out: the apt repo's 8900), also in `scratchpad/gate-tools/fb-mail-domain.sh`. Checked from the motherbee with two throwaway installations, 16 of 16 as expected: no key or a wrong one 401; make, make again `TAKEN`, a mailbox made by hand `TAKEN`, `postmaster` `RESERVED`, a bad body `INVALID_REQUEST`; IMAP login with the new password; the other installation lists none and gets `NOT_YOURS`; delete, IMAP refused, the address held (`TAKEN` for the other, made again by its own); `NOT_FOUND`. The users file kept its owner and mode, the Postfix map lost the address, the state file 0600. The test installations and their records were removed after: it serves none. Found on the way and fixed: the Rust workflow did not run for a change under `platform/` (08e5e232 adds it). Next: stage 2, 8.x's key registered with it.
 
