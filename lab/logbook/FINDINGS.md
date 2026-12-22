@@ -108,8 +108,9 @@ no change required
   frontdesk even when it names its node (the router asks the system rule there too), the rest as
   today; an ED's IO sends for the frontdesk too, only in a conversation of its own and only to a
   person in `registering`; in the turn where the door refuses, the frontdesk alone writes to the
-  person (the ED's answer of that turn is held). Open: the way back (how the ED goes on when the
-  frontdesk ends), a person who declines or never answers, the other statuses. Not coded.
+  person (the ED's answer of that turn is held); the way back is by the ED: the frontdesk tells the
+  conscious that asked, which runs a turn in the person's conversation and asks the action again.
+  Open: a person who declines or never answers, the other statuses. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1810,6 +1811,14 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **The frontdesk answers a chat turn with a `frontdesk_result` payload** (`status`, a code, `human_message`, `ilk_id`, `registration_status`; `build_frontdesk_result_for_conversation`), which the old IOs read; the skeleton IO sends a message's text. For the build: what the frontdesk sends an ED's IO is a message as an ED's.
   - **An IO gives identity no name of a stranger** it provisions (`ILK_PROVISION`, nodes/io/skeleton/src/inbound.rs); the message's writer name (`sender.name`) travels in the message. For the build: the name the frontdesk proposes to confirm comes from the conversation the door sends.
 - **Put to the operator (waiting), the way back:** (1) by the ED: the frontdesk, when it ends, tells the conscious that asked (registered, or not), a message the AI SDK takes as it takes a result that comes later: a turn in the person's conversation, whose answer goes to the person; the ED reads the person is registered, asks the action again and answers; the door keeps nothing; (2) by the door: the door answers `pending` and keeps the request; the frontdesk tells the door, which starts the instance then, its result reaching the person by the built path; the ED asks nothing again; the door's engine keeps held requests (and drops them when a registration never ends), and the order runs with what was asked days before, nobody looking at it again. In both the frontdesk says no last word: after it writes `complete` the next message to the person is the ED's. Mine: (1).
+
+**DECIDED by the operator (2026-12-22), the way back: by the ED.** Their words: *"si, la vuelta es por el ED, sigamos"*. The frontdesk, when it ends, tells the conscious that asked; the AI SDK takes it as it takes a result that comes later (a turn in the person's conversation, its answer to the person); the ED asks the action again. The door keeps nothing. The frontdesk says no last word.
+
+- **Read in the code for the next point, a person who does not register (2026-12-22, 0.1.226):**
+  - **The frontdesk's case has four states and no ending without a registration:** `collecting`, `awaiting_confirmation`, `completed`, `completed_error` (its prompt, nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs). A person who says no at the confirmation goes back to `collecting` and is asked which field to correct. Nothing ends a case by time.
+  - **By the rule decided,** a person in `registering` reaches no ED: everything they write goes to the frontdesk. Without an ending of its own, a person who will not register, or who writes about something else, never reaches an ED again.
+  - **Agents are pure responders; timers are the WFs'** (the operator's WF direction): the frontdesk has no timer of its own.
+- **Put to the operator (waiting), the endings:** (1) two endings, both on a message of the person, no timer: registered (`complete`, the ED told) and not registered: the person says no, or writes something that is not for the registration; the frontdesk writes the status back to `temporary` and tells the ED with that last message, and the ED answers it in the conversation; a person who never answers stays `registering` and nothing runs until they write, when one of the two endings follows; (2) a time limit too: after N hours the status goes back to `temporary` by a timer, a new piece (whose timer, and a transition nobody asked for). Mine: (1).
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
