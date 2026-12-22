@@ -101,8 +101,8 @@ no change required
   copy of the introduction reach her seconds apart and run as two turns at once, and the copy's turn (a
   notice, whose answer is never sent) writes by `case_write`. Found in 0.1.223's gate; of 0.1.213's
   build, not of stage 4. DECIDED 2026-12-22, in its talk: a copy of a mail written by another ED of the
-  same legal entity runs no turn and stays in its conversation's history. Not coded. Its way 3 is still
-  to talk.
+  same legal entity runs no turn and stays in its conversation's history; and `case_write` is refused
+  when the case already has a conversation with that person (`case_tell` is the way). Not coded.
 - A-543 🔵 After a pass on mail the contact holds two threads: their own, with the introduction, and the
   new owner's first mail. Decided 2026-12-22: it stays (the new owner writes first in a mail of its own,
   as on a channel of messages). Noted for the demo: one thread would take three changes (low).
@@ -1505,6 +1505,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - The same exposure is on the other side: the new owner's answers to the contact reach the ED that passed the case in copy, and each runs a turn there.
   - **DECIDED by the operator (2026-12-22):** way 1 in its wide form: a copy of a mail written by another ED of the same legal entity runs no turn, and stays in its conversation's history, as a `loop_bound` notice does. Their words: *"si, coincido, al menos en los casos que tenemos en vista ahora"*. Told with it: it also covers the other side (the new owner's answers in copy at the ED that passed the case) and saves those model calls; its cost is that the ED no longer notes such a mail as it comes, and reads it when someone writes in that conversation. Not coded. Still to talk, one at a time: way 3, in which thread a new owner writes first, and A-529.
   - **DECIDED by the operator (2026-12-22), the thread:** a new owner that writes first does it in a mail of its own, as today. Their words: *"si, dejamos el mail propio como hoy, deja anotado el caso"*. The case is noted as A-543.
+  - **DECIDED by the operator (2026-12-22), way 3:** `case_write` is refused, with nothing sent, when the case named already has a conversation with that person, and the refusal points to `case_tell`, as its card says. Their words: *"si, vamos con el rechazo de case_write, sigamos con A-529"*. Told with it: after way 1 it is no longer what stops the double mail, it keeps one conversation from splitting in two threads; it does not touch a new owner that writes first (the passed case holds its contact and no conversation with them yet); its limit, a person with two addresses whose case talks with one is not written to at the other for that case. Not coded. **A-530's talk is closed: ways 1 and 3 to build, the thread stays (A-543).**
 
 ### A-529 🔵 [io.email, the ED's cases] for stage 4 of the ICH revamp, with the copies — The mail's text carries its From/To/Cc lines, so the model writes addresses
 
