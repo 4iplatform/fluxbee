@@ -286,7 +286,12 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    20 and 40 s, then each minute); no time of the frontdesk's own. The same ending when it could not
    write `registering` or its model could not write the question. A cancel that fails does not stop the
    other two steps: the person's next message cancels by detail 2's rule.
-4. **A request with no person** (the ED asking on its own, from a task): nobody to register.
+4. **A request with no person. Decided 2026-12-22:** for an action with `requires_registration`, when the
+   request names no person, or one that is not a human person (another ED on the internal channel, an
+   agent) or that identity does not know, the door refuses with a code of its own, `PERSON_REQUIRED`,
+   and sends nothing to the frontdesk; the ED's answer of that turn goes out as always. A task's fire
+   carries the conversation the task was made in, with its person, so it goes the common way; a task
+   with no conversation asks nothing today (`no_conversation`).
 5. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
    told at its end.
 6. **The person checked is who writes in the conversation,** not a third person the order may be for.
