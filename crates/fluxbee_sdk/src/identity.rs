@@ -69,6 +69,10 @@ const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
 /// A person the frontdesk is registering (docs/registration-by-capability-v1.md §5.1).
 const SHM_REG_STATUS_REGISTERING: u8 = 3;
+/// The registration status of a person nobody registered yet, as an `IdentityIlkOption` names it.
+pub const REGISTRATION_STATUS_TEMPORARY: &str = "temporary";
+/// The registration status of a person the frontdesk is registering.
+pub const REGISTRATION_STATUS_REGISTERING: &str = "registering";
 
 /// The scope of an identifier the whole installation answers for: an ED's own, and the verified
 /// email of a Fluxbee Cloud account (docs/ich-and-identifiers-v1.md §3.2). Any other scope is a
@@ -2136,10 +2140,10 @@ fn tenant_status_from_shm(value: u8) -> String {
 
 fn registration_status_from_shm(value: u8) -> String {
     match value {
-        SHM_REG_STATUS_TEMPORARY => "temporary",
+        SHM_REG_STATUS_TEMPORARY => REGISTRATION_STATUS_TEMPORARY,
         SHM_REG_STATUS_PARTIAL => "partial",
         SHM_REG_STATUS_COMPLETE => "complete",
-        SHM_REG_STATUS_REGISTERING => "registering",
+        SHM_REG_STATUS_REGISTERING => REGISTRATION_STATUS_REGISTERING,
         _ => "unknown",
     }
     .to_string()

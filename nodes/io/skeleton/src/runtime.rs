@@ -10,7 +10,9 @@ use fluxbee_sdk::control_rules::{
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
 };
 use fluxbee_sdk::delivery::Undelivered;
-use fluxbee_sdk::identity::{identifier_to_write_to, identifiers_of_from_hive_id, stable_ich_id};
+use fluxbee_sdk::identity::{
+    find_ilk_by_id_from_hive_id, identifier_to_write_to, identifiers_of_from_hive_id, stable_ich_id,
+};
 use fluxbee_sdk::managed_node::managed_node_instance_dir_with_root;
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
@@ -24,7 +26,7 @@ use fluxbee_sdk::{
     RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
 };
 use serde_json::{json, Map, Value};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 use tracing_subscriber::EnvFilter;
 
 use crate::channel::Channel;
@@ -41,7 +43,9 @@ use crate::open::{
     MSG_CONVERSATION_OPEN_RESPONSE, OWN_ADDRESS,
 };
 use crate::outbound::{
-    error_of, is_for_the_channel, outbound_of, send_through, NotSent, Refusal, Work, SEND_DEADLINE,
+    error_of, frontdesk_leave, is_for_the_channel, not_registering, outbound_of, send_through,
+    settled_leave, Asker, Leave, NotSent, Refusal, Work, REGISTERING_LOOK, REGISTERING_WAIT,
+    SEND_DEADLINE,
 };
 use crate::sent::SentAction;
 use crate::settings::Settings;
@@ -58,6 +62,9 @@ const REQUEST_REPLY_WAIT: Duration = Duration::from_secs(25);
 const ROUTER_RETRY: Duration = Duration::from_secs(2);
 /// How many messages for the channel wait for the send worker.
 const OUTBOUND_QUEUE: usize = 1_024;
+/// How many messages of the frontdesk wait at once for this hive's copy of identity
+/// (`hold_for_the_copy`).
+const WAITING_FOR_THE_COPY: usize = 64;
 
 /// The send worker's queue, as the loops fill it. What is queued is in hand until it is done.
 #[derive(Clone)]
@@ -563,10 +570,8 @@ fn connection_state(code: &str) -> bool {
 
 /// The outbound lane: messages for the channel, queued for the send worker. One from a node this IO
 /// does not send for is answered `NOT_TAKEN` `not_allowed` here, so it never takes a place in the
-/// queue (stage 2 §5). A message this IO sent that its agent did not run goes again (row 9, FINDINGS
-/// A-454); any other error that answers one is told to its writer with row 9's notice, and only its
-/// code is logged (FINDINGS A-452). While the channel does not run, each message is answered with the
-/// reason; with the queue full, or the node stopping, `node_busy`.
+/// queue (stage 2 §5). The frontdesk's goes only to a person it is registering, and waits for this
+/// hive's copy of identity to say so (`hold_for_the_copy`). The rest is `take_outbound`'s.
 async fn outbound_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -575,39 +580,148 @@ async fn outbound_loop<C: Channel>(
     queue: Queue,
 ) {
     let node = control.settings.node_name.clone();
+    let waiting = Arc::new(Semaphore::new(WAITING_FOR_THE_COPY));
     while let Some(msg) = lane.recv().await {
         if !is_for_the_channel(&msg) {
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "a notice or a reply on the outbound lane: not answered");
             continue;
         }
-        if let Some(refusal) = control.sender_refusal(&msg) {
-            refuse_sender(&dispatcher, &node, &msg, &refusal).await;
-            continue;
-        }
-        if Undelivered::of(&msg).is_some_and(|word| hear(&word, &node, &inbound, &queue)) {
-            continue;
-        }
-        if let Some(error) = error_of(&msg) {
-            if let Some(action) = inbound.0.failed(&msg, &error) {
-                let from = msg.routing.src_l2_name.as_deref().unwrap_or_default();
-                let what = format!("was answered with an error: {} ({from})", error.code);
-                act(
-                    action,
-                    &what,
-                    &msg.routing.trace_id,
-                    &node,
-                    &inbound,
-                    &queue,
-                );
+        match control.who_asks(&msg) {
+            Err(refusal) => {
+                refuse_sender(&dispatcher, &node, &msg, &refusal).await;
                 continue;
             }
+            Ok(Asker::DstNode) => {}
+            Ok(Asker::Frontdesk) => {
+                let hive = inbound.0.hive();
+                match frontdesk_leave(&msg, &node, |person| registration_status(hive, person)) {
+                    Leave::Goes => {}
+                    Leave::Refused(refusal) => {
+                        refuse_frontdesk(&dispatcher, &node, &msg, &refusal).await;
+                        continue;
+                    }
+                    Leave::NotYet => {
+                        let onward = Onward {
+                            control: Arc::clone(&control),
+                            dispatcher: Arc::clone(&dispatcher),
+                            inbound: inbound.clone(),
+                            queue: queue.clone(),
+                        };
+                        hold_for_the_copy(onward, msg, &waiting).await;
+                        continue;
+                    }
+                }
+            }
         }
-        if let Some(why) = not_running(&control) {
-            refuse(&dispatcher, &msg, why.reason, why.retryable, &why.detail).await;
-        } else if let Err(Work::Message(msg)) = queue.take(Work::Message(msg)) {
-            refuse(&dispatcher, &msg, "node_busy", true, &no_room(&node)).await;
+        take_outbound(&control, &dispatcher, &node, &inbound, &queue, msg).await;
+    }
+}
+
+/// Takes `msg`, a message for the channel whose sender this IO sends for. A message this IO sent
+/// that its agent did not run goes again (row 9, FINDINGS A-454); any other error that answers one
+/// is told to its writer with row 9's notice, and only its code is logged (FINDINGS A-452). While
+/// the channel does not run, the message is answered with the reason; with the queue full, or the
+/// node stopping, `node_busy`. Otherwise it is queued for the send worker.
+async fn take_outbound<C: Channel>(
+    control: &Control<C>,
+    dispatcher: &RouterDispatcher,
+    node: &str,
+    inbound: &InboundHandle,
+    queue: &Queue,
+    msg: Message,
+) {
+    if Undelivered::of(&msg).is_some_and(|word| hear(&word, node, inbound, queue)) {
+        return;
+    }
+    if let Some(error) = error_of(&msg) {
+        if let Some(action) = inbound.0.failed(&msg, &error) {
+            let from = msg.routing.src_l2_name.as_deref().unwrap_or_default();
+            let what = format!("was answered with an error: {} ({from})", error.code);
+            act(action, &what, &msg.routing.trace_id, node, inbound, queue);
+            return;
         }
     }
+    if let Some(why) = not_running(control) {
+        refuse(dispatcher, &msg, why.reason, why.retryable, &why.detail).await;
+    } else if let Err(Work::Message(msg)) = queue.take(Work::Message(msg)) {
+        refuse(dispatcher, &msg, "node_busy", true, &no_room(node)).await;
+    }
+}
+
+/// The registration status of `person` in this hive's copy of identity, as its shared memory names
+/// it; `None` when the copy holds no such person, or could not be read.
+fn registration_status(hive: &str, person: &str) -> Option<String> {
+    find_ilk_by_id_from_hive_id(hive, person)
+        .ok()
+        .flatten()
+        .map(|ilk| ilk.registration_status)
+}
+
+/// What `hold_for_the_copy`'s task goes on with.
+struct Onward<C> {
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    inbound: InboundHandle,
+    queue: Queue,
+}
+
+/// Holds `msg`, a message of the frontdesk, while this hive's copy of identity catches up with the
+/// status the frontdesk wrote on the motherbee (docs/registration-by-capability-v1.md §5.3; the
+/// operator, 2026-12-22: *"el IO espera a su copia"*). It waits on a task of its own, so no other
+/// send waits for it, and it is in hand until it is done:
+///
+/// - the copy says `registering` within `REGISTERING_WAIT`: it goes on as any message
+///   (`take_outbound`);
+/// - it does not, or says the person is registered: refused, `not_allowed`;
+/// - the node stops meanwhile, or `WAITING_FOR_THE_COPY` messages already wait: `node_busy`, to be
+///   sent again.
+async fn hold_for_the_copy<C: Channel>(with: Onward<C>, msg: Message, waiting: &Arc<Semaphore>) {
+    let node = with.control.settings.node_name.clone();
+    let place = Arc::clone(waiting).try_acquire_owned().ok();
+    let in_hand = with.queue.stop.take();
+    let (Some(place), Some(in_hand)) = (place, in_hand) else {
+        let detail = format!(
+            "{node} is stopping, or holds {WAITING_FOR_THE_COPY} messages of the frontdesk that \
+             wait for identity; send it again later"
+        );
+        refuse(&with.dispatcher, &msg, "node_busy", true, &detail).await;
+        return;
+    };
+    tracing::info!(node_name = %node, trace_id = %msg.routing.trace_id,
+        "a message of the frontdesk waits for identity's copy to say its person is registering");
+    tokio::spawn(async move {
+        let (_place, _in_hand) = (place, in_hand);
+        let Onward {
+            control,
+            dispatcher,
+            inbound,
+            queue,
+        } = with;
+        let hive = inbound.0.hive().to_string();
+        let started = Instant::now();
+        let read = || frontdesk_leave(&msg, &node, |person| registration_status(&hive, person));
+        let leave = tokio::select! {
+            leave = settled_leave(read, REGISTERING_LOOK, REGISTERING_WAIT) => leave,
+            () = queue.stop.begun() => {
+                refuse(&dispatcher, &msg, "node_busy", true, &no_room(&node)).await;
+                return;
+            }
+        };
+        let waited_ms = started.elapsed().as_millis();
+        match leave {
+            Leave::Goes => {
+                tracing::info!(node_name = %node, trace_id = %msg.routing.trace_id, waited_ms,
+                    "identity's copy says the person is registering: the frontdesk's message goes on");
+                take_outbound(&control, &dispatcher, &node, &inbound, &queue, msg).await;
+            }
+            Leave::NotYet => {
+                refuse_frontdesk(&dispatcher, &node, &msg, &not_registering(&node)).await;
+            }
+            Leave::Refused(refusal) => {
+                refuse_frontdesk(&dispatcher, &node, &msg, &refusal).await;
+            }
+        }
+    });
 }
 
 /// The send worker: one thing at a time, in the order they came. Past the time of the node's stop,
@@ -642,18 +756,34 @@ impl<C: Channel> Sends<C> {
     /// Does `work` through the running instance. A message that is not sent is answered `NOT_TAKEN`
     /// with the reason, and whether it may go later: its sender, which keeps it, then sends it again
     /// (FINDINGS A-459). A writer's notice that is not sent is logged. A message's sender is checked
-    /// again, since the config may change while it waits.
+    /// again, since the config may change while it waits; and the frontdesk's person, since their
+    /// registration may end: what the copy says now decides, with no more wait.
     async fn run(&self, work: &Work) {
         let control = &self.control;
         let dispatcher = &self.dispatcher;
         let node = control.settings.node_name.as_str();
         match work {
-            Work::Message(msg) => {
-                if let Some(refusal) = control.sender_refusal(msg) {
+            Work::Message(msg) => match control.who_asks(msg) {
+                Err(refusal) => {
                     refuse_sender(dispatcher, node, msg, &refusal).await;
                     return;
                 }
-            }
+                Ok(Asker::DstNode) => {}
+                Ok(Asker::Frontdesk) => {
+                    let hive = self.inbound.0.hive();
+                    let refusal = match frontdesk_leave(msg, node, |person| {
+                        registration_status(hive, person)
+                    }) {
+                        Leave::Goes => None,
+                        Leave::NotYet => Some(not_registering(node)),
+                        Leave::Refused(refusal) => Some(refusal),
+                    };
+                    if let Some(refusal) = refusal {
+                        refuse_frontdesk(dispatcher, node, msg, &refusal).await;
+                        return;
+                    }
+                }
+            },
             Work::Open(request) => {
                 if let Some(refusal) = control.sender_refusal(&request.msg) {
                     tracing::warn!(node_name = %node, detail = %refusal.detail, "CONVERSATION_OPEN refused");
@@ -861,6 +991,19 @@ async fn refuse_sender(
 ) {
     tracing::warn!(node_name = %node, trace_id = %msg.routing.trace_id, detail = %refusal.detail,
         "a message for the channel from a node this IO does not send for: refused");
+    refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
+}
+
+/// Answers `msg`, a message of the frontdesk, `NOT_TAKEN` `not_allowed`: it is not let out
+/// (docs/registration-by-capability-v1.md §5.3). A WARN names the trace and why, never the text.
+async fn refuse_frontdesk(
+    dispatcher: &RouterDispatcher,
+    node: &str,
+    msg: &Message,
+    refusal: &Refusal,
+) {
+    tracing::warn!(node_name = %node, trace_id = %msg.routing.trace_id, detail = %refusal.detail,
+        "a message of the frontdesk is not let out: refused");
     refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
 }
 

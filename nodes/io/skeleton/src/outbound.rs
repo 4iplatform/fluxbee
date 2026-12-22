@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use fluxbee_sdk::blob::{BlobToolkit, ResolveRetryConfig};
+use fluxbee_sdk::identity::{REGISTRATION_STATUS_REGISTERING, REGISTRATION_STATUS_TEMPORARY};
 use fluxbee_sdk::payload::TextV1Payload;
 use fluxbee_sdk::protocol::Message;
 use fluxbee_sdk::rpc::may_answer_not_taken;
@@ -129,6 +130,143 @@ pub(crate) fn may_make_it_send(
             "not_allowed",
             format!("{node} has no io.dst_node: it sends for no node"),
         )),
+    }
+}
+
+/// The frontdesk: the one node, besides an IO's `io.dst_node`, that makes the IO send, and only an
+/// answer to a person it is registering (docs/registration-by-capability-v1.md §5.3). There is one,
+/// the motherbee's, so its name is fixed here as identity's is (`inbound`'s `IDENTITY_TARGET`) and
+/// read in no file and no config. It is compared with the name the router stamps on a message that
+/// asks the IO to send, and it is never a destination: an IO sends what arrives to its `io.dst_node`,
+/// and the router alone takes a registering person's message to the frontdesk (the operator,
+/// 2026-12-22: *"el nombre fijo solo para dejar salir"*).
+pub(crate) const FRONTDESK: &str = "SY.frontdesk.gov@motherbee";
+
+/// How long a frontdesk's message waits for this hive's copy of identity to say its person is
+/// `registering`: the frontdesk writes the status on the motherbee, and its message can reach the IO
+/// before the status reaches the IO's hive (§5.3; the operator: *"el IO espera a su copia"*).
+pub(crate) const REGISTERING_WAIT: Duration = Duration::from_secs(10);
+/// How often the copy is read again meanwhile.
+pub(crate) const REGISTERING_LOOK: Duration = Duration::from_millis(250);
+
+/// Who asks the IO to send a message for its channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// The node its config names as `io.dst_node`.
+    DstNode,
+    /// The frontdesk: its message goes only by `frontdesk_leave`.
+    Frontdesk,
+}
+
+/// Who asks the IO `node` to send `msg`, a message for its channel: its `io.dst_node`
+/// (`may_make_it_send`), or the frontdesk. Any other node is refused as it ever was. Opening a
+/// conversation stays the `io.dst_node`'s alone: `may_make_it_send` is its rule.
+pub(crate) fn who_asks(
+    msg: &Message,
+    node: &str,
+    dst_node: Option<&str>,
+) -> Result<Asker, Refusal> {
+    match may_make_it_send(msg, node, dst_node) {
+        Ok(()) => Ok(Asker::DstNode),
+        Err(_) if msg.routing.src_l2_name.as_deref() == Some(FRONTDESK) => Ok(Asker::Frontdesk),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// What the IO says of a message the frontdesk asks it to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Leave {
+    /// The person it names is `registering`: it goes.
+    Goes,
+    /// This hive's copy of identity does not say so yet: it may be behind the frontdesk's write.
+    NotYet,
+    /// It does not go.
+    Refused(Refusal),
+}
+
+/// The refusal of a frontdesk's message whose person is not being registered.
+pub(crate) fn not_registering(node: &str) -> Refusal {
+    refusal(
+        "not_allowed",
+        format!(
+            "{node} sends for the frontdesk only to a person it is registering: the one this \
+             message names is not"
+        ),
+    )
+}
+
+/// Whether the frontdesk's `msg` goes out by the IO `node`
+/// (docs/registration-by-capability-v1.md §5.3). It is an answer in a conversation and nothing
+/// else: one that asks for a copy or carries a forward would write to somebody else, and is
+/// refused. Its person is the one it names, `meta.dst_ilk`, which the frontdesk's runtime copies
+/// from the message it answers; `status_of` reads that person's registration status in this hive's
+/// copy of identity:
+///
+/// - `registering`: it goes;
+/// - `temporary`, or a person the copy does not hold or could not be read: the copy may be behind
+///   (`NotYet`), and the caller reads again for a while (`settled_leave`);
+/// - any other status: never, since nobody goes back to `registering` from it.
+///
+/// The IO does not tie the conversation to that person: its index keeps no writer (the operator's
+/// decision, 2026-12-22). That the conversation is this node's is `own_route`'s, as for any message.
+pub(crate) fn frontdesk_leave(
+    msg: &Message,
+    node: &str,
+    status_of: impl FnOnce(&str) -> Option<String>,
+) -> Leave {
+    let asks = |pointer: &str| {
+        msg.meta
+            .context
+            .as_ref()
+            .and_then(|context| context.pointer(pointer))
+            .is_some_and(|asked| !asked.is_null())
+    };
+    if asks("/io/cc") || asks("/io/forward") {
+        return Leave::Refused(refusal(
+            "not_allowed",
+            format!(
+                "{node} sends for the frontdesk only an answer in a conversation: this message \
+                 asks for a copy or carries a forward"
+            ),
+        ));
+    }
+    let Some(person) = msg
+        .meta
+        .dst_ilk
+        .as_deref()
+        .map(str::trim)
+        .filter(|person| !person.is_empty())
+    else {
+        return Leave::Refused(refusal(
+            "not_allowed",
+            format!(
+                "{node} sends for the frontdesk only to a person it is registering: this message \
+                 names no person"
+            ),
+        ));
+    };
+    match status_of(person).as_deref() {
+        Some(REGISTRATION_STATUS_REGISTERING) => Leave::Goes,
+        Some(REGISTRATION_STATUS_TEMPORARY) | None => Leave::NotYet,
+        Some(_) => Leave::Refused(not_registering(node)),
+    }
+}
+
+/// `read`, a `frontdesk_leave`, asked again every `look` until it is settled or `limit` passes: a
+/// `NotYet` it still gives then is the answer.
+pub(crate) async fn settled_leave(
+    mut read: impl FnMut() -> Leave,
+    look: Duration,
+    limit: Duration,
+) -> Leave {
+    let until = tokio::time::Instant::now() + limit;
+    loop {
+        match read() {
+            Leave::NotYet if tokio::time::Instant::now() + look <= until => {
+                tokio::time::sleep(look).await;
+            }
+            settled => return settled,
+        }
     }
 }
 
@@ -613,6 +751,177 @@ mod tests {
 
     /// This node's ICH in these tests.
     const OWN_ICH: &str = "ich:0a0a0a0a-0000-5000-8000-000000000001";
+
+    const BRUNO: &str = "ilk:0b0b0b0b-0000-4000-8000-000000000001";
+
+    /// What the frontdesk sends the IO for Bruno: an answer in the conversation, with its person.
+    fn from_the_frontdesk(io: Value) -> Message {
+        let mut msg = answer(io);
+        msg.routing.src_l2_name = Some(FRONTDESK.to_string());
+        msg.meta.dst_ilk = Some(BRUNO.to_string());
+        msg
+    }
+
+    /// The IO sends for its `io.dst_node` and for the frontdesk, the motherbee's alone; any other
+    /// node is refused as before, a frontdesk of another hive among them.
+    #[test]
+    fn the_io_dst_node_and_the_frontdesk_ask_it_to_send() {
+        let node = "IO.fake.main@worker1";
+        let ed = Some("AI.sales@motherbee");
+        assert_eq!(who_asks(&answer(Value::Null), node, ed), Ok(Asker::DstNode));
+        let frontdesk = from_the_frontdesk(Value::Null);
+        assert_eq!(who_asks(&frontdesk, node, ed), Ok(Asker::Frontdesk));
+        assert_eq!(
+            who_asks(&frontdesk, node, None),
+            Ok(Asker::Frontdesk),
+            "an IO with no io.dst_node"
+        );
+        // The frontdesk opens no conversation and passes for nobody's dst_node.
+        let strict = may_make_it_send(&frontdesk, node, ed).expect_err("the dst_node's rule");
+        assert_eq!(strict.reason, "not_allowed");
+        for other in [
+            "SY.frontdesk.gov@worker1",
+            "SY.frontdesk.gov",
+            "AI.frontdesk.gov@motherbee",
+            "SY.frontdesk.gov@motherbee.x",
+            "AI.other@motherbee",
+        ] {
+            let mut msg = from_the_frontdesk(Value::Null);
+            msg.routing.src_l2_name = Some(other.to_string());
+            let refused = who_asks(&msg, node, ed).expect_err(other);
+            assert_eq!(refused.reason, "not_allowed", "{other}");
+            assert!(!refused.detail.contains("AI.sales"), "{}", refused.detail);
+        }
+        let mut unnamed = from_the_frontdesk(Value::Null);
+        unnamed.routing.src_l2_name = None;
+        assert!(
+            who_asks(&unnamed, node, ed).is_err(),
+            "no router-stamped name"
+        );
+        // The node an IO names as its dst_node is that, whatever its name.
+        assert_eq!(
+            who_asks(&frontdesk, node, Some(FRONTDESK)),
+            Ok(Asker::DstNode)
+        );
+    }
+
+    /// A frontdesk's message goes to the person it names while identity says they are
+    /// `registering`; a copy that may be behind is read again; anybody else never.
+    #[test]
+    fn a_frontdesk_s_message_goes_only_to_a_person_it_is_registering() {
+        let node = "IO.fake.main@worker1";
+        let leave = |msg: &Message, status: Option<&str>| {
+            frontdesk_leave(msg, node, |person| {
+                assert_eq!(person, BRUNO, "the person the message names");
+                status.map(str::to_string)
+            })
+        };
+        let msg = from_the_frontdesk(Value::Null);
+        assert_eq!(leave(&msg, Some("registering")), Leave::Goes);
+        assert_eq!(leave(&msg, Some("temporary")), Leave::NotYet);
+        assert_eq!(
+            leave(&msg, None),
+            Leave::NotYet,
+            "not in the copy, or unread"
+        );
+        for registered in ["complete", "partial", "unknown"] {
+            let Leave::Refused(refused) = leave(&msg, Some(registered)) else {
+                panic!("{registered} goes");
+            };
+            assert_eq!(refused, not_registering(node), "{registered}");
+            assert_eq!(refused.reason, "not_allowed");
+        }
+
+        // No person named: nobody to read, and nothing goes.
+        for unnamed in [None, Some(""), Some("  ")] {
+            let mut msg = from_the_frontdesk(Value::Null);
+            msg.meta.dst_ilk = unnamed.map(str::to_string);
+            let read = frontdesk_leave(&msg, node, |_| panic!("no person to read"));
+            let Leave::Refused(refused) = read else {
+                panic!("a message with no person goes");
+            };
+            assert!(
+                refused.detail.contains("names no person"),
+                "{}",
+                refused.detail
+            );
+        }
+
+        // An answer and nothing else: a copy or a forward would write to somebody else.
+        for io in [
+            json!({"cc": ["ilk:0c0c0c0c-0000-4000-8000-000000000002"]}),
+            json!({"cc": []}),
+            json!({"forward": {"text": "the order"}}),
+        ] {
+            let msg = from_the_frontdesk(io.clone());
+            let read = frontdesk_leave(&msg, node, |_| panic!("refused before any read"));
+            let Leave::Refused(refused) = read else {
+                panic!("{io} goes");
+            };
+            assert_eq!(refused.reason, "not_allowed");
+            assert!(
+                refused.detail.contains("a copy or carries a forward"),
+                "{io}"
+            );
+        }
+        // Asked for as none, they are none.
+        let none = from_the_frontdesk(json!({"cc": null, "forward": null, "in_reply_to": "m-1"}));
+        assert_eq!(leave(&none, Some("registering")), Leave::Goes);
+    }
+
+    /// The IO waits for its copy: a status that arrives within the wait lets the message go, and
+    /// one that does not leaves it not yet; a settled answer is given at once.
+    #[tokio::test]
+    async fn a_frontdesk_s_message_waits_for_identity_s_copy() {
+        let look = Duration::from_millis(2);
+        let mut reads = 0;
+        let arrives = settled_leave(
+            || {
+                reads += 1;
+                if reads < 4 {
+                    Leave::NotYet
+                } else {
+                    Leave::Goes
+                }
+            },
+            look,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(arrives, Leave::Goes);
+        assert_eq!(reads, 4, "read again until the copy says so");
+
+        let mut reads = 0;
+        let started = std::time::Instant::now();
+        let never = settled_leave(
+            || {
+                reads += 1;
+                Leave::NotYet
+            },
+            look,
+            Duration::from_millis(30),
+        )
+        .await;
+        assert_eq!(never, Leave::NotYet);
+        assert!(reads >= 2, "{reads} reads");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "it ends at its limit"
+        );
+
+        let mut reads = 0;
+        let refused = settled_leave(
+            || {
+                reads += 1;
+                Leave::Refused(not_registering("IO.fake.main@worker1"))
+            },
+            look,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(refused, Leave::Refused(_)));
+        assert_eq!(reads, 1, "a settled answer is not read again");
+    }
 
     fn chat_post(address: &str, params: Value) -> Reply {
         Reply {

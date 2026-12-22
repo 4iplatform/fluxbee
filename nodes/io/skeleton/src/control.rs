@@ -27,7 +27,7 @@ use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Login, Request};
 use crate::message::NotTaken;
-use crate::outbound::{may_make_it_send, Refusal};
+use crate::outbound::{may_make_it_send, who_asks, Asker, Refusal};
 use crate::settings::Settings;
 use crate::tally::{Tally, ARRIVALS, IN_A_ROW, SENDS};
 
@@ -717,11 +717,25 @@ impl<C: Channel> Control<C> {
     }
 
     /// Why `msg`'s sender may not make the channel send, by the config in force (stage 2 §5): `None`
-    /// when it may, and while no config is in force, which is answered as `not_configured`.
+    /// when it may, and while no config is in force, which is answered as `not_configured`. The
+    /// rule of a `CONVERSATION_OPEN`, which only the `io.dst_node` asks; a message for the channel
+    /// is `who_asks`'s.
     pub fn sender_refusal(&self, msg: &Message) -> Option<Refusal> {
         let config = self.state().effective_config?;
         let dst_node = config.pointer("/io/dst_node").and_then(Value::as_str);
         may_make_it_send(msg, &self.settings.node_name, dst_node).err()
+    }
+
+    /// Who asks the channel to send `msg`, a message for it, by the config in force: its
+    /// `io.dst_node`, or the frontdesk (`who_asks`,
+    /// docs/registration-by-capability-v1.md §5.3). While no config is in force nobody is refused
+    /// here, as in `sender_refusal`: the message is answered `not_configured`.
+    pub fn who_asks(&self, msg: &Message) -> Result<Asker, Refusal> {
+        let Some(config) = self.state().effective_config else {
+            return Ok(Asker::DstNode);
+        };
+        let dst_node = config.pointer("/io/dst_node").and_then(Value::as_str);
+        who_asks(msg, &self.settings.node_name, dst_node)
     }
 
     /// The running instance and its address, when the channel runs, has told its address, and
@@ -2043,6 +2057,41 @@ mod tests {
         assert_eq!(applied["ok"], true, "{applied}");
         let none = control.sender_refusal(&ed).expect("no io.dst_node");
         assert_eq!(none.reason, "not_allowed");
+    }
+
+    /// The frontdesk asks the IO to send a message, and opens no conversation: that stays its
+    /// `io.dst_node`'s (docs/registration-by-capability-v1.md §5.3).
+    #[tokio::test]
+    async fn the_frontdesk_asks_the_io_to_send_and_opens_nothing() {
+        let control = control("frontdesk");
+        let frontdesk = for_the_channel(crate::outbound::FRONTDESK);
+        assert_eq!(
+            control.who_asks(&frontdesk),
+            Ok(Asker::DstNode),
+            "not configured yet: nobody is refused here"
+        );
+
+        let mut set = config_set(2, "general", "fake-token");
+        set.payload["config"]["io"] = json!({"dst_node": "AI.sales@motherbee"});
+        let applied = control.config_set(&set).await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(
+            control.who_asks(&for_the_channel("AI.sales@motherbee")),
+            Ok(Asker::DstNode)
+        );
+        assert_eq!(control.who_asks(&frontdesk), Ok(Asker::Frontdesk));
+        let other = control
+            .who_asks(&for_the_channel("AI.other@motherbee"))
+            .expect_err("another node");
+        assert_eq!(other.reason, "not_allowed");
+
+        // Opening a conversation is the dst_node's alone.
+        let strict = control.sender_refusal(&frontdesk).expect("the frontdesk");
+        assert_eq!(strict.reason, "not_allowed");
+        let refused = control
+            .open_request(&open_from(crate::outbound::FRONTDESK, ANA), ana_in_fake)
+            .expect_err("the frontdesk opens nothing");
+        assert_eq!(refused.code, "not_allowed");
     }
 
     #[tokio::test]
