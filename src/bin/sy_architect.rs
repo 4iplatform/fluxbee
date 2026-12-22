@@ -13775,6 +13775,15 @@ fn translate_scmd(
             target_hive: local_hive_id.to_string(),
             params: json!({}),
         }),
+        // The EDs' mail server as this installation sees it (docs/ed-system-mailbox-v1.md §3):
+        // configured or why not, reachable, authorized, and the SHA-256 of SY.admin's key, which
+        // the operator registers on the server.
+        ("GET", ["ed-mailbox", "status"]) => Ok(AdminTranslation {
+            admin_target,
+            action: "ed_mailbox_status".to_string(),
+            target_hive: local_hive_id.to_string(),
+            params: json!({}),
+        }),
         // The public pages that are up, from SY.admin's ledger (FINDINGS A-212), each by its
         // publication_id, never by its link's key. Taking one down, unpublish_artifact, is a plan
         // the operator confirms.
@@ -34528,6 +34537,30 @@ mod tests {
             format!("curl -X DELETE {path}"),
         ] {
             assert!(translate_scmd("motherbee", parse(&raw)).is_err(), "{raw}");
+        }
+    }
+
+    /// The EDs' mail server's status is a read Archi runs by its path (FINDINGS A-532: the action
+    /// was Archi's over the mesh and no path named it, so `fluxbee_system_get` answered
+    /// `unsupported SCMD path`), and the admin catalog's example for it is that read. A mailbox's
+    /// make and delete are SY.deploy's alone: no SCMD of Archi's names them.
+    #[test]
+    fn the_eds_mail_servers_status_is_a_read_archi_runs() {
+        let translated = translate_scmd("motherbee", parse("curl -X GET /ed-mailbox/status"))
+            .expect("the status");
+        assert_eq!(translated.action, "ed_mailbox_status");
+        assert_eq!(translated.target_hive, "motherbee");
+        assert_eq!(translated.params, json!({}));
+        assert!(system_get_may_run("GET", &translated.action));
+        let admin_src = include_str!("sy_admin.rs");
+        assert!(admin_src.contains("\"ed_mailbox_status\" => \"curl -X GET /ed-mailbox/status\""));
+        for raw in [
+            "curl -X POST /ed-mailbox/status",
+            "curl -X POST /ed-mailbox/mailboxes -d '{\"address\":\"pepita@ed.fluxbee.ai\"}'",
+            "curl -X DELETE /ed-mailbox/mailboxes/pepita@ed.fluxbee.ai",
+            "curl -X GET /ed-mailbox",
+        ] {
+            assert!(translate_scmd("motherbee", parse(raw)).is_err(), "{raw}");
         }
     }
 

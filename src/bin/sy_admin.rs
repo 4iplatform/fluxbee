@@ -13550,6 +13550,21 @@ async fn handle_http(
             .await?;
             respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
         }
+        // The EDs' mail server as this installation sees it (docs/ed-system-mailbox-v1.md §3):
+        // the operator's read, and Archi's by this path (FINDINGS A-532). The make and the delete
+        // have no route: they are SY.deploy's alone, steps of its deployments.
+        ("GET", "/ed-mailbox/status") => {
+            let internal = dispatch_internal_admin_command(
+                ctx,
+                client,
+                "ed_mailbox_status",
+                None,
+                serde_json::json!({}),
+                AdminOrigin::Http,
+            )
+            .await?;
+            respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
+        }
         // The exposures (docs/io-web-v2-stage-2-1.md §5.1): the read, and the operator's brake.
         // Their changes have no route: they are Fluxbee Cloud's, through its door, SY.cloud.
         ("GET", "/web/exposures") => {
@@ -18469,6 +18484,8 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "acme_test" => vec!["POST /acme/test"],
         "acme_reload" => vec!["POST /acme/reload"],
         "web_status" => vec!["GET /web/status"],
+        // The mailboxes' make and delete have no route: SY.deploy's alone, over the mesh.
+        "ed_mailbox_status" => vec!["GET /ed-mailbox/status"],
         // Fluxbee Cloud's changes of the exposures have no route: its alone, over the mesh. The
         // operator's brake has its own.
         "list_exposures" => vec!["GET /web/exposures"],
@@ -20825,6 +20842,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "acme_test" => "curl -X POST /acme/test",
         "acme_reload" => "curl -X POST /acme/reload",
         "web_status" => "curl -X GET /web/status",
+        "ed_mailbox_status" => "curl -X GET /ed-mailbox/status",
         "list_exposures" => "curl -X GET /web/exposures",
         "close_all_exposures" => "curl -X POST /web/exposures/close",
         "cd_deploy" => {
@@ -21322,7 +21340,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The EDs' mail server (docs/ed-system-mailbox-v1.md §2): hive.yaml's ed_mailbox section names it, {service_url, domain, imap_host, imap_port?, imap_security?, smtp_host, smtp_port?, smtp_security?, tls_fingerprint?}, read at each call. Every ED is born with a mailbox there: without one, SY.deploy refuses an executive (MAILBOX_NOT_CONFIGURED).",
             "The answer is {configured, reason (when not), domain, server (what the EDs' mailbox IOs connect with), service_url, key_sha256, service {reachable, authorized, installation, mailboxes_active, mailboxes_held, detail}}. No key and no password is ever in it.",
             "SY.admin's key to the service is its own, in the root tenant's vault (ed_mailbox_service), minted the first time one is needed, this read included; the admin API never reads nor writes it (RESERVED_KEY, 403). service.authorized false: register key_sha256 on the mail server (fb-ed-mailbox installation add <name> <sha256>, then restart it).",
-            "Callers: the operator's Archi; SY.deploy at an executive's order. There is no HTTP route.",
+            "Callers: the operator's HTTP API and Archi (GET /ed-mailbox/status); SY.deploy at an executive's order.",
         ],
         "ed_mailbox_make" => vec![
             "SY.deploy's alone (docs/ed-system-mailbox-v1.md §3): the first step of an ED's birth; a failure fails the ED with nothing made. SY.admin takes it only from SY.deploy@motherbee; any other caller, Archi, Fluxbee Cloud, the HTTP API and the executor included, gets 403 UNAUTHORIZED. There is no HTTP route.",
@@ -41265,6 +41283,38 @@ mod tests {
         assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"web_status"));
         // The orchestrator's view, which itself waits up to 2 s for the node's answer.
         assert_eq!(admin_action_timeout("web_status"), Duration::from_secs(5));
+    }
+
+    /// `ed_mailbox_status` is a read with its route, as `web_status` is: the operator's by HTTP
+    /// and Archi's by the same path, since Archi's tools reach SY.admin by path alone (FINDINGS
+    /// A-532: it had its mesh access and no path, so Archi could not ask for it). The make and
+    /// the delete keep no path and no example: SY.deploy's alone.
+    #[test]
+    fn the_ed_mailbox_status_is_a_read_with_its_route() {
+        let spec = resolve_internal_action_spec("ed_mailbox_status").expect("ed_mailbox_status");
+        assert!(matches!(spec.route, InternalActionRoute::EdMailbox));
+        let doc = build_admin_action_doc(spec);
+        assert_eq!(doc["read_only"], true);
+        assert_eq!(doc["confirmation_required"], false);
+        assert_eq!(doc["path_patterns"], json!(["GET /ed-mailbox/status"]));
+        assert_eq!(
+            admin_action_example_scmd("ed_mailbox_status").as_deref(),
+            Some("curl -X GET /ed-mailbox/status")
+        );
+        assert_eq!(
+            admin_methods_allowed_for_path("/ed-mailbox/status"),
+            vec!["GET"]
+        );
+        assert_eq!(mesh_access("ed_mailbox_status"), Some(MeshAccess::Archi));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"ed_mailbox_status"));
+        assert!(admin_action_request_notes("ed_mailbox_status")
+            .iter()
+            .any(|note| note.contains("GET /ed-mailbox/status")));
+        for action in ["ed_mailbox_make", "ed_mailbox_delete"] {
+            assert!(admin_action_path_patterns(action).is_empty(), "{action}");
+            assert_eq!(admin_action_example_scmd(action), None, "{action}");
+            assert_eq!(mesh_access(action), Some(MeshAccess::Deploy), "{action}");
+        }
     }
 
     // --- GET /hives/{hive}/nodes/{node_name}/help (docs/agent-tools-v1.md §3.3) ---------------

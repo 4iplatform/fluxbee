@@ -889,7 +889,8 @@ the internal network, as SY.admin asks the ACME CA ([ed_mailbox.rs](../../src/bi
   <name> <sha256>`, then a restart). The admin API neither reads nor writes it (`403 RESERVED_KEY` for
   `vault_put`, `vault_get`, `vault_rotate`, `vault_rollback`, `vault_assign` and `vault_delete` on it), and
   Fluxbee Cloud cannot (a reserved prefix, as `ed_mailbox:`).
-- **`ed_mailbox_status`** (Archi, SY.deploy; `{}`): `configured` (or `reason`), `domain`, `server` (the IMAP
+- **`ed_mailbox_status`** (`GET /ed-mailbox/status`: the operator's API, and Archi by that path; SY.deploy
+  over the mesh; `{}`): `configured` (or `reason`), `domain`, `server` (the IMAP
   and SMTP data), `service_url`, `key_sha256`, and `service`, a 2 s look: `reachable`, `authorized`,
   `installation`, `mailboxes_active`, `mailboxes_held`, `detail`. SY.deploy reads it at each executive's
   order.
@@ -2714,7 +2715,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `timer_convert` | `POST /hives/{hive}/timer/convert` | Convert one UTC instant through SY.timer for a hive. |
 | `timer_parse` | `POST /hives/{hive}/timer/parse` | Parse a date/time string through SY.timer for a hive. |
 | `timer_format` | `POST /hives/{hive}/timer/format` | Format a UTC instant through SY.timer for a hive. |
-| `ed_mailbox_status` | — (no HTTP route) | Archi's and SY.deploy's read of the EDs' mail server as this installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain and the IMAP and SMTP data the EDs' mailbox IOs connect with, the SHA-256 of SY.admin's key to its service (to register on the mail server), and whether the service answers, knows the key and how many mailboxes it holds for this installation. |
+| `ed_mailbox_status` | `GET /ed-mailbox/status` | The operator's, Archi's and SY.deploy's read of the EDs' mail server as this installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain and the IMAP and SMTP data the EDs' mailbox IOs connect with, the SHA-256 of SY.admin's key to its service (to register on the mail server), and whether the service answers, knows the key and how many mailboxes it holds for this installation. |
 | `ed_mailbox_make` | — (no HTTP route) | SY.deploy's alone, the first step of an ED's birth: make the ED's system mailbox on the EDs' mail server, with a password SY.admin mints and puts in the ED's key in the tenant's vault, assigned to the mailbox's IO alone. |
 | `ed_mailbox_delete` | — (no HTTP route) | SY.deploy's alone, a step of an ED's removal: delete the ED's system mailbox on the EDs' mail server, its mail with it; its address stays held there, and its key stays in the vault. |
 | `acme_status` | `GET /acme/status` | Read the ACME client of the public edge's certificate: its configuration (and why it is off), the terms URL, the accounts, the edge's live status, the order in flight, the last attempt and test, the next check and renewal point, the last issued certificates and the open certificate conditions. |

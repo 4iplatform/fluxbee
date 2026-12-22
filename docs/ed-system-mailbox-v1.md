@@ -172,7 +172,7 @@ so CI builds and tests it, and out of every installation's package.
   `ed_mailbox_status`, for the operator to register on the server (§7). The admin API never reads or writes it
   (`RESERVED_KEY`), and Fluxbee Cloud cannot either (a reserved prefix of [vault.rs](../crates/fluxbee_sdk/src/vault.rs)).
 - **SY.admin's three actions** ([ed_mailbox.rs](../src/bin/sy_admin/ed_mailbox.rs)):
-  - `ed_mailbox_status`, Archi's and SY.deploy's read: whether it is configured (or why not), the domain, the
+  - `ed_mailbox_status` (`GET /ed-mailbox/status`), the operator's, Archi's and SY.deploy's read: whether it is configured (or why not), the domain, the
     server's data, the key's SHA-256, and a look at the service (2 s): reachable, authorized, the
     installation's name and its mailboxes active and held.
   - `ed_mailbox_make {tenant_id, address, credential_key, assigned_ilk}`, SY.deploy's alone: makes a password
@@ -215,6 +215,10 @@ so CI builds and tests it, and out of every installation's package.
 - **The ED's software:** ai.generic reads `system_mailbox` from its config, and the case tools' first message
   goes by a mail channel of the ED other than that node when there is one
   ([write_first.rs](../crates/fluxbee_ai_sdk/src/write_first.rs)).
+- **The status read's path (after 0.1.224's gate, FINDINGS A-532):** `ed_mailbox_status` was built with its
+  mesh access for Archi and no path, and Archi's tools reach SY.admin by path alone, so Archi could not read
+  it. It has its route now, `GET /ed-mailbox/status`, as every read of Archi's: the operator's API, the
+  catalog's pattern and example, and Archi's translation. The make and the delete keep none.
 
 ## 6. Open
 

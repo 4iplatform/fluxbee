@@ -1907,7 +1907,8 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     `POST /cd/groupings/{grouping_id}/remove`): retires the nodes it made, marks the ED's ILK and
     deletes its system mailbox (its key stays in the vault). It answers *accepted*; nothing is
     purged.
-  - `ed_mailbox_status` (no HTTP route; a read you may run yourself): the EDs' mail server as this
+  - `ed_mailbox_status` (`GET /ed-mailbox/status`, a read you run yourself with
+    `fluxbee_system_get`): the EDs' mail server as this
     installation sees it: whether hive.yaml's `ed_mailbox` names one (and why not), its domain, the
     SHA-256 of SY.admin's key to its service (the operator registers it on the mail server), and
     whether the service answers and knows that key (`service.authorized`). With none configured,
