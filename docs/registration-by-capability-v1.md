@@ -1,0 +1,235 @@
+# Registration asked by a capability (v1)
+
+> **Status:** decided 2026-12-22 in one talk, point by point; nothing built. The talk, with the operator's
+> words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
+> A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
+> circuit). It changes three things that stand today: the door of a capability gains one check at admission
+> ([stage 3](digital-executive-v1-stage-3.md) §5); an ED's IO sends for one more node, bounded
+> ([io-skeleton-v1](io/io-skeleton-v1.md), stage 2 §5, FINDINGS A-421); the system policy's rule for the
+> frontdesk gains one case ([system.rego](../policy/system.rego)). R7 stands: an ED's IO names its ED.
+
+## 1. What it settles
+
+A stranger who writes to a Digital Executive (ED) is attended by the ED, as a temporary ILK, for as long as
+what they ask needs nobody identified. When they ask for something that does (the operator's example: a print
+shop gives a price to anybody, and issues an order to a person it knows), the capability says so, and the
+person passes to the frontdesk, which registers them and gives the conversation back to the ED.
+
+The decisions, in the order they were taken, each with the operator's words:
+
+1. **A stranger is always answered, by the ED.** *"cualquier comunicacion tiene que ser respondida sea ilk
+   temporal o no"*. The operator withdrew their own phrase of 2026-12-19 (*"si es temporal no debería entrar
+   al ED"*): *"lo que te propuse antes no funciona para la realidad que conozco hoy de una plataforma como
+   esta"*.
+2. **A capability says when its person must be registered.** *"en algun momento el ilk tiene que pasar a
+   frontdesk para que deje de ser temporal. Creo que eso lo define la capacidad"*. Asking a prospect for
+   their data at the first message loses them: *"si en ese momento le pedis los datos, no responde mas"*.
+3. **The requirement is declared on the capability's action, and its door checks it before the WF runs.**
+   The WF's states do not change. What needs a registered person is an action of its own: *"para el caso
+   del registro seran separadas, porque el registro no queda otra que pedirlo al inicio del workflow"*.
+4. **Registered is the name the person confirms and the contact they write from, with no new proof.** *"la
+   idea es ir juntando informacion y el unico dato seguro es el punto de contacto, email, telefono.. lo que
+   de la persona despues nombre, apellido completa los datos"*. A sale's own data (a tax id, an address) is
+   the order's input, not identity's.
+5. **An ED never asks a registration's data.** *"no, el ED no puede andar pidiendo datos, sino tenemos que
+   propagar las reglas de este registro en todos los EDs. revisa OPA para el routing porque es asi como se
+   hace"*. The registration's rules live in one place, the frontdesk; the person goes there by the router's
+   policy.
+6. **What the policy reads is the ILK's status in identity, with one more status: `registering`.** *"este
+   mecanismo existia en identity ... seria ver lo que esta y extenderlo, permitir un estado mas.. para que lo
+   maneje OPA (agregando o cambiando la regla que tiene hoy)"*. No mark apart from the status.
+7. **The door sends a message; the frontdesk writes `registering` when it takes it.** *"si, la puerta manda
+   el mensaje y el frontdesk escribe registering"*. A WF writes nothing in identity.
+8. **A `registering` writer's message always goes to the frontdesk; everything else stays as today** (§3).
+   *"si, vamos con esa regla, registering va siempre al frontdesk"*.
+9. **An ED's IO sends for the frontdesk too,** only in a conversation of its own and only to a person in
+   `registering`. *"si, el IO envía también para el frontdesk, sigamos"*.
+10. **In the turn where the door refuses, the frontdesk alone writes to the person.** The ED's answer of
+    that turn is kept in its history and not sent. *"si, escribe solo el frontdesk, sigamos"*.
+11. **The way back is by the ED.** The frontdesk, when it ends, tells the ED that asked, which runs a turn
+    in the person's conversation and asks the action again. *"si, la vuelta es por el ED, sigamos"*.
+12. **Two endings, each on a message of the person, and no time limit:** registered, or not registered.
+    *"si, dos finales por mensaje y sin límite de tiempo, sigamos"*.
+13. **After the frontdesk the person is `complete`.** `partial` keeps its place and is defined with the
+    first capability that asks more than the minimum. *"si, queda completo después del frontdesk"*.
+
+Proposed in the talk and refused: an ED that gathers the data and hands it to the frontdesk by command
+(decision 5); a mark on the ILK apart from its status (decision 6).
+
+## 2. The circuit, with the print shop
+
+A print shop's capability has two actions: a price, which asks nobody identified, and the issue of an order,
+which asks a registered person. Bruno, whom nobody registered, writes by mail to the ED Laura.
+
+| # | What happens | Built? |
+|---|---|---|
+| 1 | Bruno asks for a price. Laura's IO gives him a temporary ILK and names Laura. Laura asks the price action; its door admits it; Laura answers. | Today |
+| 2 | Bruno accepts. Laura asks the order action. Its door reads that the action asks a registered person and that Bruno is `temporary`: it refuses, with a code of its own. | New (the door) |
+| 3 | The door sends a message with no destination and Bruno's ILK, carrying the conversation and what was asked. The policy's rule for a `temporary` takes it to the frontdesk. | New message, today's rule |
+| 4 | Laura's runtime holds that turn's answer: it stays in her history and is not sent. | New (the ED's runtime) |
+| 5 | The frontdesk takes the door's message, writes `registering` on Bruno's ILK and writes to him through Laura's IO. It is the one message Bruno gets at that moment, and it goes out from Laura's address. | New (the frontdesk, the IO) |
+| 6 | Bruno answers. The IO names Laura, as always; the router reads `registering` and delivers to the frontdesk. | New (the router) |
+| 7a | Bruno gives his name. The frontdesk registers him (`complete`) and tells Laura. Laura runs a turn in Bruno's conversation, asks the order action again, the door admits it, and she answers Bruno. | New (the frontdesk, the ED's runtime) |
+| 7b | Bruno says no, or writes something that is not for the registration. The frontdesk writes the status back to `temporary` and tells Laura with that message, which she answers. | New |
+| 8 | From then on what Bruno writes is delivered to Laura as addressed. | Today |
+
+A person who never answers stays `registering`, and nothing runs until they write; then 7a or 7b follows. A
+person who said no and later accepts again begins at step 2.
+
+## 3. The rule
+
+What goes to the frontdesk, by who writes and by whether the message names its node:
+
+| The writer | A message with no destination | A message that names its node |
+|---|---|---|
+| No ILK | The frontdesk (today) | Delivered (today) |
+| `temporary` | The frontdesk (today; the way the door's message arrives) | Delivered (today; the ED attends a stranger) |
+| `registering` | The frontdesk (new) | **The frontdesk (new)** |
+| `partial`, `complete` | The operator's policy (today) | Delivered (today) |
+
+One behavior is new: the router asks the system rule for a message that names its node too, and a
+`registering` writer overrides the destination. The status is the person's, not a conversation's: while it
+lasts, everything they write goes to the frontdesk, by any channel and to any ED.
+
+## 4. What the code says today (read on 2026-12-22, 0.1.226)
+
+- **The status is identity's, kept and shared.** A column of the ILK's row and a byte of its record in the
+  shared memory: 0 `temporary`, 1 `partial`, 2 `complete`. Two writers: `ILK_PROVISION` makes a `temporary`
+  (an IO, SY.cloud), `ILK_REGISTER` makes a `complete` (the frontdesk, SY.orchestrator). Nothing writes
+  `partial`. Nine rules of identity name `temporary` (a registration's merge, a contact, a signup pending, a
+  restore, a move of tenant, the fast provision).
+- **The status routes, since 0.1.20.** For a message it resolves (`Destination::Resolve`), the router reads
+  the status by the message's `src_ilk` and asks the system policy (`frontdesk_route`: no ILK, or
+  `temporary`), before the operator's policy. It copies identity's whole region for each such message. A
+  message that names its node (`Destination::Unicast`) is delivered with no reading of identity.
+- **The circuit is cut in two places.** Every IO that runs names its node: an ED's IO is given its ED's
+  conscious at its birth (R7), so no person's message reaches the rule. And an IO sends only what that node
+  sends it (`may_make_it_send`, A-421), so the frontdesk's answer would be refused (`not_allowed`).
+- **One frontdesk, on the motherbee** (`SY.frontdesk.gov@motherbee`), named in each hive's config. It has two
+  inputs: a command (`frontdesk_handoff`, taken from an IO or SY.cloud, asking a name and an email) and a
+  chat (its prompt asks a name and an email, shows a summary and registers on a yes). It keeps a case by the
+  message's `src_ilk`. Its case has no ending without a registration, and nothing ends by time.
+- **A capability's door** declares its actions (`request_actions`: a name and a description, up to 16), which
+  the conscious reads in every turn. A request names its action in its input and carries its conversation,
+  with the person's ILK, written by the runtime from the turn and never by the model. The door admits a
+  request before any state runs and reads identity's shared memory there; its reader carries no status yet.
+  A capability never talks with people.
+- **A result that comes later is built** ([stage 3](digital-executive-v1-stage-3.md) §6.1): the conscious
+  takes it as a turn in the person's conversation, and its answer goes to the person. A person's turn always
+  sends its answer; only a notice's does not.
+- **A mail goes out as the ED,** whoever made the IO send: its `From` is the ED's name and the mailbox.
+- **Volume:** identity's shared memory holds 1,000,000 ILKs by default; 8.x holds 54. No temporary ILK
+  expires, and nothing deletes one by itself (the rule of 2026-11-11).
+
+## 5. What changes, piece by piece
+
+### 5.1 SY.identity
+
+- One more status, `registering`: a value of the column and a code of the shared memory's byte.
+- Two more writes, taken from the frontdesk alone: a registration begins (`temporary` to `registering`), and
+  a registration ends without one (`registering` to `temporary`). `ILK_REGISTER` takes a `registering` ILK
+  to `complete` as it takes a `temporary`.
+- Each rule that names `temporary` reads a `registering` ILK as not registered yet.
+- The readers follow: the Rust SDK's name for the code, the Go SDK's facts of an ILK (which gain the
+  status), the router's two readings.
+
+### 5.2 The system policy and the router
+
+- `frontdesk_route` takes one more input, whether the message names its node, and its rules become §3's
+  table. Both baked wasm are compiled again; CI compares them with the Rego.
+- The router asks the rule for a message that names its node and carries an ILK. When the rule says so, the
+  message goes to the hive's frontdesk in place of the node it names.
+- That read is of one ILK, not a copy of the region, and logs no line for each message.
+
+### 5.3 The IO skeleton
+
+- An IO sends for its `io.dst_node`, as today, and for the hive's frontdesk when the conversation is the
+  node's own and identity says its person is `registering`. Anybody else is refused as today.
+
+### 5.4 The capability's door (the WF engine)
+
+- An action of `request_actions` can say it asks a registered person. The definition's validation takes the
+  field, and `WF_HELP` gives it, so the conscious reads beforehand which actions ask it.
+- At admission, for an action that asks it, the door reads the status of the conversation's person:
+  `complete` is admitted; otherwise the request is refused with a code of its own.
+- On that refusal the door sends the message of §2's step 3: no destination, the person's ILK as its writer,
+  and in its payload the conversation as received, the capability and its action, the request's reference,
+  and the ED and conscious that asked.
+
+### 5.5 The ED's runtime (the AI SDK)
+
+- `ask_capability` gives the model the new code, with its line in the tool's card. On it the runtime holds
+  the turn's answer: kept in the history, not sent.
+- The frontdesk's word at the end is taken as a result that comes later is: a turn in the person's
+  conversation, told whether the person is registered and, when not, their last message; its answer goes to
+  the IO the conversation names.
+
+### 5.6 SY.frontdesk.gov
+
+- A third input, the door's message, taken only from a capability's door as identity names it.
+- Its case, by the person's ILK, keeps who asked: the conscious, the conversation, the capability and action.
+- It writes `registering`, then writes to the person through the IO the conversation names, as a message
+  that IO sends.
+- Its conversation asks the minimum: the name, confirmed. The contact is the one the person writes from.
+- Its two endings (§2, steps 7a and 7b), each with its write in identity and its word to the conscious.
+  It says no last word to the person: after its write, the next message to them is the ED's.
+- Its command (`frontdesk_handoff`), which Fluxbee Cloud's signup uses, is not touched.
+
+## 6. Details the build settles
+
+None is decided here; each is put to the operator at its stage.
+
+1. **Names:** the action's field, the refusal's code, identity's two writes, the door's message, the key the
+   frontdesk's word travels in.
+2. **A notice** (a copy, a bounce, a machine's mail) whose writer is `registering`: delivered as addressed,
+   or to the frontdesk as the person's messages.
+3. **The status reaches an ED's IO by identity's sync.** The frontdesk writes it on the motherbee and the IO
+   reads its own hive's shared memory, so the frontdesk's first message can arrive first.
+4. **The frontdesk wrote the status and could not send its message:** the person is `registering` with no
+   question asked. The order of the two steps and what recovers it.
+5. **A request with no person** (the ED asking on its own, from a task): nobody to register.
+6. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
+   told at its end.
+7. **The person checked is who writes in the conversation,** not a third person the order may be for.
+8. **A conversation that takes no answer.**
+9. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
+10. **A message that crosses hives:** the rule is asked once, by the router that takes it from its node.
+
+## 7. How it ships
+
+Two stages, each a release with its gate on 8.x (METHOD §9). The sizes are estimates from reading the code,
+not from writing it.
+
+| | Stage 1: the status and the rule | Stage 2: the circuit |
+|---|---|---|
+| What | §5.1, §5.2, §5.3 | §5.4, §5.5, §5.6 |
+| Binaries | SY.identity, the router, the IO skeleton's nodes, both SDKs' readers | The WF engine, the AI runtime, SY.frontdesk.gov |
+| Size | About 800 to 1,100 lines with tests; as 0.1.225 | About 1,400 to 1,900 lines with tests; as 0.1.224 or more |
+| What a person sees | Nothing: no capability declares the field, nobody is `registering` | The whole of §2 |
+| Proven by tests | §3's table against the baked wasm; identity's rules with the new status; the IO's rule | The door's check; the held answer; the frontdesk's endings |
+| Its gate on 8.x | Nothing broke (the smoke, the standing EDs), and the router's new read measured on every message: it is on the path of all of them | §2 end to end by mail with a new contact and a capability of two actions made for the gate: the price, the refusal and its one message, both endings, a message to another ED meanwhile, the status in identity at each step, the times |
+| Model calls | The standing EDs' only | Several turns for each path |
+
+Stage 1 goes alone because it touches the router's path of every message. Stage 2 can be cut in two (the
+door with the ED's runtime, then the frontdesk) if its CI or its gate says so; cut that way, a person of
+the gate's capability stays `registering` between the two, and no other.
+
+## 8. Left for later
+
+- **A level between:** `partial`, and an action that says which level it asks, with the first capability
+  that needs more than the minimum.
+- **Proof of a declared contact** (a code sent to it): noted as the reinforcement, not for now.
+- **A time limit** on a registration: not wanted (decision 12).
+- **An IO with no fixed destination,** the other half of R7, and the frontdesk's chat for it: no such IO
+  runs.
+- **Cleaning temporary ILKs:** nothing deletes one by itself; more strangers than registered people is
+  expected (the operator, 2026-12-22).
+- **Fluxbee Cloud's page:** changed only on the operator's word, after a stage is live.
+
+## 9. Documents that change with the build
+
+[reference/identity](reference/identity.md) (the status and its writers), [system.rego](../policy/system.rego)'s
+header, [io-skeleton-v1](io/io-skeleton-v1.md) (who makes an IO send), [stage 3](digital-executive-v1-stage-3.md)
+§5 and §6 (the door's check, the tool's code), [ai-frontdesk-gov-spec](ai-frontdesk-gov-spec.md) and the node's
+README, [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12, [io-cloud-api](io-cloud-api.md) (a status more
+in what Cloud reads of an ILK), and Archi's handbook.

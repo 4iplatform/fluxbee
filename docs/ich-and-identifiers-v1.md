@@ -1103,7 +1103,10 @@ introduction's copy (FINDINGS A-530, of the pass's own build).
   temporary until Fluxbee Cloud or an operator registers them. The operator, 2026-12-19: *"otra cosa que queda
   para restituir, si es temporal no debería entrar al ED, para verlo"*. It is the last point, talked after the
   four stages. §8's rules stand either way; if a temporary never reaches an ED, an ED seldom keeps a temporary
-  ILK, and §8's comparison is asked of it less often.
+  ILK, and §8's comparison is asked of it less often. **Talked and decided 2026-12-22**
+  ([registration-by-capability-v1](registration-by-capability-v1.md)): the operator withdrew that phrase; a
+  stranger is always attended by the ED, and passes to the frontdesk when a capability's action asks a
+  registered person. So an ED does keep temporary ILKs, and §8's comparison is asked of it as often as before.
 - **The system mailbox of every ED (FINDINGS A-516):** who makes the mailbox, its key straight into the vault,
   the address's form, an installation with no such server, and which mailbox writes first when an ED has two.
   The operator's idea to start from: made in `cd_deploy`, with the package.

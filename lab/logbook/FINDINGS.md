@@ -113,8 +113,8 @@ no change required
   two endings, both on a message of the person and with no time limit: registered, or not registered
   (back to `temporary`, the ED answering the person's last message); after the frontdesk the person
   is `complete`, and `partial` is defined with the first capability that asks more than the minimum.
-  THE TALK IS CLOSED (2026-12-22); its record is being written as one document, with the build's
-  size, for the operator's go. Not coded.
+  THE TALK IS CLOSED (2026-12-22); its record is docs/registration-by-capability-v1.md, with the
+  build in two stages and their sizes. Waiting for the operator's go on stage 1. Not coded.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1833,6 +1833,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 - **Put to the operator (waiting), the levels:** (1) two for now: after the frontdesk the person is `complete` (a name confirmed and the contact they write from; no phone makes them no less registered), and `partial` keeps its place for the next step of the gathering, meaning what the first capability that asks more than the minimum needs; (2) three now: after the frontdesk the person is `partial`, and `complete` with a name, an email and a phone; an action says which level it asks, the frontdesk asks what is missing for it, identity works out the level. Mine: (1); (2) can be added when a capability asks it.
 
 **DECIDED by the operator (2026-12-22), the levels: `complete` after the frontdesk; the talk is closed.** Their words: *"si, queda completo después del frontdesk, armá el documento"*. Two levels for now: `temporary` and `complete`, with `registering` between them while the frontdesk has the person; `partial` keeps its place and is defined with the first capability that asks more than the minimum. Many temporaries: nothing to decide (the facts above). Next: the talk's record as one document with the build's size, before any code.
+
+**The document (2026-12-22):** [registration-by-capability-v1](../../docs/registration-by-capability-v1.md): the thirteen decisions with the operator's words, the circuit step by step, the rule's table, what changes in each of six pieces, ten details the build settles (none decided, each put at its stage), and the build in two stages: the status and the rule (SY.identity, the policy, the router, the IO skeleton), then the circuit (the WF engine, the ED's runtime, the frontdesk). Read for it, on top of the above: nine rules of identity name `temporary` (`registered_email_holder`, `provision_signup`, `merge_registration`, `is_contact`, `check_merge_source`, `set_ilk_tenant`, `check_ilk_restorable`, `apply_identity_shm_provision_fast`, `is_pending_signup`), each to read a `registering` ILK as not registered yet; the frontdesk's chat requires a name and an email today. Nothing coded; stage 1 waits for the operator's go.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
