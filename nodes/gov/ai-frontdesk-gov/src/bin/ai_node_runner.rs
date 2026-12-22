@@ -2622,10 +2622,12 @@ impl GenericAiNode {
                 AnswerRead::Registered
             }
             (Some(answer), _) => {
+                // Read outside the macro: inside it `Value` names tracing's trait.
+                let error_code = answer.get("error_code").and_then(Value::as_str);
                 tracing::warn!(
                     node_name = %self.node_name,
                     trace_id = %msg.routing.trace_id,
-                    error_code = ?answer.get("error_code").and_then(Value::as_str),
+                    error_code = ?error_code,
                     "frontdesk: the person gave their name and the registration failed"
                 );
                 AnswerRead::Failed
