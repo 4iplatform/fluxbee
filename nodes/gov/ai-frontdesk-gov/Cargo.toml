@@ -23,3 +23,7 @@ tokio = { version = "1.37", features = ["rt-multi-thread", "macros", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+# The deadline tests run on tokio's paused clock.
+tokio = { version = "1.37", features = ["test-util"] }

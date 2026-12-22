@@ -7119,19 +7119,21 @@ mod tests {
         assert!(retry.deadline < Duration::from_secs(10));
     }
 
-    /// Short enough for a test to wait it out.
+    /// A short deadline, for the tests that measure one. They run on tokio's paused clock, where a
+    /// wait costs exactly its time whatever the machine's load.
     const SHORT_DEADLINE_RETRY: RegisterRetry = RegisterRetry {
         backoff: &[Duration::from_millis(20); 3],
         deadline: Duration::from_millis(400),
         min_attempt: Duration::from_millis(100),
     };
 
-    /// Room for the scheduler over a deadline.
-    const SLACK: Duration = Duration::from_millis(250);
+    /// Room over a deadline for the timers' whole milliseconds: a wait the path does not have, of
+    /// any size that matters, does not fit in it.
+    const SLACK: Duration = Duration::from_millis(10);
 
     /// The attempts share one deadline: SY.identity that does not answer costs the deadline, never
     /// a timeout per attempt; a retry gets only the time left; none starts with too little left.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_attempts_of_a_registration_share_one_deadline() {
         let retry = SHORT_DEADLINE_RETRY;
         // At once unreachable, then silent: the second attempt gets what is left.
@@ -7139,7 +7141,7 @@ mod tests {
             ScriptedIdentity::new(&[IdentityAnswer::Unreachable, IdentityAnswer::Silent]);
         let mut tool = tool_with_identity(&identity);
         tool.retry = retry;
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let out = tool.call(register_ana()).await.expect("tool call");
         let took = started.elapsed();
         assert_eq!(out["error_code"], "TIMEOUT");
@@ -7167,20 +7169,20 @@ mod tests {
 
     /// The same deadline on both paths: a handoff and a registration's `ilk_register` answer
     /// within it when SY.identity does not answer, and the handoff's case stays open.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_handoff_and_a_conversation_answer_within_the_deadline() {
         let retry = SHORT_DEADLINE_RETRY;
         let identity = ScriptedIdentity::new(&[IdentityAnswer::Silent]);
         let (mut node, state) = test_node_with_identity(&identity);
         node.register_retry = retry;
 
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let reply = structured_reply(&node, structured_handoff(TEST_ILK, None)).await;
         assert!(started.elapsed() < retry.deadline + SLACK);
         assert_eq!(reply["error_code"], "identity_unavailable");
         assert_eq!(kept_case(&state)["status"], "awaiting_confirmation");
 
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let out = register_in_turn(&node, &turn_ctx()).await;
         assert!(started.elapsed() < retry.deadline + SLACK);
         assert_eq!(out["error_code"], "TIMEOUT");
