@@ -110,6 +110,10 @@ no change required
   CODED 2026-12-22 (`GET /ed-mailbox/status`, the catalog, Archi's row, the docs; commit f0ab6c15 in
   `daily_onworking_coa`, CI green); NOT LIVE: it rides the next release. The same gap in three more reads:
   A-534.
+- A-540 🟢 A removed ED's mailbox key stays in its tenant's vault with its value, for good: the removal
+  deletes the mailbox and not its key, Cloud may not delete a hive's key, and no step of the operator's is
+  named. Seen on 8.x 2026-12-22: three keys of removed EDs in pruebas. Pending, low: to decide with A-535,
+  the removal's own step.
 - A-539 🟡 A mailbox's address is written on its ED before its login proves it: io.email.imap's address is
   in its config, so the skeleton writes its channel with no login, and the design says an identifier is
   "proven by its node's login, and written when it connects". Seen on 8.x 2026-12-22 (`auth_failed`, and the
@@ -1319,6 +1323,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-540 🟢 [SY.deploy, SY.vault] pending, with A-535 — A removed ED's mailbox key stays in its tenant's vault with its value
+
+**Found 2026-12-22 after A-535's probe, listing what it left; read in the code and seen on 8.x.**
+
+- **Seen live:** tenant pruebas's vault lists five `ed_mailbox:` keys, each with a value: two of EDs that run (`ed22kokdj2`, `ed2coxbmyx`) and three of EDs that are removed (`ed7uxgusng`, Gate Buzon; `ed6cwbpqtf`, the birth that failed at its person; `ed5qnjmvhm`, the probe's, its deployments forgotten and its ILKs purged).
+- **In the code:** a removal reads the key to know whether its birth made a mailbox (`delete_mailbox`, src/bin/sy_deploy/runner.rs: *"its key in the vault holds a value, which only the mailbox's making puts"*) and asks SY.admin for `ed_mailbox_delete`, which deletes the mailbox on the mail server. Nothing deletes the key. Fluxbee Cloud may not: `put_token` and `delete_token` refuse a hive's key (the contract says the key stays).
+- **What it is:** the password of a mailbox that is gone, kept for good, one per removed ED, listed to Cloud by `list_tokens`. No one can use it: the mailbox was deleted, and a name made again gets a new password under a new short id's key.
+- **Way:** the removal's last step deletes the key, after the mailbox: a removal resumed after it reads no value and skips, as for a birth that made none. To decide with A-535, which changes the same steps.
+- **Severity:** 🟢. A leftover, no access.
 
 ### A-539 🟡 [the IO skeleton, identity] pending, to talk with A-537 — A mailbox's address is written on its ED before its login proves it
 
