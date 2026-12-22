@@ -232,7 +232,9 @@ so CI builds and tests it, and out of every installation's package.
   until it is purged, so a new ED with that mailbox name fails at `create_virtual_person` with `ILK_DELETED`, after
   the service made the mailbox again (a held address is its own installation's to give); `cd_remove` of that
   birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. To talk:
-  refused at the order, the removed ED's person taken back, or the address freed at the removal.
+  left so with §1's point 7 corrected, the address freed at the removal, or the removed ED's person
+  taken back. A refusal at the order is not at hand: SY.deploy reads no address in identity
+  (docs/ich-and-identifiers-v1.md §5, point 6).
 - **A make cut in the middle:** if SY.admin stops after the service made the mailbox and before the vault
   holds its password, the next try finds the address `TAKEN` and the ED fails; its removal deletes no mailbox
   (its key holds no value), so the mailbox stays on the server, active, until it is deleted there by hand.
