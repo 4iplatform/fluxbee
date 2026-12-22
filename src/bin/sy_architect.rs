@@ -13784,6 +13784,14 @@ fn translate_scmd(
             target_hive: local_hive_id.to_string(),
             params: json!({}),
         }),
+        // The exposures, each with its state: Archi reads them (FINDINGS A-534). Their changes are
+        // Fluxbee Cloud's, and the brake that closes them all the operator's: no SCMD names them.
+        ("GET", ["web", "exposures"]) => Ok(AdminTranslation {
+            admin_target,
+            action: "list_exposures".to_string(),
+            target_hive: local_hive_id.to_string(),
+            params: json!({}),
+        }),
         // The public pages that are up, from SY.admin's ledger (FINDINGS A-212), each by its
         // publication_id, never by its link's key. Taking one down, unpublish_artifact, is a plan
         // the operator confirms.
@@ -13839,6 +13847,19 @@ fn translate_scmd(
             target_hive: (*hive_id).to_string(),
             params: json!({ "tenant_id": tenant_id }),
         }),
+        // The managed nodes charged to a tenant, a page at a time (FINDINGS A-198, A-534).
+        ("GET", ["hives", hive_id, "identity", "tenants", tenant_id, "nodes"]) => {
+            Ok(AdminTranslation {
+                admin_target,
+                action: "list_tenant_nodes".to_string(),
+                target_hive: (*hive_id).to_string(),
+                params: scmd_page_params(
+                    raw_query,
+                    json!({ "tenant_id": tenant_id }),
+                    SCMD_PAGE_KEYS,
+                ),
+            })
+        }
         // A tenant's legal entity, a page of its positions at a time: Archi reads it, as the
         // operator does; only Fluxbee Cloud writes it (docs/digital-executive-v1-layer-3.md §9).
         ("GET", ["hives", hive_id, "identity", "tenants", tenant_id, "legal-entity"]) => {
@@ -14125,6 +14146,13 @@ fn translate_scmd(
                 json!({}),
                 &["limit", "cursor", "action", "status", "since_ms"],
             ),
+        }),
+        // A hive's router streams: backlog, deliveries and drops (FINDINGS A-534).
+        ("GET", ["hives", hive_id, "streams"]) => Ok(AdminTranslation {
+            admin_target,
+            action: "list_streams".to_string(),
+            target_hive: (*hive_id).to_string(),
+            params: json!({}),
         }),
         ("GET", ["hives", hive_id, "usage"]) => Ok(AdminTranslation {
             admin_target,
@@ -34559,6 +34587,68 @@ mod tests {
             "curl -X POST /ed-mailbox/mailboxes -d '{\"address\":\"pepita@ed.fluxbee.ai\"}'",
             "curl -X DELETE /ed-mailbox/mailboxes/pepita@ed.fluxbee.ai",
             "curl -X GET /ed-mailbox",
+        ] {
+            assert!(translate_scmd("motherbee", parse(raw)).is_err(), "{raw}");
+        }
+    }
+
+    /// Three more reads that are Archi's in SY.admin (`mesh_access`) had their route and their
+    /// example in the catalog and no path here, so `fluxbee_system_get` answered `unsupported SCMD
+    /// path` for what the catalog told Archi to ask (FINDINGS A-534): a hive's router streams, the
+    /// nodes charged to a tenant, a page at a time, and the exposures. Each translates to its
+    /// action with the params SY.admin's own route sends, and each of the catalog's examples for
+    /// them is one of those reads.
+    #[test]
+    fn the_streams_a_tenants_nodes_and_the_exposures_are_reads_archi_runs() {
+        let tenant = "tnt:550e8400-e29b-41d4-a716-446655440000";
+        for (raw, action, hive, params) in [
+            (
+                "curl -X GET /hives/worker1/streams".to_string(),
+                "list_streams",
+                "worker1",
+                json!({}),
+            ),
+            (
+                format!("curl -X GET /hives/worker1/identity/tenants/{tenant}/nodes"),
+                "list_tenant_nodes",
+                "worker1",
+                json!({ "tenant_id": tenant }),
+            ),
+            (
+                format!(
+                    "curl -X GET '/hives/motherbee/identity/tenants/{tenant}/nodes?limit=20&cursor=AI.sales'"
+                ),
+                "list_tenant_nodes",
+                "motherbee",
+                json!({ "tenant_id": tenant, "limit": 20, "cursor": "AI.sales" }),
+            ),
+            (
+                "curl -X GET /web/exposures".to_string(),
+                "list_exposures",
+                "motherbee",
+                json!({}),
+            ),
+        ] {
+            let translated = translate_scmd("motherbee", parse(&raw))
+                .unwrap_or_else(|err| panic!("{raw}: {err}"));
+            assert_eq!(translated.action, action, "{raw}");
+            assert_eq!(translated.target_hive, hive, "{raw}");
+            assert_eq!(translated.params, params, "{raw}");
+            assert!(system_get_may_run("GET", &translated.action), "{raw}");
+        }
+        let admin_src = include_str!("sy_admin.rs");
+        for example in [
+            "\"list_streams\" => \"curl -X GET /hives/worker-220/streams\"",
+            "\"list_tenant_nodes\" => \"curl -X GET /hives/motherbee/identity/tenants/tnt:.../nodes\"",
+            "\"list_exposures\" => \"curl -X GET /web/exposures\"",
+        ] {
+            assert!(admin_src.contains(example), "{example}");
+        }
+        // The exposures' changes and the brake stay out of SCMD.
+        for raw in [
+            "curl -X POST /web/exposures/close",
+            "curl -X POST /web/exposures -d '{\"label\":\"demo\"}'",
+            "curl -X DELETE /web/exposures/exp-1",
         ] {
             assert!(translate_scmd("motherbee", parse(raw)).is_err(), "{raw}");
         }
