@@ -6439,26 +6439,9 @@ mod tests {
         assert_eq!(registered.tenant_id.as_deref(), Some(TEST_TENANT));
     }
 
-    /// Thread state in memory, so a test can see what a handoff left for the case, and what each
-    /// read of a key found (the second field).
+    /// Thread state in memory, so a test can see what a handoff or a registration left there.
     #[derive(Default)]
-    struct MemoryThreadState(
-        Mutex<HashMap<String, Value>>,
-        Mutex<Vec<(String, Option<Value>)>>,
-    );
-
-    impl MemoryThreadState {
-        /// What each read of the test case's state found, in order (`null` when there was none).
-        fn case_reads(&self) -> Vec<Value> {
-            self.1
-                .lock()
-                .expect("reads")
-                .iter()
-                .filter(|(key, _)| key == TEST_ILK)
-                .map(|(_, data)| data.clone().unwrap_or(Value::Null))
-                .collect()
-        }
-    }
+    struct MemoryThreadState(Mutex<HashMap<String, Value>>);
 
     #[async_trait]
     impl ThreadStateStore for MemoryThreadState {
@@ -6467,10 +6450,6 @@ mod tests {
             key: &str,
         ) -> fluxbee_ai_sdk::Result<Option<fluxbee_ai_sdk::ThreadStateRecord>> {
             let data = self.0.lock().expect("thread state").get(key).cloned();
-            self.1
-                .lock()
-                .expect("reads")
-                .push((key.to_string(), data.clone()));
             Ok(data.map(|data| fluxbee_ai_sdk::ThreadStateRecord {
                 thread_id: key.to_string(),
                 data,
