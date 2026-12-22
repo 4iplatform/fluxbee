@@ -277,8 +277,15 @@ notice by a `registering` writer, the IO's wait for its copy, and the rule asked
    person: that ED's runtime keeps it in the conversation's history and runs no turn. If the person later
    answers the old question, the answer reaches the ED, which asks the action again.
 3. **The frontdesk wrote the status and could not send its message** (the IO refused it after its wait, or
-   cannot be reached): the person is `registering` with no question asked. The frontdesk cancels and tells
-   the ED; the order of the steps to settle.
+   cannot be reached): the person is `registering` with no question asked, and has heard from nobody,
+   the ED's answer of that turn being held. **Decided 2026-12-22:** when its question is lost, the
+   frontdesk, in this order, cancels the registration in identity (back to `temporary`), closes its case,
+   and tells the ED that asked `not_registered` with a reason of its own (the person was never asked),
+   on which the ED runs a turn in the person's conversation. Lost is refused for good, at once, or not
+   taken for the hour an AI node's runtime already tries what does not go for the moment (after 5, 10,
+   20 and 40 s, then each minute); no time of the frontdesk's own. The same ending when it could not
+   write `registering` or its model could not write the question. A cancel that fails does not stop the
+   other two steps: the person's next message cancels by detail 2's rule.
 4. **A request with no person** (the ED asking on its own, from a task): nobody to register.
 5. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
    told at its end.
