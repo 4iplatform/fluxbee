@@ -231,7 +231,10 @@ so CI builds and tests it, and out of every installation's package.
   same ED again: a birth is a new person. The removed ED's person, marked, keeps the address in identity
   until it is purged, so a new ED with that mailbox name fails at `create_virtual_person` with `ILK_DELETED`, after
   the service made the mailbox again (a held address is its own installation's to give); `cd_remove` of that
-  birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. To talk:
+  birth deletes the mailbox again. Only the operator's purge of the marked person frees the name. What the
+  marked person keeps is the address it was born with alone: an address a connection's IO wrote goes with its
+  node ([ich-and-identifiers-v1](ich-and-identifiers-v1.md) §11.2.1; seen on 8.x 2026-12-22), so a customer's
+  mailbox is free once its ED is removed, but for an ED of `plain-ed` 6, born with it as its email. To talk:
   left so with §1's point 7 corrected, the address freed at the removal, or the removed ED's person
   taken back. A refusal at the order is not at hand: SY.deploy reads no address in identity
   (docs/ich-and-identifiers-v1.md §5, point 6).

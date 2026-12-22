@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.220** (2026-12-19). Read from the code,
+> Contract as of **fluxbee 0.1.224** (2026-12-21). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1408,10 +1408,11 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 |---|---|---|---|
 | `plain-ed` | `executive` | `7` | the ED: its names, its system mailbox's name and its personality (below). From 0.1.224 in place of `6`: an order of an older version answers `SOURCE_NOT_FOUND` |
 | `email-imap` | `connection` | `2` | from 0.1.189: a customer's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
+| `chat-slack` | `connection` | `1` | from 0.1.219: an ED's own Slack app, by Socket Mode, one `io.chat.slack` per app. Its first stage: it connects and says so in its status, and neither delivers nor sends a message yet. Not to offer yet: a release will say when |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
-connection package: the email's first. The others of 0.1.168–0.1.179 (io.wapp, io.slack, io.api)
-are still being written again.
+connection package: the email's first, and Slack's at its first stage from 0.1.219. The others of
+0.1.168–0.1.179 (io.wapp, io.api) are still being written again.
 
 `plain-ed` 7's blanks:
 
@@ -1455,8 +1456,8 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
 
 | field | what |
 |---|---|
-| `family` | its channel, `email` for a mailbox. An ED holds one `email` connection |
-| `address` | the blank, or the blank's field, that holds the connection's address: `address`, the ED's email, in `email-imap`. No other deployment may hold the same address |
+| `family` | its channel, `email` for a mailbox. From 0.1.224 an ED holds as many `email` connections as mailboxes, one per address |
+| `address` | the blank, or the blank's field, that holds the connection's address: `address`, the customer's mailbox, in `email-imap`. No other deployment may hold the same address |
 | `credential` | what Cloud asks the user for, and how it stores it: `kind` (`password`, `token` or `oauth`), `resource_type` (the one `put_token` takes) and, for a password or a token, the value's `fields`, each `{name, description}`; for `oauth`, its `provider` and its `scopes` (none ships yet) |
 | `reports_connection` | `true`: the IO says its connection's state, and the deployment records the first one past `connecting` (`connection_check`, `email-imap`). `false`: nothing is checked at deploy, for a channel whose IO opens no connection of its own |
 
@@ -1710,10 +1711,13 @@ An ED's connections are its deployments that carry `connection` and are not `rem
   time"}`; an IO its hive does not hold is `{"lifecycle_state": "NOT_FOUND"}`.
 
 **Removing one:** `cd_remove` with the connection's `deployment_id`. Its IO is retired, its identity
-kept, marked. The ED keeps its email in identity and its founding deployment stays `active`; the
-birth's email connection goes this way too. Mail that reaches the mailbox while the ED has no email
-connection is never taken: a connection added later takes the mail from its own creation on. The
-credential stays, yours to delete once no connection names it.
+kept, marked; its channel ends, and the address it wrote on the ED goes with it: the mailbox is free
+for another connection, of this ED or of another. The ED keeps its own email (its system mailbox is
+no connection: it goes with the ED alone) and its founding deployment stays `active`. An ED born of
+`plain-ed` 6 was born with its mailbox's address as its email, and keeps it when that connection
+goes. Mail that reaches the mailbox while no connection takes it is never taken: a connection added
+later takes the mail from its own creation on. The credential stays, yours to delete once no
+connection names it.
 
 **Adding it again** (from 0.1.170): the same package into the same ED, under a new `request_key`.
 The hive takes back the removed IO's identity (`restore_ilk:mailbox`, then `run_node:mailbox` on
@@ -1733,8 +1737,8 @@ it) and runs its steps again, its check included.
   `connection_check` (up to 0.1.188 it did not).
 - **The address never changes:** from 0.1.189 a version that changes it answers `BLANK_INVALID`
   (letter case does not count). A connection's channel is the one of its address, so a new address
-  is a new connection: remove this one, and add another. For email the address is the ED's email
-  anyway. Up to 0.1.185 no op edited a deployment: the connection was removed and added again.
+  is a new connection: remove this one, and add another. Up to 0.1.185 no op edited a deployment:
+  the connection was removed and added again.
 
 #### `cd_deploy`
 
@@ -1764,9 +1768,11 @@ say, later:
   birth fails at `create_virtual_person` (below).
 - **A connection's address** another identity or another node holds: the registry refuses the
   channel when the connection's IO writes it, and the IO's status says `address_refused` (above).
-  A removed ED's own mailbox is one: its address stays that removed ED's (`ILK_DELETED` in the
-  status's `detail`) until the operator purges it, so an ED made again does not get its mailbox
-  back by itself (FINDINGS A-535).
+  The mailbox that was the email of a removed ED born of `plain-ed` 6 is one: that address stays
+  the removed ED's (`ILK_DELETED` in the status's `detail`) until the operator purges it, so such
+  an ED made again does not get its mailbox back by itself (FINDINGS A-535). A mailbox a
+  connection held is free once that connection, or its ED, is removed: the address goes with the
+  node that wrote it (seen on 0.1.224).
 
 **The same `request_key` again**, with the same content:
 
@@ -1854,7 +1860,8 @@ removed already answers `accepted: false` and `state: "removed"`.
 
 What stays: the identities, marked, with their history; the ED's document; the ED's email, held by
 its marked identity until the operator purges it (`register_human` with it answers `ILK_DELETED`,
-and a new ED with it fails at `create_virtual_person`); the credentials, for you to delete
+and a new ED with it fails at `create_virtual_person`), and not its connections' addresses, which
+went with their nodes; the credentials, for you to delete
 (`delete_token`); published pages until they expire; the deployments' records, `removed`, until
 the operator forgets them.
 
@@ -2066,9 +2073,9 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
 - **No edit of who an ED is:** its names and email stay; its settings change with
   `set_ed_settings` (from 0.1.184), and the rest of a deployment's blanks with `cd_upgrade` (from
   0.1.186). A connection keeps its address and its ED: remove it, and add another.
-- **One email per ED,** the one it was born with.
-- **The other channel IOs:** from 0.1.189 the email's ships again (io.email.imap, `email-imap` 2);
-  io.wapp, io.slack and io.api are still being written again on the IO skeleton, each to come with
+- **The other channel IOs:** from 0.1.189 the email's ships again (io.email.imap, `email-imap` 2),
+  and from 0.1.219 Slack's first stage (io.chat.slack, `chat-slack` 1: it connects, no messages
+  yet); io.wapp and io.api are still being written again on the IO skeleton, each to come with
   its own connection package. `provision_node` with one of their old runtimes (io.imap among them)
   answers `RUNTIME_NOT_AVAILABLE` from 0.1.180 (FINDINGS A-413; `RUNTIME_NOT_PRESENT` in 0.1.179):
   do not retry it, the runtime is not there. Every Fluxbee release says when a channel IO ships.
@@ -3367,6 +3374,19 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.224:** on PROD, 2026-12-22 from 01:12Z (`lab/DEPLOYMENTS.md`, 0.1.224). An ED born of `plain-ed` 7 with
+its system mailbox: its order accepted in 0.77 s, active 7.0 s after, its mailbox's IO connected 2.2 s later; a
+mail to its address was answered from it in under 10 s. A name another deployment holds answered
+`ADDRESS_TAKEN` in 0.80 s; one the mail server held failed the birth at its first step in 2.5 s
+(`MAILBOX_TAKEN`); with the mail service stopped the birth failed after 46.9 s
+(`MAILBOX_SERVICE_UNAVAILABLE`) and the same order resumed it. Two mailboxes at work in one ED, each mail
+answered from the mailbox it reached (6.7 s and 14.3 s). An ED with two connections removed in 10.0 s, its
+mailbox deleted. A removed ED's name ordered again failed at `create_virtual_person` in 1.9 s (`ILK_DELETED`);
+the mailbox a removed ED of `plain-ed` 7 had connected was written on another ED by its new connection, and
+that ED's marked person kept its system address alone. `list_cloud_actions` answered its 46 ops in 1.02 s;
+`cd_catalog` offered `chat-slack` 1, `email-imap` 2, `oeeasy-support` 1, 2 and 3 and `plain-ed` 7 in 0.80 s;
+an order of `plain-ed` 6 answered `SOURCE_NOT_FOUND` in 1.02 s, nothing recorded.
 
 **0.1.216:** on PROD, 2026-12-13 from 23:25Z (`lab/DEPLOYMENTS.md`, 0.1.216). `list_cloud_actions` answered its
 46 ops in 0.72 s; `cd_catalog` offered `plain-ed` 6, `email-imap` 2 and `oeeasy-support` 1, 2 and 3 (3 with its
