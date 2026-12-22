@@ -1,6 +1,7 @@
 # Registration asked by a capability (v1)
 
-> **Status:** decided 2026-12-22 in one talk, point by point; nothing built. The talk, with the operator's
+> **Status:** decided 2026-12-22 in one talk, point by point; stage 1 (§7) has the operator's go since that
+> day, its four details decided (§5.1 to §5.3), its code being written; stage 2 not started. The talk, with the operator's
 > words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
@@ -125,26 +126,40 @@ lasts, everything they write goes to the frontdesk, by any channel and to any ED
 
 ### 5.1 SY.identity
 
-- One more status, `registering`: a value of the column and a code of the shared memory's byte.
-- Two more writes, taken from the frontdesk alone: a registration begins (`temporary` to `registering`), and
-  a registration ends without one (`registering` to `temporary`). `ILK_REGISTER` takes a `registering` ILK
-  to `complete` as it takes a `temporary`.
+- One more status, `registering`: a value of the column and code 3 of the shared memory's byte.
+- Two more messages, one transition each (the operator, 2026-12-22: *"si, vamos con los dos mensajes"*),
+  taken from the frontdesk alone, as its `ILK_REGISTER` is:
+  - `ILK_BEGIN_REGISTRATION`: `temporary` to `registering`, for a human that is not virtual nor marked
+    deleted. On an ILK already `registering` it answers ok and changes nothing: a second door may ask.
+  - `ILK_CANCEL_REGISTRATION`: `registering` to `temporary`. Refused on any other status.
+- `ILK_REGISTER` takes a `registering` ILK to `complete` as it takes a `temporary`.
 - Each rule that names `temporary` reads a `registering` ILK as not registered yet.
 - The readers follow: the Rust SDK's name for the code, the Go SDK's facts of an ILK (which gain the
   status), the router's two readings.
 
 ### 5.2 The system policy and the router
 
-- `frontdesk_route` takes one more input, whether the message names its node, and its rules become §3's
-  table. Both baked wasm are compiled again; CI compares them with the Rego.
+- `frontdesk_route` takes two more inputs, whether the message names its node and whether it is a notice,
+  and its rules become §3's table. Both baked wasm are compiled again; CI compares them with the Rego.
+- **A notice is delivered as addressed** (the operator, 2026-12-22: *"si, el aviso se entrega al ED como
+  hoy"*): the rule for `registering` is for what a person writes. A copy, a machine's mail or a bounce
+  (`meta.context.io.notice`) whose writer is `registering` reaches the ED, which notes it as today, and the
+  frontdesk never takes an automatic reply for the person's answer.
 - The router asks the rule for a message that names its node and carries an ILK. When the rule says so, the
-  message goes to the hive's frontdesk in place of the node it names.
+  message goes to the hive's frontdesk in place of the node it names, and the trace says so.
+- **The rule is asked once, by the router that takes the message from its node** (the operator, 2026-12-22:
+  *"si, una sola vez en el router que recibe ... de hecho las reglas OPA son globales"*), with its own
+  hive's copy of identity. A router that gets the message from another router delivers it as addressed.
 - That read is of one ILK, not a copy of the region, and logs no line for each message.
 
 ### 5.3 The IO skeleton
 
 - An IO sends for its `io.dst_node`, as today, and for the hive's frontdesk when the conversation is the
   node's own and identity says its person is `registering`. Anybody else is refused as today.
+- **The IO waits for its copy** (the operator, 2026-12-22: *"si, el IO espera a su copia"*). The frontdesk
+  writes the status on the motherbee and the IO reads its own hive's shared memory, so the frontdesk's
+  first message can arrive before the status does. The IO holds it and reads again, up to 10 s (the
+  skeleton's wait for identity), then sends it; past that, it refuses it.
 
 ### 5.4 The capability's door (the WF engine)
 
@@ -179,21 +194,23 @@ lasts, everything they write goes to the frontdesk, by any channel and to any ED
 
 None is decided here; each is put to the operator at its stage.
 
-1. **Names:** the action's field, the refusal's code, identity's two writes, the door's message, the key the
-   frontdesk's word travels in.
-2. **A notice** (a copy, a bounce, a machine's mail) whose writer is `registering`: delivered as addressed,
-   or to the frontdesk as the person's messages.
-3. **The status reaches an ED's IO by identity's sync.** The frontdesk writes it on the motherbee and the IO
-   reads its own hive's shared memory, so the frontdesk's first message can arrive first.
-4. **The frontdesk wrote the status and could not send its message:** the person is `registering` with no
-   question asked. The order of the two steps and what recovers it.
-5. **A request with no person** (the ED asking on its own, from a task): nobody to register.
-6. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
+Stage 1's four were decided on 2026-12-22 and are written in §5.1 to §5.3: identity's two messages, a
+notice by a `registering` writer, the IO's wait for its copy, and the rule asked once across hives. Stage
+2's:
+
+1. **Names:** the action's field, the refusal's code, the door's message, the key the frontdesk's word
+   travels in.
+2. **A message that reaches the frontdesk for a person it has no open case for:** at a registration's end
+   the ED's hive can read `registering` a moment more.
+3. **The frontdesk wrote the status and could not send its message** (the IO refused it after its wait, or
+   cannot be reached): the person is `registering` with no question asked. The frontdesk cancels and tells
+   the ED; the order of the steps to settle.
+4. **A request with no person** (the ED asking on its own, from a task): nobody to register.
+5. **A person already `registering` asked for again,** by the same ED or by another: one case, and who is
    told at its end.
-7. **The person checked is who writes in the conversation,** not a third person the order may be for.
-8. **A conversation that takes no answer.**
-9. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
-10. **A message that crosses hives:** the rule is asked once, by the router that takes it from its node.
+6. **The person checked is who writes in the conversation,** not a third person the order may be for.
+7. **A conversation that takes no answer.**
+8. **`ILK_REGISTER`'s minimum for a person with no email** (one who writes by phone).
 
 ## 7. How it ships
 

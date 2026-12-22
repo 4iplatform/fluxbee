@@ -114,8 +114,10 @@ no change required
   (back to `temporary`, the ED answering the person's last message); after the frontdesk the person
   is `complete`, and `partial` is defined with the first capability that asks more than the minimum.
   THE TALK IS CLOSED (2026-12-22); its record is docs/registration-by-capability-v1.md, with the
-  build in two stages and their sizes. STAGE 1 HAS THE OPERATOR'S GO (2026-12-22): its four details
-  are talked first, one at a time, then its code. Not coded.
+  build in two stages and their sizes. STAGE 1 HAS THE OPERATOR'S GO (2026-12-22) and its four
+  details are decided (two messages of identity's, the rule asked once by the router that takes the
+  message, a notice delivered to the ED, the IO waiting up to 10 s for its copy): ITS CODE IS BEING
+  WRITTEN on coa/a517-stage1. Stage 2 not started.
 - A-545 🟢 A task set in a conversation that takes no answer ends its turn with the WARN "a task of the
   ED is lost: a promise not kept", whatever the turn did by its tools. Seen 2026-12-22 at Laura Gate: a
   test case's alarm fires each day at 13:00Z, writes to the director by `case_tell`, sets the next one
@@ -1865,6 +1867,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - **The skeleton already waits for identity's shared memory to catch up** (nodes/io/skeleton/src/inbound.rs): a writer it just provisioned is remembered for 60 s "while identity's shared memory catches up" (`PROVISIONED_FOR`); the person it works for is checked each second until confirmed (`PERSON_CHECK_UNCONFIRMED`); identity is waited for 10 s by default (`IDENTITY_TIMEOUT_DEFAULT`).
   - **A refusal** is answered to the sender (`not_allowed`); an AI node has no timer of its own to send again.
 - **Put to the operator (waiting), the order:** (1) the IO waits for its copy: a message of the frontdesk for a person its copy does not read `registering` yet is held while the IO reads again, up to 10 s (the skeleton's wait for identity), then sent; past that, refused as any other sender's; (2) the IO refuses at once with a reason that says to try again, and the frontdesk sends again: a retry in an agent with no timers; (3) the frontdesk waits a fixed time before it writes: a guess about another hive's copy. Mine: (1). When the IO refuses after its wait (identity's stream to that hive down), the person is `registering` with no question asked: stage 2's detail (the frontdesk cancels and tells the ED).
+
+**DECIDED by the operator (2026-12-22), detail 4: the IO waits for its copy; stage 1's code begins.** Their words: *"si, el IO espera a su copia, arrancá con el código"*. A message of the frontdesk for a person the IO's copy does not read `registering` yet is held while the IO reads again, up to 10 s, then sent; past that, refused. Stage 1's four details are closed and written into the document (§5, §6).
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
