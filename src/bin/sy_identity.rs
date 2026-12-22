@@ -147,6 +147,19 @@ const SHM_ILK_TYPE_LEGAL_ENTITY: u8 = 3;
 const SHM_REG_STATUS_TEMPORARY: u8 = 0;
 const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
+/// A person the frontdesk is registering (docs/registration-by-capability-v1.md §5.1).
+const SHM_REG_STATUS_REGISTERING: u8 = 3;
+/// The status of a person the frontdesk has, between `temporary` and `complete`: written by
+/// `ILK_BEGIN_REGISTRATION`, left by `ILK_REGISTER` or by `ILK_CANCEL_REGISTRATION`. The router's
+/// system policy takes what such a person writes to the frontdesk (policy/system.rego).
+const REG_STATUS_REGISTERING: &str = "registering";
+
+/// Whether a person's status says nobody registered them yet: a `temporary` one, and one the
+/// frontdesk is registering. Every rule for a temporary ILK holds for both
+/// (docs/registration-by-capability-v1.md §5.1).
+fn not_registered_yet(status: &str) -> bool {
+    matches!(status, "temporary" | REG_STATUS_REGISTERING)
+}
 const SHM_TENANT_STATUS_PENDING: u8 = 0;
 const SHM_TENANT_STATUS_ACTIVE: u8 = 1;
 const SHM_TENANT_STATUS_SUSPENDED: u8 = 2;
@@ -159,6 +172,13 @@ const MSG_ILK_GET: &str = "ILK_GET";
 const MSG_ILK_GET_RESPONSE: &str = "ILK_GET_RESPONSE";
 const MSG_ILK_REGISTER: &str = "ILK_REGISTER";
 const MSG_ILK_REGISTER_RESPONSE: &str = "ILK_REGISTER_RESPONSE";
+// A registration by the frontdesk (docs/registration-by-capability-v1.md §5.1), one transition
+// each: it begins (`temporary` to `registering`), and it ends without one (`registering` to
+// `temporary`). `ILK_REGISTER` ends it with one.
+const MSG_ILK_BEGIN_REGISTRATION: &str = "ILK_BEGIN_REGISTRATION";
+const MSG_ILK_BEGIN_REGISTRATION_RESPONSE: &str = "ILK_BEGIN_REGISTRATION_RESPONSE";
+const MSG_ILK_CANCEL_REGISTRATION: &str = "ILK_CANCEL_REGISTRATION";
+const MSG_ILK_CANCEL_REGISTRATION_RESPONSE: &str = "ILK_CANCEL_REGISTRATION_RESPONSE";
 const MSG_ILK_ADD_CHANNEL: &str = "ILK_ADD_CHANNEL";
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 const MSG_ILK_SET_DEFINITION: &str = "ILK_SET_DEFINITION";
@@ -546,6 +566,13 @@ struct IlkAddChannelRequest {
 struct IlkSetDefinitionRequest {
     ilk_id: String,
     definition: Value,
+}
+
+/// `ILK_BEGIN_REGISTRATION` and `ILK_CANCEL_REGISTRATION`: the person, and nothing else.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IlkRegistrationRequest {
+    ilk_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1654,7 +1681,7 @@ impl IdentityStore {
             .filter(|ilk| {
                 ilk.deleted_at_ms.is_some() == marked
                     && except != Some(ilk.ilk_id.as_str())
-                    && ilk.registration_status != "temporary"
+                    && !not_registered_yet(&ilk.registration_status)
                     && ilk.identifiers.iter().any(|held| {
                         let key = record_key(held);
                         key == tenant_key
@@ -2036,7 +2063,7 @@ impl IdentityStore {
             let mut change = None;
             if let Some(ilk) = self.ilks.get_mut(&existing) {
                 if ilk.tenant_id != tenant_id
-                    && ilk.registration_status == "temporary"
+                    && not_registered_yet(&ilk.registration_status)
                     && ilk.ilk_type.trim() == "human"
                 {
                     change = Some(TenantChange {
@@ -2648,7 +2675,7 @@ impl IdentityStore {
             .is_some_and(|holder| holder.ilk_type == "human" && holder.tenant_id == req.tenant_id);
         if req.ilk_type.trim() != "human"
             || !holder_is_human
-            || source.registration_status != "temporary"
+            || !not_registered_yet(&source.registration_status)
             || source.tenant_id != req.tenant_id
         {
             return Err("DUPLICATE_EMAIL".to_string());
@@ -2715,7 +2742,7 @@ impl IdentityStore {
         self.ilks.get(ilk_id).is_some_and(|ilk| {
             ilk.deleted_at_ms.is_none()
                 && ilk.ilk_type.trim() == "human"
-                && ilk.registration_status == "temporary"
+                && not_registered_yet(&ilk.registration_status)
                 && !ilk.is_virtual
                 && !ilk.identifiers.iter().any(in_installation_scope)
         })
@@ -2800,7 +2827,7 @@ impl IdentityStore {
             ));
         }
         if source.deleted_at_ms.is_some()
-            || source.registration_status != "temporary"
+            || !not_registered_yet(&source.registration_status)
             || !source.channels.is_empty()
         {
             return Err("INVALID_MERGE_SOURCE".to_string());
@@ -4440,7 +4467,7 @@ impl IdentityStore {
         // A registration's email is one person's in a tenant (`registered_email_holder`): another
         // person who already is that email's in the target, marked or not, refuses the move
         // before anything changes.
-        if ilk.registration_status != "temporary" {
+        if !not_registered_yet(&ilk.registration_status) {
             for email in account_emails(ilk) {
                 for marked in [false, true] {
                     if self
@@ -4570,7 +4597,7 @@ impl IdentityStore {
         }
         // A registered person's email is one person's in their tenant, the rule a registration
         // checks (`registered_email_holder`).
-        if entry.registration_status != "temporary" {
+        if !not_registered_yet(&entry.registration_status) {
             for email in account_emails(entry) {
                 if let Some(other) =
                     self.registered_email_holder(&entry.tenant_id, &email, Some(ilk_id), false)
@@ -4711,6 +4738,96 @@ impl IdentityStore {
             None => changes.ilks.push(record),
         }
         freed
+    }
+
+    /// The person a registration by the frontdesk is about, for `action`
+    /// (docs/registration-by-capability-v1.md §5.1): an active human that is no ED. An ILK that
+    /// merged into another answers the one it merged into.
+    fn registration_subject(&self, ilk_id: &str, action: &str) -> Result<String, String> {
+        let ilk_id = ilk_id.trim();
+        let _ = parse_prefixed_uuid(ilk_id, "ilk")?;
+        let subject = self
+            .aliases
+            .get(ilk_id)
+            .map(|alias| alias.canonical_ilk_id.clone())
+            .unwrap_or_else(|| ilk_id.to_string());
+        let entry = self
+            .ilks
+            .get(&subject)
+            .filter(|entry| entry.deleted_at_ms.is_none())
+            .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
+        if entry.ilk_type.trim() != "human" {
+            return Err(lifecycle_error(
+                "INVALID_ILK_TYPE",
+                &format!(
+                    "{action} takes a person: {subject} is of type {}",
+                    entry.ilk_type.trim()
+                ),
+            ));
+        }
+        if entry.is_virtual {
+            return Err(virtual_refusal(
+                action,
+                "a virtual person is never registered",
+            ));
+        }
+        Ok(subject)
+    }
+
+    /// ILK_BEGIN_REGISTRATION: the frontdesk takes a temporary person to register them, who is
+    /// `registering` until it ends (`ILK_REGISTER`, `ILK_CANCEL_REGISTRATION`). One already
+    /// `registering` answers ok and changes nothing: a second door may ask for the same person.
+    /// The answer, and the ILK that changed when one did.
+    fn begin_registration(&mut self, ilk_id: &str) -> Result<(Value, Option<String>), String> {
+        let subject = self.registration_subject(ilk_id, MSG_ILK_BEGIN_REGISTRATION)?;
+        let entry = self
+            .ilks
+            .get_mut(&subject)
+            .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
+        let changed = match entry.registration_status.as_str() {
+            REG_STATUS_REGISTERING => false,
+            "temporary" => {
+                entry.registration_status = REG_STATUS_REGISTERING.to_string();
+                true
+            }
+            other => {
+                return Err(lifecycle_error(
+                    "INVALID_REGISTRATION_STATUS",
+                    &format!("{subject} is {other}: only a temporary person begins a registration"),
+                ))
+            }
+        };
+        Ok((
+            json!({"status": "ok", "ilk_id": subject, "changed": changed,
+                   "registration_status": REG_STATUS_REGISTERING}),
+            changed.then_some(subject),
+        ))
+    }
+
+    /// ILK_CANCEL_REGISTRATION: a registration ends without one, and the person is `temporary`
+    /// again. Only a `registering` person's: any other status is refused, a `temporary` one
+    /// included, so a cancel that changed nothing never reads as one that did.
+    fn cancel_registration(&mut self, ilk_id: &str) -> Result<(Value, Option<String>), String> {
+        let subject = self.registration_subject(ilk_id, MSG_ILK_CANCEL_REGISTRATION)?;
+        let entry = self
+            .ilks
+            .get_mut(&subject)
+            .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
+        if entry.registration_status != REG_STATUS_REGISTERING {
+            return Err(lifecycle_error(
+                "INVALID_REGISTRATION_STATUS",
+                &format!(
+                    "{subject} is {}: only a registering person's registration is cancelled",
+                    entry.registration_status
+                ),
+            ));
+        }
+        entry.registration_status = "temporary".to_string();
+        Ok((
+            json!({"status": "ok", "ilk_id": subject, "changed": true,
+                   "registration_status": "temporary"}),
+            Some(subject),
+        ))
     }
 
     /// ILK_RESTORE: un-mark. A person also comes back while their tenant is marked, still charged
@@ -6337,6 +6454,11 @@ impl IdentityRuntime {
             MSG_ILK_REGISTER,
             vec!["SY.frontdesk.gov@", "SY.orchestrator@"],
         );
+        // A registration begins and is cancelled on the frontdesk's word alone
+        // (docs/registration-by-capability-v1.md §5.1): never an orchestrator, a door or an ED.
+        for action in [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION] {
+            allowed_prefixes.insert(action, vec!["SY.frontdesk.gov@"]);
+        }
         // A channel is written by the node that connects it, and by no one else
         // (docs/ich-and-identifiers-v1.md §4): an IO; SY.cloud, by its exact name below.
         allowed_prefixes.insert(MSG_ILK_ADD_CHANNEL, vec!["IO."]);
@@ -6412,10 +6534,16 @@ impl IdentityRuntime {
         }
         // The frontdesk registers people. It writes no channel: a channel is its node's.
         if let Some(frontdesk_node) = configured_identity_frontdesk_node_name(hive) {
-            allowed_exacts
-                .entry(MSG_ILK_REGISTER)
-                .or_default()
-                .insert(frontdesk_node);
+            for action in [
+                MSG_ILK_REGISTER,
+                MSG_ILK_BEGIN_REGISTRATION,
+                MSG_ILK_CANCEL_REGISTRATION,
+            ] {
+                allowed_exacts
+                    .entry(action)
+                    .or_default()
+                    .insert(frontdesk_node.clone());
+            }
         }
 
         Self {
@@ -7166,6 +7294,53 @@ impl IdentityRuntime {
                 }
                 Err(err) => error_payload("INVALID_REQUEST", &err.to_string()),
             },
+            MSG_ILK_BEGIN_REGISTRATION | MSG_ILK_CANCEL_REGISTRATION => {
+                match serde_json::from_value::<IlkRegistrationRequest>(msg.payload.clone()) {
+                    Ok(req) => {
+                        let snapshot = if self.is_primary && self.db_config.is_some() {
+                            Some(self.store.clone())
+                        } else {
+                            None
+                        };
+                        let done = if action == MSG_ILK_BEGIN_REGISTRATION {
+                            self.store.begin_registration(&req.ilk_id)
+                        } else {
+                            self.store.cancel_registration(&req.ilk_id)
+                        };
+                        match done {
+                            Ok((ok, changed)) => {
+                                tracing::info!(
+                                    action,
+                                    trace_id = %trace_id,
+                                    src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                    ilk_id = %req.ilk_id,
+                                    registration_status = ?ok.get("registration_status").and_then(Value::as_str),
+                                    changed = changed.is_some(),
+                                    "identity wrote a registration's status"
+                                );
+                                let changed: Vec<String> = changed.into_iter().collect();
+                                self.commit_ilk_changes(
+                                    &mut deltas,
+                                    snapshot,
+                                    &changed,
+                                    "failed to persist the registration's status",
+                                    ok,
+                                )
+                                .await
+                            }
+                            Err(code) => op_error_payload(
+                                &code,
+                                "failed to write the registration's status",
+                            ),
+                        }
+                    }
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "ILK_BEGIN_REGISTRATION and ILK_CANCEL_REGISTRATION take {ilk_id}, an ilk:<uuid>",
+                    ),
+                }
+            }
             MSG_ILK_RESTORE => {
                 match serde_json::from_value::<IlkDeleteRequest>(msg.payload.clone()) {
                     Ok(req) => {
@@ -8576,6 +8751,7 @@ fn parse_registration_status_for_shm(value: &str) -> u8 {
         "temporary" => SHM_REG_STATUS_TEMPORARY,
         "partial" => SHM_REG_STATUS_PARTIAL,
         "complete" => SHM_REG_STATUS_COMPLETE,
+        REG_STATUS_REGISTERING => SHM_REG_STATUS_REGISTERING,
         _ => SHM_REG_STATUS_TEMPORARY,
     }
 }
@@ -10636,6 +10812,8 @@ fn response_name(action: &str) -> &'static str {
         MSG_TNT_LIST => MSG_TNT_LIST_RESPONSE,
         MSG_TNT_GET => MSG_TNT_GET_RESPONSE,
         MSG_ILK_REGISTER => MSG_ILK_REGISTER_RESPONSE,
+        MSG_ILK_BEGIN_REGISTRATION => MSG_ILK_BEGIN_REGISTRATION_RESPONSE,
+        MSG_ILK_CANCEL_REGISTRATION => MSG_ILK_CANCEL_REGISTRATION_RESPONSE,
         MSG_ILK_ADD_CHANNEL => MSG_ILK_ADD_CHANNEL_RESPONSE,
         MSG_ILK_SET_DEFINITION => MSG_ILK_SET_DEFINITION_RESPONSE,
         MSG_ILK_DELETE => MSG_ILK_DELETE_RESPONSE,
@@ -10667,6 +10845,8 @@ fn action_requires_primary(action: &str) -> bool {
         action,
         MSG_ILK_PROVISION
             | MSG_ILK_REGISTER
+            | MSG_ILK_BEGIN_REGISTRATION
+            | MSG_ILK_CANCEL_REGISTRATION
             | MSG_ILK_SET_TENANT
             | MSG_ILK_ADD_CHANNEL
             | MSG_ILK_SET_DEFINITION
@@ -11089,7 +11269,7 @@ fn born_email(ilk: &IlkRecord) -> Option<&str> {
 /// blocks the tenant's purge until it is charged elsewhere.
 fn is_pending_signup(ilk: &IlkRecord) -> bool {
     ilk.ilk_type.trim() == "human"
-        && ilk.registration_status == "temporary"
+        && not_registered_yet(&ilk.registration_status)
         && ilk
             .identifiers
             .iter()
@@ -15185,6 +15365,384 @@ mod tests {
             .iter()
             .find(|held| held.id_type == id_type)
             .unwrap_or_else(|| panic!("no {id_type} identifier"))
+    }
+
+    // ---- A registration by the frontdesk: the status `registering`
+    // (docs/registration-by-capability-v1.md §5.1) ----
+
+    /// Bruno, who wrote to an ED by mail and whom nobody registered: a temporary person of the
+    /// tenant he wrote to.
+    fn fd_bruno(store: &mut IdentityStore) -> String {
+        rg_provision(store, LC_TENANT, EMAIL_TYPE, "bruno@rumbo.example")
+    }
+
+    /// ILK_BEGIN_REGISTRATION takes a temporary person to `registering`, and answers ok with no
+    /// change for one already there: a second door may ask for the same person.
+    /// ILK_CANCEL_REGISTRATION takes them back to `temporary`, from `registering` alone, so a
+    /// cancel that changed nothing never reads as one that did.
+    #[test]
+    fn a_registration_begins_from_temporary_and_is_cancelled_from_registering_alone() {
+        let mut store = rg_store();
+        let bruno = fd_bruno(&mut store);
+
+        let (code, detail) = ed_refusal(
+            store
+                .cancel_registration(&bruno)
+                .expect_err("nothing begun"),
+        );
+        assert_eq!(code, "INVALID_REGISTRATION_STATUS");
+        assert!(detail.contains("temporary"), "{detail}");
+        assert_eq!(store.ilks[&bruno].registration_status, "temporary");
+
+        let (ok, changed) = store.begin_registration(&bruno).expect("it begins");
+        assert_eq!(
+            ok,
+            json!({"status": "ok", "ilk_id": bruno, "changed": true,
+                   "registration_status": "registering"})
+        );
+        assert_eq!(changed.as_deref(), Some(bruno.as_str()));
+        assert_eq!(store.ilks[&bruno].registration_status, "registering");
+
+        // Asked again: ok, and no ILK to write.
+        let (ok, changed) = store.begin_registration(&bruno).expect("already begun");
+        assert_eq!(
+            ok,
+            json!({"status": "ok", "ilk_id": bruno, "changed": false,
+                   "registration_status": "registering"})
+        );
+        assert_eq!(changed, None);
+        assert_eq!(store.ilks[&bruno].registration_status, "registering");
+
+        let (ok, changed) = store.cancel_registration(&bruno).expect("it is cancelled");
+        assert_eq!(
+            ok,
+            json!({"status": "ok", "ilk_id": bruno, "changed": true,
+                   "registration_status": "temporary"})
+        );
+        assert_eq!(changed.as_deref(), Some(bruno.as_str()));
+        assert_eq!(store.ilks[&bruno].registration_status, "temporary");
+
+        // And it begins again: the circuit starts over when the person accepts later.
+        store.begin_registration(&bruno).expect("it begins again");
+        assert_eq!(store.ilks[&bruno].registration_status, "registering");
+    }
+
+    /// A registration is of a person nobody registered: a registered person (`partial`,
+    /// `complete`), a node's ILK, an ED, a marked ILK and one that does not exist are refused,
+    /// each with its code, and nothing changes.
+    #[test]
+    fn a_registration_is_of_a_person_nobody_registered_yet() {
+        let mut store = rg_store();
+        let ana = rg_with_ana(&mut store);
+        let partial = rg_provision(&mut store, LC_TENANT, "slack", "U_PARTIAL");
+        store.ilks.get_mut(&partial).unwrap().registration_status = "partial".to_string();
+        let bot = store
+            .provision_temporary_ilk(
+                IlkProvisionRequest {
+                    id_type: "slack".to_string(),
+                    identifier: "UBOT".to_string(),
+                    tenant_id: None,
+                    ilk_type: Some("agent".to_string()),
+                    scope: None,
+                    phone: None,
+                },
+                None,
+                TEST_CLOUD_RELAY,
+            )
+            .map(|done| done.answer)
+            .expect("provision an agent");
+        let bot = bot["ilk_id"].as_str().expect("ilk_id").to_string();
+        let laura = ed_laura(&mut store);
+        let gone = rg_provision(&mut store, LC_TENANT, "slack", "U_GONE");
+        store.ilks.get_mut(&gone).unwrap().deleted_at_ms = Some(1);
+        let nobody = format!("ilk:{}", Uuid::new_v4());
+        let before = store.ilks.clone();
+
+        for (ilk_id, code) in [
+            (ana.as_str(), "INVALID_REGISTRATION_STATUS"),
+            (partial.as_str(), "INVALID_REGISTRATION_STATUS"),
+            (bot.as_str(), "INVALID_ILK_TYPE"),
+            (laura.as_str(), ILK_VIRTUAL),
+            (gone.as_str(), "ILK_NOT_FOUND"),
+            (nobody.as_str(), "ILK_NOT_FOUND"),
+            ("bruno", "INVALID_REQUEST"),
+        ] {
+            let (begin, _) = ed_refusal(
+                store
+                    .begin_registration(ilk_id)
+                    .expect_err("no registration begins"),
+            );
+            assert_eq!(begin, code, "begin {ilk_id}");
+            let (cancel, _) = ed_refusal(
+                store
+                    .cancel_registration(ilk_id)
+                    .expect_err("no registration is cancelled"),
+            );
+            assert_eq!(cancel, code, "cancel {ilk_id}");
+        }
+        assert_eq!(store.ilks, before);
+
+        // An ED's refusal names the action that was refused.
+        ed_assert_virtual_refusal(
+            store.begin_registration(&laura).expect_err("an ED"),
+            MSG_ILK_BEGIN_REGISTRATION,
+        );
+        ed_assert_virtual_refusal(
+            store.cancel_registration(&laura).expect_err("an ED"),
+            MSG_ILK_CANCEL_REGISTRATION,
+        );
+    }
+
+    /// ILK_REGISTER ends a registration with one: the `registering` person is `complete`, and no
+    /// registration of theirs is left to begin or cancel. A `registering` person who registers
+    /// with an email another person holds merges into that person as a temporary one does, and
+    /// what was asked for the ILK they wrote with is then asked of whom they are.
+    #[test]
+    fn a_registration_ends_with_ilk_register_as_a_temporary_persons_does() {
+        let mut store = rg_store();
+        let bruno = fd_bruno(&mut store);
+        store.begin_registration(&bruno).expect("it begins");
+        let reply = rg_register(
+            &mut store,
+            &bruno,
+            LC_TENANT,
+            json!({"display_name": "Bruno Diaz", "email": "bruno@rumbo.example"}),
+        )
+        .expect("Bruno registers");
+        assert_eq!(reply["ilk_id"], bruno.as_str());
+        assert_eq!(reply["registration_status"], "complete");
+        assert_eq!(reply["merged"], false);
+        assert_eq!(store.ilks[&bruno].registration_status, "complete");
+        for refusal in [
+            store.begin_registration(&bruno).expect_err("registered"),
+            store.cancel_registration(&bruno).expect_err("registered"),
+        ] {
+            assert_eq!(ed_refusal(refusal).0, "INVALID_REGISTRATION_STATUS");
+        }
+
+        // Ana is registered; she writes from WhatsApp, a new temporary ILK the frontdesk takes,
+        // and gives her registered email.
+        let ana = rg_with_ana(&mut store);
+        let temp = rg_provision(&mut store, LC_TENANT, "whatsapp", "+5491100000001");
+        store.begin_registration(&temp).expect("it begins");
+        let reply = rg_register(
+            &mut store,
+            &temp,
+            LC_TENANT,
+            json!({"display_name": "Ana P", "email": "ana@acme.com"}),
+        )
+        .expect("the registering ILK merges into Ana");
+        assert_eq!(reply["ilk_id"], ana.as_str());
+        assert_eq!(reply["merged"], true);
+        assert_eq!(reply["merged_from_ilk_id"], temp.as_str());
+        assert_eq!(store.ilks[&ana].registration_status, "complete");
+        assert!(!store.ilks.contains_key(&temp));
+        // The ILK she wrote with is Ana now: no registration of hers begins.
+        let (code, detail) = ed_refusal(store.begin_registration(&temp).expect_err("Ana"));
+        assert_eq!(code, "INVALID_REGISTRATION_STATUS");
+        assert!(detail.contains(&ana), "{detail}");
+    }
+
+    /// Every rule for a person nobody registered holds while the frontdesk registers them: a
+    /// `registering` person is still a contact of the tenant they wrote to, and a pending signup
+    /// stays one.
+    #[test]
+    fn a_registering_person_is_still_a_contact_and_a_pending_signup() {
+        let mut store = rg_store();
+        let bruno = fd_bruno(&mut store);
+        assert!(store.is_contact_of(&bruno, LC_TENANT));
+        store.begin_registration(&bruno).expect("it begins");
+        assert!(store.is_contact(&bruno));
+        assert!(store.is_contact_of(&bruno, LC_TENANT));
+        assert!(!store.is_contact_of(&bruno, OTHER_TENANT));
+
+        let (ok, _) =
+            sc_account_provision(&mut store, LC_TENANT, "carla@globex.example").expect("signup");
+        let signup = ok["ilk_id"].as_str().expect("ilk_id").to_string();
+        assert!(is_pending_signup(&store.ilks[&signup]));
+        store.begin_registration(&signup).expect("it begins");
+        assert!(is_pending_signup(&store.ilks[&signup]));
+        assert!(!store.is_contact(&signup));
+
+        assert!(not_registered_yet("temporary"));
+        assert!(not_registered_yet(REG_STATUS_REGISTERING));
+        assert!(!not_registered_yet("partial"));
+        assert!(!not_registered_yet("complete"));
+    }
+
+    /// The shared memory says a `registering` person's status with a code of its own, 3, which
+    /// the router's system policy reads (policy/system.rego); the other codes are as they were.
+    #[test]
+    fn the_shm_entry_of_a_registering_person_carries_its_status() {
+        assert_eq!(parse_registration_status_for_shm("temporary"), 0);
+        assert_eq!(parse_registration_status_for_shm("partial"), 1);
+        assert_eq!(parse_registration_status_for_shm("complete"), 2);
+        assert_eq!(parse_registration_status_for_shm("registering"), 3);
+        assert_eq!(SHM_REG_STATUS_REGISTERING, 3);
+        assert_eq!(parse_registration_status_for_shm("nothing known"), 0);
+
+        let mut store = rg_store();
+        let bruno = fd_bruno(&mut store);
+        let status_in_shm = |store: &IdentityStore| {
+            let entry = ilk_entry_from_record(&store.ilks[&bruno]).expect("Bruno's entry");
+            let uuid = *parse_prefixed_uuid(&bruno, "ilk").unwrap().as_bytes();
+            let rebuilt = identity_shm_entries(store)
+                .expect("region entries")
+                .ilks
+                .iter()
+                .find(|entry| entry.ilk_id == uuid)
+                .map(|entry| entry.registration_status);
+            // The incremental write and the full rebuild say the same.
+            assert_eq!(rebuilt, Some(entry.registration_status));
+            entry.registration_status
+        };
+        assert_eq!(status_in_shm(&store), SHM_REG_STATUS_TEMPORARY);
+        store.begin_registration(&bruno).expect("it begins");
+        assert_eq!(status_in_shm(&store), SHM_REG_STATUS_REGISTERING);
+        store.cancel_registration(&bruno).expect("it is cancelled");
+        assert_eq!(status_in_shm(&store), SHM_REG_STATUS_TEMPORARY);
+    }
+
+    /// ILK_BEGIN_REGISTRATION and ILK_CANCEL_REGISTRATION are the frontdesk's alone, on the
+    /// primary only: its own hive's frontdesk by its role, and the one the hive's file names.
+    /// Never an orchestrator (which may send ILK_REGISTER), SY.admin, a door, an IO or an ED.
+    #[tokio::test]
+    async fn only_the_frontdesk_begins_and_cancels_a_registration_on_the_primary() {
+        let primary = IdentityRuntime::new(
+            &test_hive(Some("SY.frontdesk.gov@motherbee")),
+            PathBuf::from("/tmp"),
+            true,
+            None,
+        );
+        let callers_refused = [
+            "SY.frontdesk.gov@worker1",
+            "SY.orchestrator@motherbee",
+            "SY.orchestrator@worker1",
+            "SY.admin@motherbee",
+            "SY.architect@motherbee",
+            "SY.cloud@motherbee",
+            "SY.deploy@motherbee",
+            "SY.identity@motherbee",
+            "WF.imprenta@worker1",
+            "IO.imap.ed4qm7k2xa.laura_ed.fluxbee.ai@worker1",
+            "AI.ed4qm7k2xa@worker1",
+        ];
+        for (action, response) in [
+            (
+                MSG_ILK_BEGIN_REGISTRATION,
+                MSG_ILK_BEGIN_REGISTRATION_RESPONSE,
+            ),
+            (
+                MSG_ILK_CANCEL_REGISTRATION,
+                MSG_ILK_CANCEL_REGISTRATION_RESPONSE,
+            ),
+        ] {
+            assert!(primary.is_authorized(action, Some("SY.frontdesk.gov@motherbee")));
+            assert!(!primary.is_authorized(action, None), "{action}");
+            for caller in callers_refused {
+                assert!(
+                    !primary.is_authorized(action, Some(caller)),
+                    "{action} {caller}"
+                );
+            }
+            assert!(action_requires_primary(action));
+            assert!(!is_lifecycle_action(action));
+            assert_eq!(response_name(action), response);
+        }
+        // A frontdesk the hive's file names by another name is taken by that name, as for
+        // ILK_REGISTER.
+        let named = IdentityRuntime::new(
+            &test_hive(Some("AI.frontdesk.custom@motherbee")),
+            PathBuf::from("/tmp"),
+            true,
+            None,
+        );
+        for action in [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION] {
+            assert!(named.is_authorized(action, Some("AI.frontdesk.custom@motherbee")));
+            assert!(!named.is_authorized(action, Some("AI.frontdesk.other@motherbee")));
+        }
+
+        let answer = |hive_id: &str, is_primary: bool, caller: &str, action: &str| {
+            let hive = rt_hive(hive_id, if is_primary { "motherbee" } else { "worker" });
+            let caller = caller.to_string();
+            let action = action.to_string();
+            let identity = format!("SY.identity@{hive_id}");
+            async move {
+                let mut runtime =
+                    IdentityRuntime::new(&hive, PathBuf::from("/tmp"), is_primary, None);
+                runtime.store = rg_store();
+                let bruno = fd_bruno(&mut runtime.store);
+                let before = runtime.store.ilks.clone();
+                let (client, mut harness) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+                    &identity,
+                    build_identity_rpc_profile().expect("profile"),
+                );
+                let request = Message {
+                    routing: Routing {
+                        src: Uuid::new_v4().to_string(),
+                        src_l2_name: Some(caller),
+                        dst: Destination::Unicast(identity.clone()),
+                        ttl: 16,
+                        trace_id: Uuid::new_v4().to_string(),
+                    },
+                    meta: Meta {
+                        msg_type: SYSTEM_KIND.to_string(),
+                        msg: Some(action.clone()),
+                        ..Meta::default()
+                    },
+                    payload: json!({"ilk_id": bruno}),
+                };
+                let mut control = IdentityControlState {
+                    schema_version: IDENTITY_CONFIG_SCHEMA_VERSION,
+                    config_version: 0,
+                    secret_source: IdentityDbSecretSource::Missing,
+                    db_ready: false,
+                    last_error: None,
+                };
+                let deltas = runtime
+                    .process_system_message(
+                        &client.sender_snapshot(),
+                        &request,
+                        None,
+                        &mut control,
+                        &identity,
+                    )
+                    .await
+                    .expect("handled");
+                assert!(deltas.is_empty());
+                assert_eq!(runtime.store.ilks, before);
+                let reply = harness
+                    .next_outgoing_within(Duration::from_secs(1))
+                    .await
+                    .expect("an answer");
+                assert_eq!(reply.meta.msg.as_deref(), Some(response_name(&action)));
+                reply.payload["error_code"].clone()
+            }
+        };
+        for action in [MSG_ILK_BEGIN_REGISTRATION, MSG_ILK_CANCEL_REGISTRATION] {
+            for caller in [
+                "SY.orchestrator@motherbee",
+                "SY.admin@motherbee",
+                "AI.ed4qm7k2xa@worker1",
+            ] {
+                assert_eq!(
+                    answer("motherbee", true, caller, action).await,
+                    json!("UNAUTHORIZED_REGISTRAR"),
+                    "{action} {caller}"
+                );
+            }
+            assert_eq!(
+                answer("worker1", false, "SY.frontdesk.gov@worker1", action).await,
+                json!("NOT_PRIMARY"),
+                "{action}"
+            );
+            // Past both checks: a primary without its database writes nothing.
+            assert_eq!(
+                answer("motherbee", true, "SY.frontdesk.gov@motherbee", action).await,
+                json!("DB_NOT_READY"),
+                "{action}"
+            );
+        }
     }
 
     #[test]
@@ -27461,6 +28019,11 @@ mod tests {
         let contact = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0ANA");
         // Pedro and Tomas, who only wrote: temporary people of the tenant each wrote to.
         let pedro = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0PEDRO");
+        // Pedro is one the frontdesk is registering (docs/registration-by-capability-v1.md §5.1):
+        // the status is a row's like any other, and marked, restored and purged as a temporary's.
+        store
+            .begin_registration(&pedro)
+            .expect("the frontdesk takes Pedro");
         let tomas = rg_provision(&mut store, OTHER_TENANT, EMAIL_TYPE, "tomas@other.example");
         // A Fluxbee Cloud account: its email in the installation's scope.
         let account = sc_account(&mut store, LC_TENANT, "Carla@Globex.example");

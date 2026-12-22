@@ -451,6 +451,22 @@ pub struct TenantEntry {
     pub updated_at: u64,
 }
 
+/// The code of the status `registering` in an `IlkEntry`: a person the frontdesk is registering
+/// (docs/registration-by-capability-v1.md §5.1). SY.identity writes it.
+pub const ILK_REG_STATUS_REGISTERING: u8 = 3;
+
+/// The name of an `IlkEntry`'s `registration_status`, as SY.identity writes its codes; `None` for
+/// a code no version of it writes.
+pub fn registration_status_name(code: u8) -> Option<&'static str> {
+    match code {
+        0 => Some("temporary"),
+        1 => Some("partial"),
+        2 => Some("complete"),
+        ILK_REG_STATUS_REGISTERING => Some("registering"),
+        _ => None,
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct IlkEntry {
@@ -2239,6 +2255,17 @@ impl IdentityRegionReader {
         identifiers_of_from_region(header, self.mmap.as_ref(), &self.layout, ilk_id)
     }
 
+    /// The registration status of the ILK `ilk_id` answers, its code as the region holds it
+    /// (`registration_status_name`): an ILK merged into another is followed to the one that stays.
+    /// `Some(None)` when the region holds no active entry for it, `None` when the region could not
+    /// be read. A read of that one entry: nothing of the region is copied, which is what the
+    /// router asks for a message a channel's node sends (docs/registration-by-capability-v1.md
+    /// §5.2).
+    pub fn registration_status_of(&self, ilk_id: [u8; 16]) -> Option<Option<u8>> {
+        let header = self.header_ref()?;
+        registration_status_from_region(header, self.mmap.as_ref(), &self.layout, ilk_id)
+    }
+
     fn header_ref(&self) -> Option<&IdentityHeader> {
         header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
     }
@@ -3414,6 +3441,43 @@ fn identifiers_of_from_region(
     }
 }
 
+/// `IdentityRegionReader::registration_status_of`: the alias of `ilk_id`, when it has one, then
+/// the entry of the ILK that stays, read in place under the region's seqlock.
+fn registration_status_from_region(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    ilk_id: [u8; 16],
+) -> Option<Option<u8>> {
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
+            return None;
+        }
+        let s1 = header.seq.load(Ordering::Acquire);
+        if s1 & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
+        atomic::fence(Ordering::Acquire);
+        let max_ilks = layout.limits.max_ilks as usize;
+        let ilk_count = (header.ilk_count as usize).min(max_ilks);
+        let ilks = read_slice::<IlkEntry>(mmap, layout.ilk_offset, max_ilks)?;
+        let max_aliases = layout.limits.max_ilk_aliases as usize;
+        let alias_count = (header.ilk_alias_count as usize).min(max_aliases);
+        let aliases = read_slice::<IlkAliasEntry>(mmap, layout.ilk_alias_offset, max_aliases)?;
+        let stays = find_alias_entry_index(&aliases[..alias_count], ilk_id)
+            .map_or(ilk_id, |slot| aliases[slot].canonical_ilk_id);
+        let found = find_ilk_entry_index(&ilks[..ilk_count], stays)
+            .map(|slot| ilks[slot].registration_status);
+        atomic::fence(Ordering::Acquire);
+        let s2 = header.seq.load(Ordering::Acquire);
+        if s1 == s2 {
+            return Some(found);
+        }
+    }
+}
+
 fn read_opa_header_snapshot(header: &OpaHeader) -> Option<OpaHeaderSnapshot> {
     let start = Instant::now();
     loop {
@@ -4177,7 +4241,7 @@ fn empty_tenant_entry() -> TenantEntry {
     }
 }
 
-fn empty_ilk_entry() -> IlkEntry {
+pub(crate) fn empty_ilk_entry() -> IlkEntry {
     IlkEntry {
         ilk_id: [0u8; 16],
         ilk_type: 0,
@@ -4629,6 +4693,70 @@ mod tests {
             writer.replace_identifiers_for_ilk([7u8; 16], &[phone]),
             Err(ShmError::IlkNotFound)
         ));
+
+        cleanup_shm(&name);
+    }
+
+    /// A reader says one ILK's registration status without a copy of the region: the code its
+    /// entry holds, an ILK merged into another answered by the one that stays, nothing for an ILK
+    /// the region does not hold or holds no longer.
+    #[test]
+    fn a_reader_says_one_ilk_s_registration_status() {
+        let limits = IdentityRegionLimits {
+            max_ilks: 3,
+            max_tenants: 1,
+            max_vocabulary: 1,
+            max_ilk_aliases: 1,
+        };
+        let (name, mut writer) = identity_region_for_test("jsid-r-", limits);
+        let tenant = [9u8; 16];
+        let (bruno, ana, wrote_as) = ([2u8; 16], [4u8; 16], [6u8; 16]);
+        let entry = |ilk_id: [u8; 16], status: u8| {
+            let mut entry = test_ilk_entry(ilk_id, tenant);
+            entry.registration_status = status;
+            entry
+        };
+        writer.upsert_ilk_entry(entry(bruno, 0)).expect("Bruno");
+        writer.upsert_ilk_entry(entry(ana, 2)).expect("Ana");
+
+        let reader = IdentityRegionReader::open_read_only_auto(&name).expect("open reader");
+        assert_eq!(reader.registration_status_of(bruno), Some(Some(0)));
+        assert_eq!(reader.registration_status_of(ana), Some(Some(2)));
+        assert_eq!(reader.registration_status_of(wrote_as), Some(None));
+
+        // The frontdesk takes Bruno: the same reader says so at its next read.
+        writer
+            .upsert_ilk_entry(entry(bruno, ILK_REG_STATUS_REGISTERING))
+            .expect("Bruno, registering");
+        assert_eq!(
+            reader.registration_status_of(bruno),
+            Some(Some(ILK_REG_STATUS_REGISTERING))
+        );
+
+        // An ILK that merged into Ana is answered by Ana's entry.
+        writer
+            .upsert_ilk_alias_entry(IlkAliasEntry {
+                old_ilk_id: wrote_as,
+                canonical_ilk_id: ana,
+                merged_at: 1,
+                flags: FLAG_ACTIVE,
+                _reserved: [0u8; 22],
+            })
+            .expect("the alias");
+        assert_eq!(reader.registration_status_of(wrote_as), Some(Some(2)));
+
+        // An entry taken out is no one's.
+        assert!(writer.remove_ilk_entry(bruno).expect("Bruno goes"));
+        assert_eq!(reader.registration_status_of(bruno), Some(None));
+
+        assert_eq!(registration_status_name(0), Some("temporary"));
+        assert_eq!(registration_status_name(1), Some("partial"));
+        assert_eq!(registration_status_name(2), Some("complete"));
+        assert_eq!(
+            registration_status_name(ILK_REG_STATUS_REGISTERING),
+            Some("registering")
+        );
+        assert_eq!(registration_status_name(4), None);
 
         cleanup_shm(&name);
     }

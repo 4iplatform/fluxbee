@@ -67,6 +67,8 @@ const SHM_ILK_TYPE_LEGAL_ENTITY: u8 = 3;
 const SHM_REG_STATUS_TEMPORARY: u8 = 0;
 const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
+/// A person the frontdesk is registering (docs/registration-by-capability-v1.md §5.1).
+const SHM_REG_STATUS_REGISTERING: u8 = 3;
 
 /// The scope of an identifier the whole installation answers for: an ED's own, and the verified
 /// email of a Fluxbee Cloud account (docs/ich-and-identifiers-v1.md §3.2). Any other scope is a
@@ -2137,6 +2139,7 @@ fn registration_status_from_shm(value: u8) -> String {
         SHM_REG_STATUS_TEMPORARY => "temporary",
         SHM_REG_STATUS_PARTIAL => "partial",
         SHM_REG_STATUS_COMPLETE => "complete",
+        SHM_REG_STATUS_REGISTERING => "registering",
         _ => "unknown",
     }
     .to_string()
@@ -3364,6 +3367,13 @@ mod tests {
             Some("temporary")
         );
         assert!(directory.ilk(LAURA).is_some_and(|ilk| ilk.is_virtual));
+
+        // Each code SY.identity writes has its name; any other is unknown, never a status.
+        assert_eq!(registration_status_from_shm(0), "temporary");
+        assert_eq!(registration_status_from_shm(1), "partial");
+        assert_eq!(registration_status_from_shm(2), "complete");
+        assert_eq!(registration_status_from_shm(3), "registering");
+        assert_eq!(registration_status_from_shm(4), "unknown");
     }
 
     /// A lookup goes on past the slots other keys hold and the ones an identifier was taken out

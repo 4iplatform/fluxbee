@@ -18,9 +18,12 @@
 //! `authorize_system()`'s contract.
 //!
 //! This file also hosts the SYSTEM routing-SELECTION entrypoint `frontdesk_route`
-//! (`route_to_frontdesk()`): whether an unidentified (no ilk) or `temporary` sender is force-
-//! routed to the identity frontdesk — the decision that used to be a hardcoded `if` in the router
-//! (`apply_identity_pre_resolve`). Same baked-wasm / single-source / fail-closed model as `allow`.
+//! (`route_to_frontdesk()`): whether a message goes to the identity frontdesk — one with no
+//! destination by an unidentified (no ilk), `temporary` or `registering` sender, and what a
+//! `registering` person writes by their channel although its node names its destination
+//! (docs/registration-by-capability-v1.md §3). The decision used to be a hardcoded `if` in the
+//! router (`apply_identity_pre_resolve`). Same baked-wasm / single-source / fail-closed model as
+//! `allow`.
 //!
 //! Composition contract: `final_allow = system_allow AND user_allow`, and a SYSTEM deny is
 //! FINAL — the user layer may only narrow, never broaden, and can never sever the cross-hive
@@ -198,10 +201,14 @@ pub fn ensure_system_policy_loaded() -> Result<(), String> {
         let mut resolver = system_route_opa()
             .lock()
             .map_err(|_| "system route policy mutex poisoned".to_string())?;
-        let probe = serde_json::json!({
-            "src_ilk_present": true,
-            "registration_status": "complete",
-        });
+        let probe = RouteFacts {
+            src_ilk_present: true,
+            registration_status: Some("complete"),
+            dst_present: true,
+            from_channel: true,
+            notice: false,
+        }
+        .input();
         resolver.evaluate_allow(&probe, None).map_err(|err| {
             format!("baked system_route.wasm (fluxbee/system/frontdesk_route) unusable: {err}")
         })?;
@@ -239,22 +246,48 @@ pub fn authorize_system(action: &str, src_l2_name: Option<&str>, hive_id: &str) 
     }
 }
 
-/// SYSTEM routing-SELECTION decision: should this sender be force-routed to the identity
-/// frontdesk? OPA-BACKED (entrypoint `fluxbee/system/frontdesk_route`), input
-/// `{src_ilk_present, registration_status}`. Returns only the yes/no — the frontdesk NODE NAME is
-/// per-hive Rust config, substituted by the router caller. Single source of truth = the Rego (no
-/// fallback). On a poisoned lock or eval error (unreachable post-startup) it returns `false` (do
-/// NOT force), preserving normal routing rather than mass-redirecting; startup already guaranteed
-/// the wasm evaluates.
-pub fn route_to_frontdesk(registration_status: Option<&str>, src_ilk_present: bool) -> bool {
+/// What the router knows of a message when it asks whether it goes to the frontdesk
+/// (`route_to_frontdesk`): the input of `fluxbee/system/frontdesk_route`, facts alone. The
+/// decision is the Rego's (docs/registration-by-capability-v1.md §3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouteFacts<'a> {
+    /// The message carries an ILK (`meta.src_ilk`).
+    pub src_ilk_present: bool,
+    /// That ILK's registration status in this hive's copy of identity, when its entry was read.
+    pub registration_status: Option<&'a str>,
+    /// The message names the node it goes to: false for one the router resolves.
+    pub dst_present: bool,
+    /// The node that sends it is a channel's, an IO node: what a person writes arrives by one.
+    pub from_channel: bool,
+    /// It is a notice of its channel (`meta.context.io.notice`), not what the person wrote to
+    /// the node it names.
+    pub notice: bool,
+}
+
+impl RouteFacts<'_> {
+    fn input(&self) -> serde_json::Value {
+        serde_json::json!({
+            "src_ilk_present": self.src_ilk_present,
+            "registration_status": self.registration_status,
+            "dst_present": self.dst_present,
+            "from_channel": self.from_channel,
+            "notice": self.notice,
+        })
+    }
+}
+
+/// SYSTEM routing-SELECTION decision: does this message go to the identity frontdesk? OPA-BACKED
+/// (entrypoint `fluxbee/system/frontdesk_route`), input `RouteFacts`. Returns only the yes/no —
+/// the frontdesk NODE NAME is per-hive Rust config, substituted by the router caller. Single
+/// source of truth = the Rego (no fallback). On a poisoned lock or eval error (unreachable
+/// post-startup) it returns `false` (do NOT force), preserving normal routing rather than
+/// mass-redirecting; startup already guaranteed the wasm evaluates.
+pub fn route_to_frontdesk(facts: RouteFacts<'_>) -> bool {
     let Ok(mut resolver) = system_route_opa().lock() else {
         tracing::error!("system route policy mutex poisoned; not forcing frontdesk");
         return false;
     };
-    let input = serde_json::json!({
-        "src_ilk_present": src_ilk_present,
-        "registration_status": registration_status,
-    });
+    let input = facts.input();
     match resolver.evaluate_allow(&input, None) {
         Ok(route) => route,
         Err(err) => {
@@ -1079,25 +1112,117 @@ mod tests {
         ensure_system_policy_loaded().expect("baked SYSTEM policy wasms must load");
     }
 
+    /// The facts of a message with no destination: whether it carries an ILK, and its status.
+    fn unaddressed(registration_status: Option<&str>, src_ilk_present: bool) -> RouteFacts<'_> {
+        RouteFacts {
+            src_ilk_present,
+            registration_status,
+            ..RouteFacts::default()
+        }
+    }
+
     #[test]
-    fn route_to_frontdesk_forces_none_and_temporary_only() {
-        // The moved routing decision, now OPA-backed (policy/system_route.wasm). Truth table:
-        //   no src_ilk at all              -> frontdesk (the NEW None case)
-        //   present + "temporary"          -> frontdesk (the moved `if`)
-        //   present + partial/complete/etc -> NOT forced (flow to operator OPA)
+    fn a_message_with_no_destination_goes_to_the_frontdesk_until_its_writer_is_registered() {
+        // The routing decision, OPA-backed (policy/system_route.wasm). Truth table, for a message
+        // the router resolves, whoever sends it:
+        //   no src_ilk at all                     -> frontdesk
+        //   present + "temporary" / "registering" -> frontdesk
+        //   present + partial/complete/etc        -> NOT forced (flow to operator OPA)
         //   present + null status (edge self_ilk) -> NOT forced
 
         // (a) No ilk on the message -> always force, regardless of status value.
-        assert!(route_to_frontdesk(None, false));
-        assert!(route_to_frontdesk(Some("temporary"), false));
-        assert!(route_to_frontdesk(Some("complete"), false));
+        assert!(route_to_frontdesk(unaddressed(None, false)));
+        assert!(route_to_frontdesk(unaddressed(Some("temporary"), false)));
+        assert!(route_to_frontdesk(unaddressed(Some("complete"), false)));
 
-        // (b) Present ilk: only "temporary" forces.
-        assert!(route_to_frontdesk(Some("temporary"), true));
-        assert!(!route_to_frontdesk(Some("partial"), true));
-        assert!(!route_to_frontdesk(Some("complete"), true));
-        assert!(!route_to_frontdesk(Some("unknown"), true));
+        // (b) Present ilk: "temporary" forces, and so does "registering" (a second door's
+        // message for a person the frontdesk already has).
+        assert!(route_to_frontdesk(unaddressed(Some("temporary"), true)));
+        assert!(route_to_frontdesk(unaddressed(Some("registering"), true)));
+        assert!(!route_to_frontdesk(unaddressed(Some("partial"), true)));
+        assert!(!route_to_frontdesk(unaddressed(Some("complete"), true)));
+        assert!(!route_to_frontdesk(unaddressed(Some("unknown"), true)));
         // Present-but-unresolved (edge-stamped system self_ilk): status null, src_ilk PRESENT.
-        assert!(!route_to_frontdesk(None, true));
+        assert!(!route_to_frontdesk(unaddressed(None, true)));
+
+        // Who sends it and whether it is a notice change nothing for a message with no
+        // destination.
+        for (from_channel, notice) in [(true, false), (false, true), (true, true)] {
+            let facts = |status, src_ilk_present| RouteFacts {
+                from_channel,
+                notice,
+                ..unaddressed(status, src_ilk_present)
+            };
+            assert!(route_to_frontdesk(facts(None, false)));
+            assert!(route_to_frontdesk(facts(Some("temporary"), true)));
+            assert!(route_to_frontdesk(facts(Some("registering"), true)));
+            assert!(!route_to_frontdesk(facts(Some("complete"), true)));
+        }
+    }
+
+    /// docs/registration-by-capability-v1.md §3: a message that names its node is delivered as
+    /// addressed, whoever writes it, but for one case: what a `registering` person writes by
+    /// their channel, which is the frontdesk's unless it is a notice. The router reads identity
+    /// only for a message a channel's node sends (`frontdesk_for_a_registering_writer`), which
+    /// this table holds the rule to: it says no for every message another node sends.
+    #[test]
+    fn a_message_that_names_its_node_goes_to_the_frontdesk_only_from_a_registering_writer() {
+        let named = |status, src_ilk_present, from_channel, notice| RouteFacts {
+            src_ilk_present,
+            registration_status: status,
+            dst_present: true,
+            from_channel,
+            notice,
+        };
+        // The one case.
+        assert!(route_to_frontdesk(named(
+            Some("registering"),
+            true,
+            true,
+            false
+        )));
+        // Its notice is its node's destination's, as today.
+        assert!(!route_to_frontdesk(named(
+            Some("registering"),
+            true,
+            true,
+            true
+        )));
+        // A stranger is answered by the node their channel names, and so is a registered person.
+        for status in [
+            None,
+            Some("temporary"),
+            Some("partial"),
+            Some("complete"),
+            Some("unknown"),
+        ] {
+            for notice in [false, true] {
+                assert!(
+                    !route_to_frontdesk(named(status, true, true, notice)),
+                    "{status:?} notice={notice}"
+                );
+                assert!(
+                    !route_to_frontdesk(named(status, false, true, notice)),
+                    "no ILK, {status:?} notice={notice}"
+                );
+            }
+        }
+        // What another node sends about a person, their ILK on it, is never the frontdesk's.
+        for status in [
+            None,
+            Some("temporary"),
+            Some("registering"),
+            Some("partial"),
+            Some("complete"),
+        ] {
+            for (src_ilk_present, notice) in
+                [(true, false), (true, true), (false, false), (false, true)]
+            {
+                assert!(
+                    !route_to_frontdesk(named(status, src_ilk_present, false, notice)),
+                    "{status:?} src_ilk_present={src_ilk_present} notice={notice}"
+                );
+            }
+        }
     }
 }

@@ -29,8 +29,15 @@
 # ── Entrypoint (2): fluxbee/system/frontdesk_route — SELECTION (force-route to the identity
 #   frontdesk). This is the routing decision that used to be a hardcoded `if` in the router
 #   (apply_identity_pre_resolve); it now lives HERE, visible as policy.
-#   input  = { "src_ilk_present": <bool>, "registration_status": <"temporary"|"partial"|"complete"|null> }
+#   input  = { "src_ilk_present": <bool>,
+#              "registration_status": <"temporary"|"registering"|"partial"|"complete"|null>,
+#              "dst_present": <bool>,   the message names the node it goes to
+#              "from_channel": <bool>,  the node that sends it is a channel's (an IO node)
+#              "notice": <bool> }       it is a notice of its channel (meta.context.io.notice)
 #   output = frontdesk_route (boolean)
+#   The router asks it for a message with no destination, at every router that resolves it, and
+#   once for a message a channel's node sends with its destination named, at the router that
+#   takes it from that node (docs/registration-by-capability-v1.md §3, §5.2).
 #   The frontdesk NODE NAME is NOT here — it is per-hive Rust config (SY.frontdesk.gov@<hive>,
 #   hive.yaml-overridable); the router substitutes it when this rule yields true. A hive-agnostic
 #   wasm cannot carry a per-hive name, so the DECISION is policy and the NAME stays config.
@@ -196,19 +203,46 @@ allow if {
 }
 
 # ── SELECTION: fluxbee/system/frontdesk_route ────────────────────────────────────────────────
-# Force an as-yet-unidentified sender to the identity frontdesk (the registrar). This replaces the
-# router's old hardcoded `if registration_status == "temporary"` detour (apply_identity_pre_resolve)
-# and additionally covers the no-ilk case. Two clauses, both "the sender has no usable identity yet":
+# Which messages go to the identity frontdesk (the registrar), whatever the operator's policy
+# says. The table (docs/registration-by-capability-v1.md §3):
+#
+#   who writes            | no destination | names its node
+#   no ILK                | frontdesk      | delivered
+#   temporary             | frontdesk      | delivered (a destination that is fixed answers a
+#                         |                |   stranger: an ED does)
+#   registering           | frontdesk      | frontdesk, when a channel's node sends it and it is
+#                         |                |   no notice; else delivered
+#   partial, complete     | the operator's | delivered
 default frontdesk_route := false
 
-# (a) No ilk at all on the message — provisioning never happened / failed (identity SHM down, an
-#     anonymous ingress path, a rejected seed). Contain it at the frontdesk rather than let it flow
-#     onward to a specialist. Keys on ABSENCE of src_ilk, NOT on "status resolved to null": an
-#     edge-stamped system self_ilk is present-but-unresolved (status null, src_ilk PRESENT) and is
-#     correctly NOT caught here.
-frontdesk_route if not input.src_ilk_present
+# (a) No destination and no ilk at all on the message — provisioning never happened / failed
+#     (identity SHM down, an anonymous ingress path, a rejected seed). Contain it at the frontdesk
+#     rather than let it flow onward to a specialist. Keys on ABSENCE of src_ilk, NOT on "status
+#     resolved to null": an edge-stamped system self_ilk is present-but-unresolved (status null,
+#     src_ilk PRESENT) and is correctly NOT caught here.
+frontdesk_route if {
+	not input.dst_present
+	not input.src_ilk_present
+}
 
-# (b) A provisioned-but-unascended ilk (registration_status "temporary") — a first-contact handle;
-#     send it to the frontdesk to complete registration. partial/complete ilks are NOT force-routed
-#     (they flow to the operator routing policy).
-frontdesk_route if input.registration_status == "temporary"
+# (b) No destination, and a person nobody registered yet: a first-contact handle ("temporary"),
+#     or one the frontdesk is already registering ("registering": a second door may ask for the
+#     same person). partial/complete ilks are NOT force-routed (they flow to the operator routing
+#     policy).
+frontdesk_route if {
+	not input.dst_present
+	input.registration_status in {"temporary", "registering"}
+}
+
+# (c) What a person the frontdesk is registering writes: it goes to the frontdesk although their
+#     channel's node names its own destination (an ED's IO names its ED), until the frontdesk
+#     ends the registration and the status says so. Only what the channel's node delivers: a
+#     person's ILK also rides on what other nodes send about them (an answer of SY.cognition or
+#     SY.storage copies it), and none of that is what the person wrote. And never a notice of the
+#     channel (a copy, a machine's mail, a bounce): that one is its node's destination's, as today.
+frontdesk_route if {
+	input.dst_present
+	input.from_channel
+	input.registration_status == "registering"
+	not input.notice
+}

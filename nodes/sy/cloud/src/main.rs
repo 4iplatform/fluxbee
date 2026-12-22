@@ -1858,9 +1858,15 @@ fn ilk_shm_subset(i: &IdentityIlkOption, pending_signup: bool) -> Value {
     })
 }
 
-/// A temporary person: what a pending signup is, with the email it was born with.
+/// A person nobody registered yet, `temporary` or one the frontdesk is registering
+/// (`not_registered_yet` in SY.identity; docs/registration-by-capability-v1.md §5.1): what a
+/// pending signup is, with the email it was born with.
 fn is_temporary_person(ilk: &IdentityIlkOption) -> bool {
-    ilk.ilk_type == "human" && ilk.registration_status == "temporary"
+    ilk.ilk_type == "human"
+        && matches!(
+            ilk.registration_status.as_str(),
+            "temporary" | "registering"
+        )
 }
 
 /// Whether `ilk` is a pending signup, as SY.identity defines one (`is_pending_signup` there): a
@@ -4653,7 +4659,16 @@ mod tests {
                 person("ilk:wrote-in", "temporary"),
                 vec![shm_identifier("slack", "T0AAA/U0BBB", TEST_TENANT)],
             )
-            .with(person("ilk:nameless", "temporary"), Vec::new());
+            .with(person("ilk:nameless", "temporary"), Vec::new())
+            // One the frontdesk is registering stays what it was: a pending signup, or a contact.
+            .with(
+                person("ilk:pending-registering", "registering"),
+                vec![shm_identifier("email", "taken@acme.com", INSTALLATION)],
+            )
+            .with(
+                person("ilk:wrote-registering", "registering"),
+                vec![shm_identifier("email", "bruno@acme.com", TEST_TENANT)],
+            );
         let directory = &shm.directory;
         let pending: Vec<&str> = directory
             .ilks
@@ -4661,7 +4676,7 @@ mod tests {
             .filter(|ilk| is_pending_signup(directory, ilk))
             .map(|ilk| ilk.ilk_id.as_str())
             .collect();
-        assert_eq!(pending, ["ilk:pending"]);
+        assert_eq!(pending, ["ilk:pending", "ilk:pending-registering"]);
 
         // Each read says so: by id, in the tenant's list, and by the email itself.
         let by_id = |ilk_id: &str| {
@@ -4679,10 +4694,15 @@ mod tests {
             .filter(|ilk| ilk["pending_signup"] == true)
             .map(|ilk| ilk["ilk_id"].as_str().unwrap())
             .collect();
-        assert_eq!(listed_pending, ["ilk:pending"]);
+        assert_eq!(listed_pending, ["ilk:pending", "ilk:pending-registering"]);
         let by_email =
             |email: &str| get_ilk_by_email_from(&shm, email, None)["result"]["ilk"].clone();
         assert_eq!(by_email("pending@acme.com")["pending_signup"], true);
+        assert_eq!(by_email("taken@acme.com")["pending_signup"], true);
+        assert_eq!(
+            by_email("taken@acme.com")["registration_status"],
+            "registering"
+        );
         assert_eq!(by_email("account@acme.com")["pending_signup"], false);
         // A contact's email is no account's: nobody answers for it in the installation.
         assert_eq!(by_email("wrote@acme.com"), Value::Null);

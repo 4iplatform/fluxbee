@@ -19,17 +19,18 @@ use tokio::time::{self, Duration};
 use uuid::Uuid;
 
 use self::link::{link_queue, LinkReceiver, LinkRefusal, LinkSender};
+use self::system_policy::RouteFacts;
 use crate::config::RouterConfig;
 use crate::opa::OpaResolver;
 use crate::shm::{
-    copy_bytes_with_len, memory_shm_name_for_hive, now_epoch_ms, sha256_bytes_is_zero,
-    sha256_bytes_to_hex, ConfigRegionReader, ConfigSnapshot, IdentityRegionReader, LsaRegionReader,
-    LsaRegionWriter, LsaSnapshot, MemoryRegionReader, MemoryShmSnapshot, OpaRegionReader,
-    OpaSnapshot, RemoteHiveEntry, RemoteNodeEntry, RemoteRouteEntry, RemoteTapEntry,
-    RemoteVpnEntry, RouterRegionReader, RouterRegionWriter, ShmError, TapEntry, VpnAssignment,
-    ACTION_DROP, ACTION_FORWARD, FLAG_ACTIVE, FLAG_DELETED, FLAG_FROZEN, FLAG_STALE,
-    HEARTBEAT_STALE_MS, HIVE_FLAG_SELF, MATCH_EXACT, MATCH_GLOB, MATCH_PREFIX, OPA_STATUS_ERROR,
-    OPA_STATUS_LOADING, OPA_STATUS_OK,
+    copy_bytes_with_len, memory_shm_name_for_hive, now_epoch_ms, registration_status_name,
+    sha256_bytes_is_zero, sha256_bytes_to_hex, ConfigRegionReader, ConfigSnapshot,
+    IdentityRegionReader, LsaRegionReader, LsaRegionWriter, LsaSnapshot, MemoryRegionReader,
+    MemoryShmSnapshot, OpaRegionReader, OpaSnapshot, RemoteHiveEntry, RemoteNodeEntry,
+    RemoteRouteEntry, RemoteTapEntry, RemoteVpnEntry, RouterRegionReader, RouterRegionWriter,
+    ShmError, TapEntry, VpnAssignment, ACTION_DROP, ACTION_FORWARD, FLAG_ACTIVE, FLAG_DELETED,
+    FLAG_FROZEN, FLAG_STALE, HEARTBEAT_STALE_MS, HIVE_FLAG_SELF, MATCH_EXACT, MATCH_GLOB,
+    MATCH_PREFIX, OPA_STATUS_ERROR, OPA_STATUS_LOADING, OPA_STATUS_OK,
 };
 use fluxbee_sdk::mesh::{
     install_crypto_provider, peer_hive_from_cert, HiveRegistry, MeshTlsMaterial,
@@ -1172,6 +1173,33 @@ async fn handle_message(
     if msg.routing.ttl == 0 {
         send_ttl_exceeded_to(&msg, &src_handle.sender, router_uuid)?;
         return Ok(());
+    }
+
+    // What a person the frontdesk is registering writes goes to the frontdesk, although their
+    // channel's node names its own destination (docs/registration-by-capability-v1.md §3). The
+    // rule is asked once, here: by the router that takes the message from its node, with this
+    // hive's copy of identity. It writes the frontdesk as the destination and the trace's entry,
+    // and the routers after it deliver the message as addressed.
+    if let Some(diverted) =
+        frontdesk_for_a_registering_writer(&msg, hive_id, identity_frontdesk_node_name)
+    {
+        tracing::info!(
+            trace_id = %msg.routing.trace_id,
+            src_l2_name = %src_handle.name,
+            src_ilk = ?msg.meta.src_ilk,
+            named = %diverted.named,
+            frontdesk = %diverted.frontdesk,
+            "router sent a registering person's message to the frontdesk"
+        );
+        msg.routing.dst = Destination::Unicast(diverted.frontdesk.clone());
+        message_trace::write_entry(
+            &mut msg,
+            router_name,
+            TraceNote {
+                to: Some(diverted.frontdesk),
+                act: vec![TRACE_ACT_REGISTERING.to_string()],
+            },
+        );
     }
 
     match &msg.routing.dst {
@@ -6612,7 +6640,7 @@ async fn resolve_target_with_identity(
     // snapshot, because it needs no identity data and must still force the frontdesk even when the
     // identity SHM is unavailable (the common cause of a missing ilk is a provisioning failure with
     // identity down). The present-ilk case (B) is handled below after canonicalization.
-    if src_ilk.is_none() && system_policy::route_to_frontdesk(None, false) {
+    if src_ilk.is_none() && system_policy::route_to_frontdesk(unaddressed_facts(msg, None, false)) {
         tracing::info!(
             trace_id = %msg.routing.trace_id,
             forced_target = %identity_frontdesk_node_name,
@@ -6684,8 +6712,13 @@ fn apply_identity_pre_resolve(
         }
         // Case B: a PRESENT src_ilk. The routing DECISION lives in policy (system.rego
         // frontdesk_route); the router only substitutes the per-hive frontdesk NODE NAME here.
-        // Present ilk => src_ilk_present = true, so only registration_status == "temporary" forces.
-        if system_policy::route_to_frontdesk(registration_status.as_deref(), true) {
+        // Present ilk => src_ilk_present = true, so only a person nobody registered yet
+        // ("temporary", "registering") forces.
+        if system_policy::route_to_frontdesk(unaddressed_facts(
+            msg,
+            registration_status.as_deref(),
+            true,
+        )) {
             return Some(identity_frontdesk_node_name.to_string());
         }
     }
@@ -6717,13 +6750,156 @@ fn canonicalize_src_ilk_and_status(
         .ilks
         .iter()
         .find(|ilk| ilk.flags & FLAG_ACTIVE != 0 && ilk.ilk_id == canonical)
-        .map(|ilk| match ilk.registration_status {
-            0 => "temporary".to_string(),
-            1 => "partial".to_string(),
-            2 => "complete".to_string(),
-            _ => "unknown".to_string(),
+        .map(|ilk| {
+            registration_status_name(ilk.registration_status)
+                .unwrap_or("unknown")
+                .to_string()
         });
     (Some(canonical_str), status)
+}
+
+/// The facts of a message the router resolves, for the system policy's `frontdesk_route`: it
+/// names no node, and the rest is read on it.
+fn unaddressed_facts<'a>(
+    msg: &Message,
+    registration_status: Option<&'a str>,
+    src_ilk_present: bool,
+) -> RouteFacts<'a> {
+    RouteFacts {
+        src_ilk_present,
+        registration_status,
+        dst_present: false,
+        from_channel: msg.routing.src_l2_name.as_deref().is_some_and(is_io_node),
+        notice: is_channel_notice(&msg.meta),
+    }
+}
+
+/// Whether a message is a notice of its channel, not what its writer wrote to the node it names:
+/// `meta.context.io.notice` is an object with a `kind` (a copy, a machine's mail, a bounce, a
+/// loop's bound), as an IO node writes it and its destination's runtime reads it
+/// (docs/io/io-skeleton-v1.md §4).
+fn is_channel_notice(meta: &Meta) -> bool {
+    meta.context
+        .as_ref()
+        .and_then(|context| context.pointer("/io/notice"))
+        .and_then(|notice| notice.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|kind| !kind.trim().is_empty())
+}
+
+/// The word the router notes in the trace when it sends a registering person's message to the
+/// frontdesk (docs/message-trace-v1.md §5).
+const TRACE_ACT_REGISTERING: &str = "registering";
+
+/// A message a channel's node sent with its destination named, which the system policy sends to
+/// the frontdesk: the node it named, and the frontdesk.
+struct Diverted {
+    named: String,
+    frontdesk: String,
+}
+
+/// Whether `msg`, as its node sent it, goes to the frontdesk instead of the node it names: what a
+/// person the frontdesk is registering writes by their channel
+/// (docs/registration-by-capability-v1.md §3). The decision is the system policy's
+/// (`frontdesk_route`, clause (c)); this gathers its facts. The rule takes only what a channel's
+/// node delivers with a person's ILK on it, so identity is read for those messages alone: one
+/// entry of this hive's copy (`read_registration_status`), and nothing for any other message.
+/// `system_policy`'s truth table holds the rule to that.
+fn frontdesk_for_a_registering_writer(
+    msg: &Message,
+    hive_id: &str,
+    identity_frontdesk_node_name: &str,
+) -> Option<Diverted> {
+    let Destination::Unicast(named) = &msg.routing.dst else {
+        return None;
+    };
+    let from_channel = msg.routing.src_l2_name.as_deref().is_some_and(is_io_node);
+    if !from_channel {
+        return None;
+    }
+    let src_ilk = get_src_ilk_from_meta(&msg.meta)?;
+    let frontdesk = identity_frontdesk_node_name.trim();
+    if frontdesk.is_empty() || named == frontdesk {
+        return None;
+    }
+    let registration_status = read_registration_status(hive_id, &src_ilk);
+    system_policy::route_to_frontdesk(RouteFacts {
+        src_ilk_present: true,
+        registration_status,
+        dst_present: true,
+        from_channel,
+        notice: is_channel_notice(&msg.meta),
+    })
+    .then(|| Diverted {
+        named: named.clone(),
+        frontdesk: frontdesk.to_string(),
+    })
+}
+
+/// How often the router says how long its reads of one ILK's registration status take, and how
+/// often that it could not read one.
+const STATUS_READ_LOG_INTERVAL_MS: u64 = 10 * 60 * 1_000;
+static STATUS_READS: AtomicU64 = AtomicU64::new(0);
+static STATUS_READ_US_TOTAL: AtomicU64 = AtomicU64::new(0);
+static STATUS_READ_US_MAX: AtomicU64 = AtomicU64::new(0);
+static STATUS_READS_LOGGED_AT_MS: AtomicU64 = AtomicU64::new(0);
+static STATUS_UNREAD_LOGGED_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a line that goes out at most once every `STATUS_READ_LOG_INTERVAL_MS` may go out now.
+fn status_read_line_due(logged_at_ms: &AtomicU64) -> bool {
+    let now = now_epoch_ms();
+    let last = logged_at_ms.load(Ordering::Relaxed);
+    now.saturating_sub(last) >= STATUS_READ_LOG_INTERVAL_MS
+        && logged_at_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
+/// The registration status of the person `src_ilk` names, in this hive's copy of identity: one
+/// entry read in place (`IdentityRegionReader::registration_status_of`), with no copy of the
+/// region and no line per message. `None` when the region cannot be read or holds no such
+/// person: the message is then delivered as addressed. The router says how long these reads
+/// take in one line every ten minutes while there are any.
+fn read_registration_status(hive_id: &str, src_ilk: &str) -> Option<&'static str> {
+    let ilk_id = parse_prefixed_uuid_bytes(src_ilk, "ilk")?;
+    let shm_name = format!("/jsr-identity-{hive_id}");
+    let started = Instant::now();
+    let read = IdentityRegionReader::open_read_only_auto(&shm_name)
+        .map_err(|err| err.to_string())
+        .and_then(|reader| {
+            reader
+                .registration_status_of(ilk_id)
+                .ok_or_else(|| "the read timed out under the region's lock".to_string())
+        });
+    let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    STATUS_READS.fetch_add(1, Ordering::Relaxed);
+    STATUS_READ_US_TOTAL.fetch_add(elapsed_us, Ordering::Relaxed);
+    STATUS_READ_US_MAX.fetch_max(elapsed_us, Ordering::Relaxed);
+    if status_read_line_due(&STATUS_READS_LOGGED_AT_MS) {
+        let reads = STATUS_READS.swap(0, Ordering::Relaxed);
+        let total_us = STATUS_READ_US_TOTAL.swap(0, Ordering::Relaxed);
+        let max_us = STATUS_READ_US_MAX.swap(0, Ordering::Relaxed);
+        tracing::info!(
+            shm = %shm_name,
+            reads,
+            mean_us = total_us.checked_div(reads).unwrap_or(0),
+            max_us,
+            "router read the registration status of who writes by a channel: its reads since the last line"
+        );
+    }
+    match read {
+        Ok(code) => code.and_then(registration_status_name),
+        Err(error) => {
+            if status_read_line_due(&STATUS_UNREAD_LOGGED_AT_MS) {
+                tracing::warn!(
+                    shm = %shm_name,
+                    error = %error,
+                    "router could not read a writer's registration status: what a channel's node sends is delivered as addressed"
+                );
+            }
+            None
+        }
+    }
 }
 
 fn parse_prefixed_uuid_bytes(value: &str, prefix: &str) -> Option<[u8; 16]> {
@@ -6757,12 +6933,9 @@ fn inject_identity_data(root: &mut serde_json::Value, snapshot: &crate::shm::Ide
         }
         let ilk_id = format_prefixed_uuid("ilk", &ilk.ilk_id);
         let tenant_id = format_prefixed_uuid("tnt", &ilk.tenant_id);
-        let registration_status = match ilk.registration_status {
-            0 => "temporary",
-            1 => "partial",
-            2 => "complete",
-            _ => "temporary",
-        };
+        // A code no version of SY.identity writes reads as a person nobody registered.
+        let registration_status =
+            registration_status_name(ilk.registration_status).unwrap_or("temporary");
         let ilk_type = match ilk.ilk_type {
             0 => "human",
             1 => "agent",
@@ -14535,6 +14708,265 @@ mod tests {
         assert_eq!(trace[1].from, "RT.gateway@motherbee");
         assert_eq!(trace[1].to.as_deref(), Some("SY.frontdesk.gov@motherbee"));
         assert_eq!(trace[1].act, ["resolve"]);
+    }
+
+    /// docs/registration-by-capability-v1.md §3, through `handle_message`: what a person the
+    /// frontdesk is registering writes by their channel goes to the frontdesk although the
+    /// channel's node names its ED, with the router's entry in the trace; their channel's notice
+    /// goes to the ED; so does what a stranger or a registered person writes, and what another
+    /// node sends with the registering person's ILK on it.
+    #[tokio::test]
+    async fn a_registering_person_s_message_goes_to_the_frontdesk_from_their_channel_alone() {
+        use crate::shm::{
+            empty_ilk_entry, IdentityRegionLimits, IdentityRegionWriter, ILK_REG_STATUS_REGISTERING,
+        };
+
+        // This hive's copy of identity, with a person of each status.
+        let hive = format!("rg{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let region = format!("/jsr-identity-{hive}");
+        let unlink = |name: &str| {
+            if let Ok(cstr) = std::ffi::CString::new(name) {
+                let _ = nix::sys::mman::shm_unlink(cstr.as_c_str());
+            }
+        };
+        unlink(&region);
+        let mut identity = IdentityRegionWriter::open_or_create(
+            &region,
+            Uuid::new_v4(),
+            &hive,
+            true,
+            IdentityRegionLimits {
+                max_ilks: 4,
+                max_tenants: 1,
+                max_vocabulary: 1,
+                max_ilk_aliases: 1,
+            },
+        )
+        .expect("identity's region");
+        let (registering, temporary, complete, unknown) = (2u8, 4u8, 6u8, 8u8);
+        for (id, status) in [
+            (registering, ILK_REG_STATUS_REGISTERING),
+            (temporary, 0),
+            (complete, 2),
+        ] {
+            let mut entry = empty_ilk_entry();
+            entry.ilk_id = [id; 16];
+            entry.tenant_id = [9u8; 16];
+            entry.flags = FLAG_ACTIVE;
+            entry.registration_status = status;
+            identity.upsert_ilk_entry(entry).expect("a person's entry");
+        }
+        let ilk = |id: u8| format_prefixed_uuid("ilk", &[id; 16]);
+
+        let channel = format!("IO.imap.ed4qm7k2xa.laura_ed.fluxbee.ai@{hive}");
+        let ed = format!("AI.ed4qm7k2xa@{hive}");
+        let frontdesk = format!("SY.frontdesk.gov@{hive}");
+        let cognition = format!("SY.cognition@{hive}");
+        let router = format!("RT.gateway@{hive}");
+        let nodes: Arc<Mutex<HashMap<Uuid, NodeHandle>>> = Arc::new(Mutex::new(HashMap::new()));
+        let mut fib = Vec::new();
+        let mut uuids = HashMap::new();
+        let mut inboxes = HashMap::new();
+        for name in [&channel, &ed, &frontdesk, &cognition] {
+            let uuid = Uuid::new_v4();
+            let (tx, rx) = link_queue("node");
+            nodes.lock().await.insert(
+                uuid,
+                NodeHandle {
+                    name: name.clone(),
+                    vpn_id: 0,
+                    sender: tx,
+                    connected_at: 0,
+                },
+            );
+            fib.push(FibEntry {
+                pattern: name.clone(),
+                match_kind: MATCH_EXACT,
+                vpn_id: 0,
+                source: FibSource::LocalNode,
+                next_hop: Some(FibNextHop::Local(uuid)),
+                admin_distance: ADMIN_DISTANCE_LOCAL,
+                priority: 0,
+                metric: 0,
+                installed_at: 0,
+                action: ACTION_FORWARD,
+            });
+            uuids.insert(name.clone(), uuid);
+            inboxes.insert(name.clone(), rx);
+        }
+        let fib = Arc::new(Mutex::new(Fib {
+            entries: fib,
+            ..Fib::default()
+        }));
+
+        // One message as `sender` sends it to `dst`, by `writer`: the node that gets it, and the
+        // message as it arrives.
+        struct Case<'a> {
+            sender: &'a str,
+            dst: String,
+            writer: String,
+            notice: bool,
+        }
+        let mut delivered_to = Vec::new();
+        let cases = [
+            // What the registering person writes: to the frontdesk, by name or by the ED's UUID.
+            Case {
+                sender: &channel,
+                dst: ed.clone(),
+                writer: ilk(registering),
+                notice: false,
+            },
+            Case {
+                sender: &channel,
+                dst: uuids[&ed].to_string(),
+                writer: ilk(registering),
+                notice: false,
+            },
+            // Their channel's notice: the ED's.
+            Case {
+                sender: &channel,
+                dst: ed.clone(),
+                writer: ilk(registering),
+                notice: true,
+            },
+            // A stranger, a registered person, and one identity does not hold: the ED's.
+            Case {
+                sender: &channel,
+                dst: ed.clone(),
+                writer: ilk(temporary),
+                notice: false,
+            },
+            Case {
+                sender: &channel,
+                dst: ed.clone(),
+                writer: ilk(complete),
+                notice: false,
+            },
+            Case {
+                sender: &channel,
+                dst: ed.clone(),
+                writer: ilk(unknown),
+                notice: false,
+            },
+            // What another node sends with the registering person's ILK on it: as addressed.
+            Case {
+                sender: &cognition,
+                dst: ed.clone(),
+                writer: ilk(registering),
+                notice: false,
+            },
+        ];
+        for case in &cases {
+            let mut message: Message = serde_json::from_slice(&test_frame(
+                uuids[case.sender],
+                "user",
+                None,
+                Destination::Unicast(case.dst.clone()),
+                serde_json::json!({"type": "text", "content": "hello"}),
+            ))
+            .unwrap();
+            message.meta.src_ilk = Some(case.writer.clone());
+            if case.notice {
+                message.meta.context =
+                    Some(serde_json::json!({"io": {"notice": {"kind": "copy"}}}));
+            }
+            message_trace::write_entry(&mut message, case.sender, TraceNote::default());
+            handle_message(
+                &message,
+                &nodes,
+                &fib,
+                &Arc::new(Mutex::new(HashMap::<Uuid, PeerNode>::new())),
+                &Arc::new(Mutex::new(HashMap::<Uuid, PeerRouter>::new())),
+                &Arc::new(Mutex::new(HashMap::<Uuid, PeerHandle>::new())),
+                &Arc::new(Mutex::new(HashMap::<String, WanPeer>::new())),
+                &Arc::new(Mutex::new(OpaResolver::new())),
+                &Arc::new(Mutex::new(BroadcastCache::new())),
+                &Arc::new(Mutex::new(None::<MemoryRegionReader>)),
+                &stream::StreamHandle::detached(),
+                &hive,
+                &frontdesk,
+                &router,
+                Uuid::new_v4(),
+                false,
+                &Arc::new(Mutex::new(None)),
+                &Arc::new(Mutex::new(HashMap::<Uuid, ReachabilityEntry>::new())),
+                None,
+            )
+            .await
+            .unwrap();
+            let mut got = Vec::new();
+            for (name, inbox) in inboxes.iter_mut() {
+                while let Ok(frame) = inbox.try_recv() {
+                    let arrived: Message = serde_json::from_slice(&frame).unwrap();
+                    got.push((name.clone(), arrived));
+                }
+            }
+            assert_eq!(
+                got.len(),
+                1,
+                "one delivery of {} by {}",
+                case.dst,
+                case.writer
+            );
+            delivered_to.push(got.remove(0));
+        }
+        unlink(&region);
+
+        let names: Vec<&str> = delivered_to.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [&frontdesk, &frontdesk, &ed, &ed, &ed, &ed, &ed].map(String::as_str)
+        );
+        // The diverted message names the frontdesk, and the trace says who sent it there and why.
+        for (_, arrived) in &delivered_to[..2] {
+            assert!(
+                matches!(&arrived.routing.dst, Destination::Unicast(dst) if *dst == frontdesk),
+                "{:?}",
+                arrived.routing.dst
+            );
+            assert_eq!(
+                arrived.routing.src_l2_name.as_deref(),
+                Some(channel.as_str())
+            );
+            let trace = message_trace::entries(arrived.meta.context.as_ref());
+            assert_eq!(trace.len(), 2, "{:?}", arrived.meta.context);
+            assert_eq!(trace[0].from, channel);
+            assert_eq!(trace[1].from, router);
+            assert_eq!(trace[1].to.as_deref(), Some(frontdesk.as_str()));
+            assert_eq!(trace[1].act, ["registering"]);
+        }
+        // Every other one arrives as its node sent it: its destination, and its node's entry alone.
+        for ((_, arrived), case) in delivered_to[2..].iter().zip(&cases[2..]) {
+            assert!(
+                matches!(&arrived.routing.dst, Destination::Unicast(dst) if *dst == case.dst),
+                "{:?}",
+                arrived.routing.dst
+            );
+            let trace = message_trace::entries(arrived.meta.context.as_ref());
+            assert_eq!(trace.len(), 1, "{:?}", arrived.meta.context);
+            assert_eq!(trace[0].from, case.sender);
+        }
+
+        assert!(is_channel_notice(&Meta {
+            context: Some(serde_json::json!({"io": {"notice": {"kind": "bounce"}}})),
+            ..Meta::default()
+        }));
+        for no_notice in [
+            serde_json::json!({}),
+            serde_json::json!({"io": {}}),
+            serde_json::json!({"io": {"notice": null}}),
+            serde_json::json!({"io": {"notice": {"kind": " "}}}),
+            serde_json::json!({"io": {"notice": "copy"}}),
+        ] {
+            assert!(
+                !is_channel_notice(&Meta {
+                    context: Some(no_notice.clone()),
+                    ..Meta::default()
+                }),
+                "{no_notice}"
+            );
+        }
+        assert!(!is_channel_notice(&Meta::default()));
     }
 
     /// A-78 through `handle_message`: SY.vault's broadcast reaches every node but the edge, its
