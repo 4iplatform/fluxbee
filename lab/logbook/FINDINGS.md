@@ -110,6 +110,15 @@ no change required
   CODED 2026-12-22 (`GET /ed-mailbox/status`, the catalog, Archi's row, the docs; commit f0ab6c15 in
   `daily_onworking_coa`, CI green); NOT LIVE: it rides the next release. The same gap in three more reads:
   A-534.
+- A-538 🟡 A credential put again with the same value tells no node: SY.vault answers `changed: false`
+  and sends no notice, so *"the same one saved again"* (A-441's way to say "try again", the skeleton's
+  message, the Cloud contract) starts nothing. Seen on 8.x 2026-12-22 (a refused address, 183 s, no log
+  line). Pending, to talk: it is SY.vault's contract with every node. Today: a new value, the connection
+  removed and ordered again, or the node restarted.
+- A-537 🟡 A connection's check records `connected` before identity answers on its channel: the IO says
+  `connected` once its server took the login, and writes its channel a moment later. Seen on 8.x
+  2026-12-22: the check read `connected` 1.1 s before identity refused the channel, and `cd_get` went on
+  saying so while the IO took and sent nothing. Pending: the skeleton's (to OK with the operator).
 - A-536 🟢 Two first calls at once can each mint SY.admin's key to the mail service: the later put stays,
   and the SHA-256 the earlier one logged or named in its refusal is of a key that is gone. Read in the
   code 2026-12-22, not seen. Pending, low: `ed_mailbox_status` always shows the one that stays.
@@ -217,7 +226,8 @@ no change required
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
 - B-30 🔴 A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
   motherbee stood "running" with no disk for two hours on 2026-12-21 (14:45Z to 16:45Z), Cloud's door
-  answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20. Brought back by stop and start. Pending:
+  answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20; the motherbee AGAIN on 2026-12-22 (02:17Z,
+  seen at once in a test and back at 02:26Z). Brought back by stop and start. Pending:
   the operator picks (PROD's disks on the server's own disk, a watch on a machine that stops writing).
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
@@ -1301,6 +1311,29 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-538 🟡 [SY.vault, the IO skeleton, the Cloud contract] pending, to talk — A credential put again with the same value tells no node
+
+**Found 2026-12-22 on 8.x (0.1.224), making the standing ED again (`r224_remake.py again`, `same_put`); checked in the code.**
+
+- **Seen live:** the customer's mailbox of the ED made again read `address_refused` (`ILK_DELETED`, A-535). Once the removed ED's person was purged (02:13:56Z), its password was put again under its key through Cloud's door, the same value (02:14:05Z, `ok` in 0.69 s). 182.8 s later the IO still read `address_refused`, and its log held no line since the refusal. Put again at 02:32Z, the door answered `changed: false`, `version: 1`.
+- **In the code:** `handle_put` builds its notice only when the value changed (src/bin/sy_vault.rs: *"Idempotent re-puts (same value) return changed=false and version unchanged — emitting an event for those would spam consumers with no-ops"*). The skeleton tries a refused login or a refused address again on that notice alone (`credentials_loop`, nodes/io/skeleton/src/runtime.rs: *"Only the notice says the credential was saved, which tries a refused login again (A-441)"*; `refresh_credentials(saved)`): the 15-minute read and a router reconnect start nothing, by A-441's decision (a server locks an account out after repeated refused logins). The motherbee's restart of 02:25Z confirmed it: the IO stayed refused.
+- **Why it was not seen before:** A-441 was decided on 2026-12-05 (*saving it again is how to say "try again"*) and built in the skeleton, with its unit tests. Its gate (0.1.190) put a new value, the right password after a wrong one; nobody put the same one.
+- **What it costs:** the heal that the skeleton's own message (*"until a new credential, the same one saved again, or a new config"*), nodes/io/README.md and the Cloud contract's rows for `auth_failed` and `address_refused` name does nothing. A customer whose password was right all along (a server that locked the account, an address another identity held) has no "try again": only a new password, or the connection removed and ordered again.
+- **What works today, seen:** the connection removed and ordered again through Cloud's door (removed in 2.9 s, active 7.2 s after its order, the same node name, its IO's retired ILK taken back, connected); a new value. The node restarted is the operator's.
+- **Ways:** (1) SY.vault tells a key's nodes of a put that changed nothing, with a notice that says "saved, not changed", so that the nodes that act on a change do nothing and the skeleton tries again; (2) the door's `put_token` asks for the try itself when SY.vault answers `changed: false`. (1) keeps one path; it changes SY.vault's contract with every node, so it is talked first.
+- **The docs were corrected as built** (docs/io-cloud-api.md §5.9's two rows, nodes/io/README.md is left: it states the design). The fix puts them back.
+- **Severity:** 🟡. A documented heal that does nothing; another way exists and no data is lost.
+
+### A-537 🟡 [the IO skeleton, SY.deploy's check] pending — A connection's check records `connected` before identity answers on its channel
+
+**Found 2026-12-22 on 8.x (0.1.224), making the standing ED again (`r224_remake.py connect`); checked in the code.**
+
+- **Seen live, the IO's log and the deployment's record:** the connection `dp4ompaj2m` (pedro@lab.test on the ED made again). Its IO started at 02:12:40.29Z and its server took the login at 02:12:40.8Z. SY.deploy's `check_connection:mailbox` read `connected` and recorded it at 02:12:42.505Z. The IO's person was confirmed at 02:12:43.607Z, it wrote its channel, and identity refused it at 02:12:43.613Z (`ILK_DELETED`). From then on the node's status read `address_refused`, `DEGRADED`, and `cd_get`'s `connection_check` went on saying `connected`, for the 17 minutes the connection lived.
+- **In the code:** a node's status says the channel's own state, `connected` once IMAP and SMTP took the login, until identity's refusal sets `address_refused` (`in_identity`'s end; `status_payload`, nodes/io/skeleton/src/control.rs). The channel is written after the IO's person is confirmed: 2.8 s after the login here. SY.deploy's check records the first state that is not `connecting`, once (src/bin/sy_deploy/steps.rs, docs/io-cloud-api.md §5.9), and reads about every 2 s: it falls in that window nearly every time.
+- **What it does:** Fluxbee Cloud reads `connection_check` to say whether a mailbox is connected: it shows connected a mailbox that takes and sends nothing. So for every refusal of a channel (`ADDRESS_TAKEN`, `ICH_ID_CONFLICT`, `ILK_DELETED`). The node's own status says the truth, and so does its health.
+- **Ways:** the skeleton says `connecting` until identity took its channel: connected is "logged in, and its channel written", and SY.deploy's check waits for it with no change. Or the check reads the state a second time. The first is the skeleton's definition of a state, so it is the operator's to OK.
+- **Severity:** 🟡. A wrong "connected" where Cloud looks; only when identity refuses a channel.
+
 ### A-536 🟢 [SY.admin, the EDs' mail server] pending — Two first calls at once can each mint SY.admin's key to the mail service
 
 **Found 2026-12-22 reading stage 2's code again after 0.1.224's gate; read in the code, not seen.**
@@ -1319,7 +1352,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** a customer who removes an ED and makes it again with its name (Cloud makes the name from the ED's) gets a failed birth, and the name is free only after the operator purges the removed ED's person (Archi with CONFIRM, or HTTP); Cloud cannot purge. Nothing leaks: the failed birth's removal deletes the mailbox it made. The Cloud contract already said a removed ED's email answers `ILK_DELETED` until purged; it now says so where Cloud picks the name (docs/io-cloud-api.md, commit f53d77b2), and the design's open list names the point (docs/ed-system-mailbox-v1.md §6).
 - **It was so before A-516 too** (an ED born again with a removed ED's email met `ILK_DELETED` at its first step). What A-516 adds: the name is the ED's own by default, the mailbox is made before the person fails, and the design's sentence.
 - **Pepita's name is free, her own mailbox is not:** her person holds an address of another domain, so `pepita@ed.fluxbee.ai` is free for the ED made again. That other address stays the removed Pepita's, though (next point).
-- **The same on a customer's own mailbox (read in the code 2026-12-22, not seen):** an IO writes its ED's address when it connects (ILK_ADD_CHANNEL's `identifier`), and identity refuses one a marked ILK keeps (`check_identifier_free`, `ILK_DELETED`). So the mailbox a removed ED had, connected to a new ED, logs in and its channel is refused: the node's status says `ADDRESS_REFUSED`, *"identity refused the node's channel (ILK_DELETED)"*, and it takes and sends nothing until the removed ED's person is purged and the credential is saved again. SY.deploy accepts the order: its records hold no deployment with the address. An ED made again with its customer's mailbox is the common case, Pepita's too.
+- **The same on a customer's own mailbox, SEEN LIVE 2026-12-22 02:12Z** (the standing ED made again, `r224_remake.py`; next point). First read in the code: an IO writes its ED's address when it connects (ILK_ADD_CHANNEL's `identifier`), and identity refuses one a marked ILK keeps (`check_identifier_free`, `ILK_DELETED`). So the mailbox a removed ED had, connected to a new ED, logs in and its channel is refused: the node's status says `ADDRESS_REFUSED`, *"identity refused the node's channel (ILK_DELETED)"*, and it takes and sends nothing until the removed ED's person is purged and the credential is saved again. SY.deploy accepts the order: its records hold no deployment with the address. An ED made again with its customer's mailbox is the common case, Pepita's too.
+- **An ED born before A-516 made again, the whole way as it is today (8.x, 2026-12-22 02:11Z to 02:30Z, `scratchpad/gate-tools/r224_remake.py`):** the standing ED Pedro Prueba (`ed5dkxmyfu`, plain-ed 6, pedro@lab.test as its own email and its one mailbox).
+  - Its removal through Cloud's door: accepted in 0.83 s, its connection removed 2.6 s after the order and the ED 4.0 s after; its nodes gone; its person marked, keeping pedro@lab.test. So an ED of plain-ed 6, whose package SY.deploy reads no more, is removed on 0.1.224: until now read in the code alone.
+  - A new ED on plain-ed 7, `mailbox_name: pedro.prueba`: accepted in 0.77 s, active 7.0 s after, `ed22kokdj2`; its IO `IO.imap.ed22kokdj2.pedro.prueba_ed.fluxbee.ai@worker1` connected 2.2 s later; its person held its system address alone.
+  - Its customer's mailbox, pedro@lab.test, with the removed ED's vault key (which kept its value and went to the new IO): accepted in 0.71 s, active 7.0 s after. Its IO logged in and identity refused its channel: `address_refused`, *"identity refused the node's channel (ILK_DELETED)"*. The deployment's check said `connected` all the same (A-537).
+  - The removed ED's two deployments forgotten and its three ILKs purged, by the operator's HTTP step (1.2 s each). The password put again, the same value: nothing (A-538).
+  - The connection removed and ordered again, which Cloud can do itself: 2.9 s, then active 7.2 s after its order, the same node name, its IO's retired ILK taken back (A-373 under the new names, seen for the first time), connected. The person holds both addresses and two email channels; a mail to each was answered from itself (18.5 s and 15.6 s).
+  - **So today, for Pepita:** removed by Cloud, then the operator purges her removed person (or her other mailbox stays refused), then the birth and the connection. Without the purge, the birth works and the mailbox of before does not.
 - **Ways, the operator's to pick:**
   - (0) Left as built, and the design's sentence corrected: a removed ED's mailbox name stays its marked person's until the purge. Cloud reads `ILK_DELETED`, removes the failed birth and takes another name. No work; every ED made again with its name costs the operator a purge, a developer's too (the second time Pepita is made again, her name is the removed Pepita's).
   - (1) Refused before the mailbox is made. Not at the order as SY.deploy stands: its order check reads its own records and no address in identity (docs/ich-and-identifiers-v1.md §5 point 6, the operator's call of 2026-12-03, written in `check_address`), and the mailbox is the birth's first step because the address is written in the person once it is proven. So this way reopens one of those two, and the name stays taken all the same: it only makes the refusal cheaper.
@@ -14483,7 +14523,9 @@ router reviews.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
-**Seen twice in two days, the same way.**
+**Seen three times in three days, the same way.**
+
+- **2026-12-22, the motherbee again (VM 100, on fb-pve0012), 9 h 32 min after its last start:** its disk completed its last request at about 02:17:00Z. Seen at 02:18:49Z, in the middle of a test: Cloud's door answered `ADMIN_UNAVAILABLE` after SY.cloud's 20 s wait for SY.admin, and a script given to the guest got *"QEMU guest agent is not running"*. At the hypervisor at 02:23:14Z: `running`, `scsi0` idle for 375 s and for 391 s 12 s later, no request completed in between, while VMs 101 to 104 on the same server completed 1 to 93 writes in those 12 s. The server's log has its one line: `Dec 21 21:19:48 fb-pve0012 kernel: nfs: server 192.168.8.251 not responding, still trying` (02:19:48Z). **Brought back** as before: stop (forced) 02:24:09Z to 02:25:22Z (73 s), start, the agent at 02:26:05Z (38 s); the four hives read 0.1.224 and `failed=0` at 02:28Z, the door answered in 1.4 s. Nothing of the test was lost: what it had written (three ILKs purged, an ED born, a connection) was there, and the EDs on worker1 went on running. Down for 9 minutes, because a test was looking; nothing else would have said it.
 
 - **2026-12-21, the motherbee (VM 100, on fb-pve0012):** the Cloud developer could not register again: Cloud's door answered `ADMIN_UNAVAILABLE`. Reproduced from the lab at 16:41Z: `get_legal_entity` and `list_tenants` each ended in SY.cloud's 20 s wait for SY.admin (`timeout waiting response … target=SY.admin@motherbee`). At the hypervisor the machine read `running`, its agent answered a ping, and its disk had completed no request for 7,192 s (`blockstat.scsi0.idle_time_ns`); its writes fell from about 12 kB/s to 0 between 14:43Z and 14:46Z, while VMs 101 to 104 on the same server and the same NAS went on writing. A script given to the guest by stdin never ended. The server's log has one line for it: `Dec 21 09:45:16 fb-pve0012 kernel: nfs: server 192.168.8.251 not responding, still trying` (the host's clock; 14:45:16Z). fb-pve0011 logged no NFS line then.
 - **What it looked like from inside the product:** what lives in memory answered (the router, SY.cloud, the edge's door), what writes did not (SY.admin). The motherbee's journal ends at 14:41:56Z. Nothing was reported anywhere for two hours: `ops health` was not run, and the hive has no check that would have said it.
