@@ -573,9 +573,9 @@ identity refused once its address is free. A credential saved again with the sam
 nothing: SY.vault tells no node of a put that changes nothing, and the IO skeleton holds no path
 for it (the same one saved again, of 2026-12-05, is withdrawn; the rest of A-441 stands). An IO
 that is stopped is started instead, which is a new instance as well. Each try is a version, so
-three in a row leave `cd_rollback` none of another content among its last three (FINDINGS A-542);
-the way back is then a `cd_upgrade` with the earlier values. The ED's own system mailbox has no
-such order: its IO is the hive's, a node of the ED's founding deployment.
+two in a row leave `cd_rollback` none of another content among its last three, the one it runs
+counted (FINDINGS A-542); the way back is then a `cd_upgrade` with the earlier values. The ED's own
+system mailbox has no such order: its IO is the hive's, a node of the ED's founding deployment.
 
 An ED holds an email connection per address, as many as it has, each IO named by its address
 (FINDINGS A-516); the same address twice, the same ED's included, is `ADDRESS_TAKEN`, and so is

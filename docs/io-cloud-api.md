@@ -1691,8 +1691,9 @@ no blanks:
   For any deployment that is not a connection, an upgrade that changes nothing is still
   `INVALID_REQUEST`.
 - Each try ends as a new version of the deployment, with the same content (`versions`,
-  `current`). `cd_rollback` goes back among the last three versions to one of another content: after
-  three tries in a row there is none, and the way back to earlier values is a `cd_upgrade` with them.
+  `current`). `cd_rollback` goes back among the last three versions, the one it runs counted, to one
+  of another content: after two tries in a row there is none, and the way back to earlier values is
+  a `cd_upgrade` with them.
 - The ED's own system mailbox has no such order: it is the hive's.
 
 **Listing them:**
