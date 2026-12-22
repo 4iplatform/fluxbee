@@ -104,7 +104,7 @@ no change required
 - A-544 🟢 The runtime's line at a notice's dispatch says "it runs the model … nothing it answers is
   sent" before its node's screen decides: untrue for a copy the node keeps (0.1.226) and for one it
   takes as its writer's message (0.1.213). Found in 0.1.226's gate, whose tool read it as a turn.
-  Pending, low: the line's words, on the working branch, with the next release.
+  FIXED on the working branch (`903b8941`, CI green): the line claims no outcome. With the next release.
 - A-543 🔵 After a pass on mail the contact holds two threads: their own, with the introduction, and the
   new owner's first mail. Decided 2026-12-22: it stays (the new owner writes first in a mail of its own,
   as on a channel of messages). Noted for the demo: one thread would take three changes (low).
@@ -1313,7 +1313,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it costs:** a WARN a day that names a lost promise where none is lost, so a real one would not stand out; and, on 8.x, one model call and one mail to the director's test mailbox each day at 13:00Z for as long as nobody answers that case. Test data: nothing was changed or deleted.
 - **Ways, to talk:** a task set in a conversation that takes no answer is told so when it is set (`task_add`), or its turn's answer is dropped with the INFO a task of the ED's own gets when the turn acted by a tool. And the test case: answered as the director, or closed, at the next gate that touches Laura Gate.
 
-### A-544 🟢 [the AI runtime, its log] pending, low — The line at a notice's dispatch says the notice runs the model and that nothing it answers is sent, before its node decides
+### A-544 🟢 [the AI runtime, its log] fixed on the working branch, with the next release — The line at a notice's dispatch says the notice runs the model and that nothing it answers is sent, before its node decides
 
 **Found 2026-12-22 in 0.1.226's gate, whose tool read that line as proof of a turn; read in the code.**
 
@@ -1321,6 +1321,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Seen live:** in 0.1.226's gate each kept copy has both lines, the dispatch's and the node's *"… kept in its thread's history, it runs no turn"*, 0 s apart; the gate's first reading counted the first as a turn and gave 3 FAIL for it. The journals read again by the line after the handler: 0 turns.
 - **What it costs:** whoever reads a journal takes a copy that ran nothing for a model call. Nothing else.
 - **Fix:** the dispatch's line says what it does and claims no outcome (the notice goes to a worker; its node says whether it runs). Its doc comment with it (the docs do not quote the line). Small: on the working branch, with the next release.
+- **Fixed 2026-12-22 (`903b8941`, branch `coa/a544-notice-dispatch-line`; CI green: rust-tests 5.6 min and the two guards):** the line now reads *"a notice to a confirmed ED's conscious goes to a worker: its node says whether it runs a turn whose answer is never sent, is kept, or is taken as its writer's message"*; `kept_notice`'s comment and the dispatch's say the same. No test read the words. On 8.x the old words stay until the next install.
 
 ### A-543 🔵 [the ED's cases, io.email] noted, not for now — After a pass on mail the contact holds two threads: their own with the introduction, and the new owner's first mail
 
