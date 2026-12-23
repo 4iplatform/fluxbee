@@ -4,10 +4,8 @@
 > day and its four details decided (§5.1 to §5.3). Stage 1 is live since 0.1.227 (2026-12-22): SY.identity, the
 > policy, the router (§5.1, §5.2) and the IO skeleton (§5.3). Nothing of it shows yet: nothing sends its two
 > messages before stage 2. Stage 2's details were decided on 2026-12-22, one at a time (§6), and its code
-> has the operator's go since that day, in two parts (§7): the frontdesk's part is written (§5.6, "As
-> built") and installed nowhere; the door's and the ED's runtime's (§5.4, §5.5) is not written. The talk,
-> with the operator's
-> words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
+> has the operator's go since that day, in two parts (§7): both are written (§5.4 to §5.6, "As built")
+> and installed nowhere. The talk, with the operator's words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
 > ([stage 3](digital-executive-v1-stage-3.md) §5); an ED's IO sends for one more node, bounded
@@ -51,7 +49,9 @@ The decisions, in the order they were taken, each with the operator's words:
 9. **An ED's IO sends for the frontdesk too,** only in a conversation of its own and only to a person in
    `registering`. *"si, el IO envía también para el frontdesk, sigamos"*.
 10. **In the turn where the door refuses, the frontdesk alone writes to the person.** The ED's answer of
-    that turn is kept in its history and not sent. *"si, escribe solo el frontdesk, sigamos"*.
+    that turn is not sent. *"si, escribe solo el frontdesk, sigamos"*. (This line said "kept in its
+    history" until 2026-12-23. The code says otherwise, and the build follows the code: an answer that is
+    not sent is recorded nowhere, as a notice's is not; §5.5.)
 11. **The way back is by the ED.** The frontdesk, when it ends, tells the ED that asked, which runs a turn
     in the person's conversation and asks the action again. *"si, la vuelta es por el ED, sigamos"*.
 12. **Two endings, each on a message of the person, and no time limit:** registered, or not registered.
@@ -72,7 +72,7 @@ which asks a registered person. Bruno, whom nobody registered, writes by mail to
 | 1 | Bruno asks for a price. Laura's IO gives him a temporary ILK and names Laura. Laura asks the price action; its door admits it; Laura answers. | Today |
 | 2 | Bruno accepts. Laura asks the order action. Its door reads that the action asks a registered person and that Bruno is `temporary`: it refuses, with a code of its own. | New (the door) |
 | 3 | The door sends a message with no destination and Bruno's ILK, carrying the conversation and what was asked. The policy's rule for a `temporary` takes it to the frontdesk. | New message, today's rule |
-| 4 | Laura's runtime holds that turn's answer: it stays in her history and is not sent. | New (the ED's runtime) |
+| 4 | Laura's runtime holds that turn's answer: it is not sent, and nothing records it as said. | New (the ED's runtime) |
 | 5 | The frontdesk takes the door's message, writes `registering` on Bruno's ILK and writes to him through Laura's IO. It is the one message Bruno gets at that moment, and it goes out from Laura's address. | New (the frontdesk, the IO) |
 | 6 | Bruno answers. The IO names Laura, as always; the router reads `registering` and delivers to the frontdesk. | New (the router) |
 | 7a | Bruno gives his name. The frontdesk registers him (`complete`) and tells Laura. Laura runs a turn in Bruno's conversation, asks the order action again, the door admits it, and she answers Bruno. | New (the frontdesk, the ED's runtime) |
@@ -224,18 +224,101 @@ stage 1. A message with no destination is asked as today, whoever sends it.
 - An action of `request_actions` can say it asks a registered person. The definition's validation takes the
   field, and `WF_HELP` gives it, so the conscious reads beforehand which actions ask it.
 - At admission, for an action that asks it, the door reads the status of the conversation's person:
-  `complete` is admitted; otherwise the request is refused with a code of its own.
+  `complete` and `partial` are admitted; otherwise the request is refused with a code of its own.
 - On that refusal the door sends the message of §2's step 3: no destination, the person's ILK as its writer,
   and in its payload the conversation as received, the capability and its action, the request's reference,
   and the ED and conscious that asked.
 
+**As built (stage 2, part 2).** The door is `go/nodes/wf/wf-generic/node/capability.go`; its field is
+`RequestAction.RequiresRegistration` of `go/pkg/wfcel`.
+
+- **The field.** `requires_registration: true` on an action of `request_actions`; `WF_HELP` shows it on
+  the action.
+- **A request names its action** by its input's `action`. On a door with any action that asks a
+  registered person, an input that names none of its declared actions is refused `INVALID_INPUT`: the
+  door cannot tell what it is asked, so it cannot tell whether a registered person is asked for.
+- **The check runs at admission,** after the caller's own, before an instance is made:
+
+  | The request's person, as the door's copy of identity reads it | The door |
+  |---|---|
+  | `complete` or `partial` | Admits |
+  | `temporary` or `registering`, in a conversation where they can be asked (it takes an answer, names its thread and an `IO.*` node) | Sends `registration_request`, then refuses `REGISTRATION_REQUIRED` (detail 5: the same for both) |
+  | `temporary` or `registering`, in a conversation where they cannot be asked | Refuses `PERSON_REQUIRED` (detail 7) |
+  | No person, one identity does not hold, one that is not a human, a virtual one | Refuses `PERSON_REQUIRED` (detail 4) |
+  | Identity cannot be read | Refuses `UNAUTHORIZED`, as the caller's check does |
+
+  The refusal's text says which case it is. Nothing is sent to the frontdesk on `PERSON_REQUIRED`.
+- **`registration_request`** is a `user` message with no destination and the person as `meta.src_ilk`,
+  so the system policy's rule takes it to the frontdesk (§3). Its payload: `request_id`, `ed_ilk`,
+  `ed_node`, `action`, and the `conversation` as the request brought it. It goes out before the refusal;
+  when it cannot be sent the door answers nothing, and the request ends as a capability that did not
+  answer.
+- **The name the medium shows.** A request may bring `sender_name` beside its conversation (§5.5). The
+  door keeps it in memory for that request alone, never in an instance, and puts it in the conversation
+  of the `registration_request`, which is where the frontdesk reads it (§5.6). Its log lines never carry
+  it.
+- **The Go SDK** reads an ILK's registration status from identity's shared memory
+  (`IlkFacts.RegistrationStatus`); the layout both languages read is checked by one shared file,
+  `go/fluxbee-go-sdk/testdata/identity_layout/ilk_entry.json`.
+
 ### 5.5 The ED's runtime (the AI SDK)
 
 - `ask_capability` gives the model the new code, with its line in the tool's card. On it the runtime holds
-  the turn's answer: kept in the history, not sent.
+  the turn's answer: it is not sent.
 - The frontdesk's word at the end is taken as a result that comes later is: a turn in the person's
   conversation, told whether the person is registered and, when not, their last message; its answer goes to
   the IO the conversation names.
+
+**As built (stage 2, part 2).** `fluxbee_ai_sdk::registration`, `capabilities` and `no_answer`; the
+node is ai-generic.
+
+- **The card of `ask_capability`** names both codes and what each means for the turn:
+  `REGISTRATION_REQUIRED` (the person is being registered; this turn's answer is not sent; ask again
+  when the registration's result comes) and `PERSON_REQUIRED` (ask it in the conversation of the person
+  it is for).
+- **The held answer.** On `REGISTRATION_REQUIRED` the tool marks the turn (`TurnAnswer`): the turn ends
+  with no answer, whatever the model writes before or after the call, and a model that ends with no text
+  is not asked once more. Nothing records the held text as said: cognition keeps what the router
+  delivers, and this was delivered to nobody ([memory](digital-executive-v1-memory.md) §7, as a
+  notice's answer). The model reads in the tool's result that it was held, and in the turn of the
+  registration's result that its earlier answer was not sent.
+- **What the hold does not cover:** in that same turn the model can still write to the person with a
+  case tool (`case_tell`, `case_write`). The card says not to; nothing refuses it. The gate reads it.
+- **The request carries `sender_name`,** the name the medium showed for the turn's writer (one line, at
+  most 120 characters), beside its conversation and never inside it: a result's conversation has the
+  field taken out, so no case and no task keeps a name.
+- **`registration_result`** is screened before any turn:
+
+  | The message | What the runtime does |
+  |---|---|
+  | Not from `SY.frontdesk.gov@motherbee` (the sender the router stamps) | Its key and its name are taken out; it runs as any other message |
+  | The frontdesk's, and identity does not yet confirm this agent's ED | `NOT_TAKEN`, for the moment: the frontdesk sends it again |
+  | The frontdesk's, for another ED, unreadable, with no thread or no `IO.*` node, or to an agent of no ED | Dropped, with a log line |
+  | `not_registered`, reason `wrote_elsewhere`, in the conversation the person was asked in | Kept, no turn (detail 2): it is in the conversation's history as the router delivered it |
+  | Any other | A turn in the conversation it names |
+
+- **That turn** runs as a capability's later result does: in the person's conversation, with the person
+  as its writer, its answer to the IO node the conversation names and never to the frontdesk. The model
+  reads a block of its own: what was asked, that the earlier answer was not sent, how the registration
+  ended, whether the message above is the person's own, and what is its to do (`registered`: ask the
+  action again and answer the person).
+- **When the agent has no room for the turn** the frontdesk gets `NOT_TAKEN` and sends the result again,
+  within the hour the runtime tries (§5.6).
+
+Known and left as they are:
+
+- **The frontdesk cannot be reached when the door refuses:** the door answers nothing, the request times
+  out as a capability that did not answer, and the turn's answer is not held.
+- **A copy of identity behind.** A door that still reads `temporary` right after a registration asks the
+  frontdesk again, which answers `registered` at once (§5.6); the ED asks once more.
+- **In the ED's history** a result that carries the person's last message shows as written by the
+  frontdesk, which sent it.
+- **A task's fire whose turn is held** ends with the WARN of a promise not kept, though it acted (FINDINGS
+  A-545).
+
+Built as the least surprising and put to the operator with part 2 (the ten decisions do not say them):
+the `INVALID_INPUT` for an input that names no declared action, on a door with a registered action;
+`sender_name` as a field of the request beside its conversation.
 
 ### 5.6 SY.frontdesk.gov
 
@@ -264,9 +347,9 @@ page is [sy-frontdesk-gov](nodes/sy-frontdesk-gov.md).
   conversation names. A step that fails means nobody was asked (detail 3). A person identity already
   holds past `registering` (the door's copy was behind) is told to its ED as `registered` at once.
 - **What the question's call is given:** the channel, a language, and the name the medium shows when the
-  request's conversation carries one (`sender_name`, a field a door's request may add to its
-  conversation; a turn's conversation has none, so no case and no task keeps a name; the ED's runtime
-  fills it in part 2).
+  request's conversation carries one (`sender_name`, a field the door adds to the conversation of its
+  `registration_request` from the name the ED's request brought beside its own, §5.4; a turn's
+  conversation has none, so no case and no task keeps a name).
 - **Every message of the person in the registration's conversation ends it** (decision 12). One model
   call with one tool, `ilk_register`, whose only required datum is the name: it registers, or it does
   not. The frontdesk answers that message nothing.

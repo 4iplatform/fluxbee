@@ -1359,10 +1359,11 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             self.note_load();
             return Ok(());
         }
-        if !is_control_traffic(&msg)
-            && !(self.screen_capability(&mut msg) && self.screen_registration(&mut msg))
-        {
-            return Ok(());
+        if !is_control_traffic(&msg) {
+            let goes_on = self.screen_capability(&mut msg) && self.screen_registration(&mut msg);
+            if !goes_on {
+                return Ok(());
+            }
         }
         if is_control_traffic(&msg) {
             self.run_direct_message(DirectPlace::Control, msg);
