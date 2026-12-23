@@ -1177,6 +1177,23 @@ never talks with people.
 - **Never send the conscious a message:** only `reply` and `notify` reach it. A send or a forward
   to it is a `COMPILE_ERROR`, since it would start a turn whose answer comes back (a loop). Nor
   wait for one from it: the WF drops every message of a conscious but its request.
+- **An action for a registered person only:** add `"requires_registration": true` to the action in
+  `request_actions` (docs/registration-by-capability-v1.md; written, installed nowhere yet). Use it
+  for what needs the person identified, an order or a sale, and leave it off what a stranger may
+  ask, a price.
+  - The door checks the person of the conversation before the WF runs. A registered person
+    (`complete` or `partial` in identity) passes.
+  - Anyone else is refused with `REGISTRATION_REQUIRED`, and the door asks the frontdesk to
+    register them. The frontdesk asks the person their name through the ED's own channel, and the
+    ED's answer of that turn is not sent. When the person is registered the ED asks the action
+    again by itself.
+  - Where there is no person to ask (a request from a turn with no human writer, or a conversation
+    that takes no answer) the door answers `PERSON_REQUIRED`.
+  - Every request to such a door must name its action in `input.action`: require it in
+    `input_schema`, with the actions' names as its `enum`. An input that names none of them is
+    `INVALID_INPUT`.
+  - The person checked is who writes in the conversation. Someone an order is for is the order's
+    datum.
 - **The help is the interface.** The conscious reads `WF_HELP`: the `description`, the
   `input_schema` and the `request_actions`, each `{"name": "invoice_state", "description": "..."}`
   as `input.action` names it. Write them for the conscious's model.

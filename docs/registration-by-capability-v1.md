@@ -272,10 +272,16 @@ stage 1. A message with no destination is asked as today, whoever sends it.
 **As built (stage 2, part 2).** `fluxbee_ai_sdk::registration`, `capabilities` and `no_answer`; the
 node is ai-generic.
 
-- **The card of `ask_capability`** names both codes and what each means for the turn:
-  `REGISTRATION_REQUIRED` (the person is being registered; this turn's answer is not sent; ask again
-  when the registration's result comes) and `PERSON_REQUIRED` (ask it in the conversation of the person
-  it is for).
+- **What the model reads of it,** in three places:
+  - the turn's block of its capabilities says what an action marked `requires_registration` is, only
+    when one is listed: ask it as any other, and never ask a person for registration data;
+  - the tool's result carries a `note` on each refusal: on `REGISTRATION_REQUIRED`, that the frontdesk
+    asks the person now, that nothing written in this turn is sent, and to ask the action again when
+    the registration's result comes; on `PERSON_REQUIRED`, to ask it in the conversation of the person
+    it is for;
+  - the card of `ask_capability` lists both codes among its errors (the catalog, `NODE_HELP`). The
+    card's description has no line on it: a provider takes 1,024 characters of it at most, and it had
+    36 left.
 - **The held answer.** On `REGISTRATION_REQUIRED` the tool marks the turn (`TurnAnswer`): the turn ends
   with no answer, whatever the model writes before or after the call, and a model that ends with no text
   is not asked once more. Nothing records the held text as said: cognition keeps what the router

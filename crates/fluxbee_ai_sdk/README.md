@@ -575,6 +575,33 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
     renders it for the model, its result's JSON cut at 8 KiB. The case it lands in is in the turn's
     cases block (`cases_turn_block`, [its cases](#a-digital-executives-cases-files-and-place)).
+- **An action for a registered person only** (docs/registration-by-capability-v1.md §5.5;
+  `src/registration.rs`, `src/no_answer.rs`).
+  - **The request carries `sender_name`** beside its conversation: the name the medium showed for
+    the turn's writer (`AskCapabilityTool::shown_as`, one line, 120 characters at most). A result's
+    conversation has the field taken out (`result_conversation`), so no case and no task keeps it.
+  - **A door's `REGISTRATION_REQUIRED` holds the turn's answer.** The tool, built with
+    `.holding(turn_answer)`, calls `TurnAnswer::hold_for_registration`; the node then ends the turn
+    with no answer (`held_for_registration`), whatever the model wrote. Nothing records the held
+    text. `PERSON_REQUIRED` holds nothing. Each refusal's result carries a `note` that says what
+    it means for the turn, and the turn's capabilities block (`capabilities_prompt_block`) says
+    what a `requires_registration` action is when one is listed; the card's description has no
+    room for either (`TOOL_DESCRIPTION_MAX_CHARS`).
+  - **`registration_result`,** the frontdesk's word of how a registration ended, is screened as it
+    is taken (`screen_registration_result`, a `RegistrationScreen`):
+    - not from `FRONTDESK_NODE` (`SY.frontdesk.gov@motherbee`, the sender the router stamps): its
+      key and its name are taken out, and the message runs as any other;
+    - the frontdesk's, while identity does not confirm the ED yet: `NOT_TAKEN`, and the frontdesk
+      sends it again;
+    - for another ED, unreadable, or with a conversation that names no thread or no `IO.*` node:
+      dropped, with a log line;
+    - `not_registered` with the reason `wrote_elsewhere`, in the conversation the person was asked
+      in (`RegistrationResult::runs_no_turn`): kept, no turn;
+    - any other: a turn in the conversation it names, answered to its `io_node` as a capability's
+      later result is, never to the frontdesk.
+  - `registration_result_of` reads it for a handler, and `registration_result_prompt_block` renders
+    it for the model: what was asked, that the earlier answer was not sent, how it ended, and what
+    is the model's to do.
 
 ## A Digital Executive's own files
 

@@ -141,6 +141,12 @@ external system; `capability` (5), a capability's entry WF.
 - **Its interface is its help:** the definition's `description`, its `input_schema`, and each
   action's description, which `HELP` already answers. A change of the WF's program changes nothing
   else.
+- **An action for a registered person only** ([registration-by-capability-v1](registration-by-capability-v1.md)
+  §5.4; written, installed nowhere yet): an action of `request_actions` may say
+  `requires_registration: true`. The door then reads, at admission, the status of the conversation's
+  person in identity. A person not registered yet is refused: `REGISTRATION_REQUIRED` where they can
+  be asked, with a `registration_request` to the frontdesk, which registers them; `PERSON_REQUIRED`
+  where there is no person to ask.
 
 ## 6. The conscious's tool
 
@@ -153,6 +159,10 @@ external system; `capability` (5), a capability's entry WF.
     §11); a timeout or an error comes back as the tool's error, and the conscious answers the
     person with what it can.
 - **Only for its own ED's capabilities,** and only while `speaks_as` is confirmed.
+- **A door's `REGISTRATION_REQUIRED` holds the turn's answer**
+  ([registration-by-capability-v1](registration-by-capability-v1.md) §5.5; written, installed nowhere
+  yet): the frontdesk alone writes to the person then, and the conscious asks the action again in the
+  turn of the registration's result. On `PERSON_REQUIRED` the answer goes out as always.
 - **Each turn lists them** (since 0.1.199; FINDINGS A-479, the operator's OK of 2026-12-10): the
   turn of a message and the turn of a task carry a block, after MEMORY.md's, with the list the tool
   gives, one JSON line each. So the model knows what each capability covers without asking for the
@@ -174,6 +184,10 @@ Decided (the operator, 2026-11-28): a request that takes long reaches the person
   three that IO takes an answer by: its `channel`, its own address the person wrote to
   (`entrypoint`) and its `reply_target`, as the IO wrote them (the first two since 2026-12-05,
   FINDINGS A-422). The WF keeps it in its instance and gives it back as received.
+- **Beside it, the name the medium showed** for the turn's writer, `sender_name`, when there is one
+  ([registration-by-capability-v1](registration-by-capability-v1.md) §5.5; written, installed nowhere
+  yet). It is a field of the request and never of its conversation: the door keeps it for that request
+  alone, in no instance, and gives it only to the frontdesk with a `registration_request`.
 - **The door answers at once that it is under way:** `reply` with `status: pending` and the
   request's reference. The tool's result says so, and the conscious tells the person it will let
   them know.

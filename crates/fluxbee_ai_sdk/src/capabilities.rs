@@ -101,6 +101,24 @@ const CAPABILITIES_BLOCK_HEAD: &str = "Your capabilities:\nThe systems behind yo
 const RESPONSIBILITIES_HEAD: &str = "A capability's `responsibilities` are yours with it: \
     within their limits you decide alone; beyond them, {beyond}";
 
+/// What the head adds when an action of a listed capability is for a registered person only
+/// (docs/registration-by-capability-v1.md §5.5). It is here and not on the tool's card, whose
+/// description has no room for it (`TOOL_DESCRIPTION_MAX_CHARS`).
+const REGISTRATION_HEAD: &str = "An action marked `requires_registration` is for a registered \
+    person only. Ask it as any other: its capability checks the person of this conversation, and \
+    the frontdesk registers them. Never ask a person for registration data yourself.";
+
+/// What `ask_capability`'s result says, as its `note`, when a door's `REGISTRATION_REQUIRED` held
+/// the turn's answer.
+const REGISTRATION_REQUIRED_NOTE: &str = "The frontdesk asks this conversation's person to \
+    register now, in this conversation. Nothing you write in this turn is sent: end your turn, \
+    and write to them by no other tool. How it ended comes as a new message in this \
+    conversation; ask the action again then.";
+
+/// What `ask_capability`'s result says, as its `note`, on a door's `PERSON_REQUIRED`.
+const PERSON_REQUIRED_NOTE: &str = "Nobody can be asked to register in this conversation. Ask \
+    the action in the conversation of the person it is for, when they write to you.";
+
 /// Who approves beyond a capability's limits when the ED's place is not read in this turn.
 const BEYOND_NOT_READ: &str = "your boss approves: ask them (case_write by their name), and tell \
     the person it is being decided.";
@@ -565,7 +583,7 @@ pub fn capabilities_prompt_block(listed: &[Value], beyond: Option<&str>) -> Opti
             .and_then(Value::as_array)
             .is_some_and(|lines| !lines.is_empty())
     });
-    let head = if carries {
+    let mut head = if carries {
         format!(
             "{CAPABILITIES_BLOCK_HEAD}\n{}",
             RESPONSIBILITIES_HEAD.replace("{beyond}", beyond.unwrap_or(BEYOND_NOT_READ))
@@ -573,6 +591,20 @@ pub fn capabilities_prompt_block(listed: &[Value], beyond: Option<&str>) -> Opti
     } else {
         CAPABILITIES_BLOCK_HEAD.to_string()
     };
+    let asks_registration = listed.iter().any(|entry| {
+        entry
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| {
+                actions
+                    .iter()
+                    .any(|action| action.get("requires_registration") == Some(&Value::Bool(true)))
+            })
+    });
+    if asks_registration {
+        head.push('\n');
+        head.push_str(REGISTRATION_HEAD);
+    }
     let whole = listed.iter().map(Value::to_string).collect::<Vec<_>>();
     let fits = |lines: &[String]| {
         head.len() + lines.iter().map(|line| line.len() + 1).sum::<usize>()
@@ -1314,10 +1346,6 @@ impl AgentTool for AskCapabilityTool {
                  in this conversation: tell the person you will let them know.",
                 "The request carries this conversation by itself: `input` holds only what the \
                  capability's `input_schema` asks.",
-                "An action the list marks `requires_registration` is for a registered person \
-                 only. Ask it as any other: its capability checks the person of this \
-                 conversation, and the frontdesk registers them. Never ask a person for \
-                 registration data yourself.",
             ]
             .map(String::from)
             .into(),
@@ -1413,7 +1441,8 @@ impl AgentTool for AskCapabilityTool {
                             },
                             "note": {
                                 "type": "string",
-                                "description": "What you may do with its files."
+                                "description": "What you may do with its files, or what its \
+                                    refusal for a registered person means for this turn."
                             }
                         },
                         "required": ["status", "request_id", "capability"]
@@ -1589,10 +1618,18 @@ impl AgentTool for AskCapabilityTool {
                 .await;
             answer.extend(view);
         }
-        if answer.get("error_code").and_then(Value::as_str) == Some(REGISTRATION_REQUIRED) {
+        let refused = answer
+            .get("error_code")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if refused.as_deref() == Some(PERSON_REQUIRED) {
+            add_note(&mut answer, PERSON_REQUIRED_NOTE);
+        }
+        if refused.as_deref() == Some(REGISTRATION_REQUIRED) {
             match &self.answer {
                 Some(turn) => {
                     turn.hold_for_registration();
+                    add_note(&mut answer, REGISTRATION_REQUIRED_NOTE);
                     tracing::info!(
                         node_name = %directory.node_name,
                         capability = %door.node_name,
@@ -1613,6 +1650,18 @@ impl AgentTool for AskCapabilityTool {
         }
         Ok(answer)
     }
+}
+
+/// Adds `text` to a result's `note`, after what it already says.
+fn add_note(answer: &mut Value, text: &str) {
+    let Value::Object(answer) = answer else {
+        return;
+    };
+    let note = match answer.get("note").and_then(Value::as_str) {
+        Some(said) if !said.trim().is_empty() => format!("{said} {text}"),
+        _ => text.to_string(),
+    };
+    answer.insert("note".to_string(), Value::String(note));
 }
 
 #[cfg(test)]
@@ -2415,7 +2464,45 @@ mod tests {
             );
             assert_eq!(turn.held_for_registration(), held, "{code}");
             assert_eq!(turn.may_be_none(), held, "{code}");
+            let note = out["note"].as_str().expect("a note");
+            if held {
+                assert_eq!(note, REGISTRATION_REQUIRED_NOTE);
+            } else {
+                assert_eq!(note, PERSON_REQUIRED_NOTE);
+            }
         }
+    }
+
+    /// The turn's block says what `requires_registration` means only when an action of a listed
+    /// capability carries it, and the tool's card stays within a provider's limit without it.
+    #[test]
+    fn the_block_says_what_a_registered_action_is_only_when_one_is_listed() {
+        let plain = json!({
+            "capability": DOOR,
+            "description": "Orders.",
+            "actions": [{"name": "price"}, {"name": "issue_order", "requires_registration": false}],
+        });
+        let block = capabilities_prompt_block(std::slice::from_ref(&plain), None).expect("a block");
+        assert_eq!(block, format!("{CAPABILITIES_BLOCK_HEAD}\n{plain}"));
+
+        let asks = json!({
+            "capability": DOOR,
+            "description": "Orders.",
+            "actions": [{"name": "price"}, {"name": "issue_order", "requires_registration": true}],
+        });
+        let block = capabilities_prompt_block(std::slice::from_ref(&asks), None).expect("a block");
+        assert_eq!(
+            block,
+            format!("{CAPABILITIES_BLOCK_HEAD}\n{REGISTRATION_HEAD}\n{asks}")
+        );
+        assert!(
+            AskCapabilityTool::card()
+                .model_definition()
+                .description
+                .chars()
+                .count()
+                <= crate::TOOL_DESCRIPTION_MAX_CHARS
+        );
     }
 
     /// A registration's result the runtime let through is a turn in the conversation it names

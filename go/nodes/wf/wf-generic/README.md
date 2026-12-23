@@ -36,6 +36,13 @@ How it runs a workflow (0.1.90, 0.1.91, Case 3 and Case 4, docs/wf-orchestration
   reply's `files`, a notify's `text/v1` attachments; docs/digital-executive-v1-layer-3.md §14,
   step 4). A door never sends the conscious a message, and answers `WF_HELP` to its consciouses,
   with its `request_actions`.
+- **An action for a registered person only** (docs/registration-by-capability-v1.md §5.4;
+  `capability.go`: `checkRegistration`, `askRegistration`). An action with
+  `requires_registration: true` is admitted when the request's person is `complete` or `partial` in
+  identity. Otherwise the door refuses, with no instance: `REGISTRATION_REQUIRED` after it sent a
+  `registration_request` (no destination, the person as its writer) for the frontdesk, or
+  `PERSON_REQUIRED` where there is nobody to ask. The name the medium showed (`sender_name`, beside
+  the request's conversation) is kept for that request alone and goes only to the frontdesk.
 - **A result not lost** (FINDINGS A-454, since 0.1.192; `results.go`, schema v9). The store keeps what
   a `notify` sent until it arrives. On the router's `UNREACHABLE`, or its conscious's `NOT_TAKEN`, it
   goes again on its trace after 5, 10, 20 and 40 s, then each minute, for an hour, across a restart;
