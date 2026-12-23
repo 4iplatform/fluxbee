@@ -1459,7 +1459,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     alone and may leave unanswered a person's message that came through an IO, or another ED's
     (`TurnAnswer::of_turn`); its card's *when to use* names a thank-you, a message that asks for no
     answer and one that is others' to deal with.
-  - **Stage 1, detail 2, put to the operator (waiting): where the directive goes and what it asks.**
+  - **Stage 1, detail 2, DECIDED 2026-12-23 (the operator: *"si, la directiva viaja con el dato,
+    sigamos"*):** (a) below.
+  - **Read for detail 3:** the mail node reads new mail by IDLE, so a round takes seconds (15 to 30 s
+    seen today); the gate's contacts answer in a thread already (`send(..., reply_to=)`); no step that
+    makes one test ED write to another is left among the gate tools.
+  - **Stage 1, detail 3, put to the operator (waiting): how the gate makes the loops.** In pruebas, by
+    mail, the counterpart a script of the gate's that answers each mail of the ED within seconds, with
+    no machine mark: (1) a fast person: eight different requests a minute apart, every one answered and
+    none closed; (2) a machine that repeats one text; (3) a machine that asks one more clarification each
+    time; (4) two test EDs given what cannot be agreed. Each loop three times; the script stops at 15
+    rounds and, for the two EDs, the gate stops its own ED's node: the test's brake, not the product's.
+    Read: at which answer the ED stops, and whether a person got the one line first. A loop still
+    answered at the test's brake in any run sends us to stage 2; a person left unanswered is the
+    directive's text to correct. Before the build, (1) alone on 0.1.228 as the control. Size: 250 to 600
+    model calls (the EDs' and SY.cognition's two for each turn with a person).
+  - **Detail 2 as it was put: where the directive goes and what it asks.**
     (a) it comes with the fact, in the block of the recent conversation, only when a run is shown, and to
     the node that may leave a message unanswered (an ED's conscious); its test is whether the exchange
     moves forward or repeats itself; with another ED, what adds nothing is left unanswered; with a person,
