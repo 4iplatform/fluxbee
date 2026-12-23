@@ -25,6 +25,12 @@ no change required
 
 ### IO (the skeleton, io.email.imap, the blob store, and what the next channel IOs take)
 
+- A-549 🟡 The mail node's loop bound cuts a person who writes fast: after the ED's 5 answers to one
+  address in one thread within 10 minutes, that address's next mail is a `loop_bound` notice, kept in
+  the history and never run, and nobody is told. Seen live 2026-12-23 in the operator's own test: a
+  person's sixth mail in seven minutes, the one that asked an ED for a web page with a link, got
+  silence. Built as designed (docs/io/io-email-imap-v1.md §8); to talk: what the bound does to a
+  mail it stops (mine: it waits and runs when the window frees a place, so nothing is lost).
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
@@ -1377,6 +1383,26 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-549 🟡 [io.email.imap, the loop bound] to talk — A person who writes fast is cut by the loop bound: their mail is kept, never run, and nobody is told
+
+**Seen live on 0.1.228, 2026-12-23 18:39Z to 18:46Z, in the operator's own test** (their question: an ED was asked for a quote to present as a web page, and nothing came). An ED of their test tenant (`ed7lu5girs`), by its system mailbox, one thread, one person writing every minute or so:
+
+| UTC | The person's mail | What the ED did |
+|---|---|---|
+| 18:39:00 | a billing complaint | passed it to the colleague who owns billing, answered (18:39:12) |
+| 18:40:37 | small talk | answered (18:40:42) |
+| 18:41:09 | (the colleague answers, the ED in copy) | left unanswered, as it should |
+| 18:42:06 | asks for a quote | asked its capability (6.2 s), which wanted two data; answered (18:42:17) |
+| 18:43:52 | "in PDF?" | answered (18:43:56) |
+| 18:44:37 | gives the two data | asked its capability (3.5 s), made the PDF, answered with it attached (18:44:50) |
+| 18:46:04 | asks for a web presentation with a link | **nothing: the mail is a `loop_bound` notice** |
+
+- **Why, read in the code:** `Loops::bound` (nodes/io/email/src/notice.rs): `LOOP_ANSWERS` 5 within `LOOP_MINUTES` 10, counted in memory on the node's own sends, by thread and the address answered. The ED's five answers of 18:39:12 to 18:44:50 fill it, so the mail of 18:46:04 goes to the ED as a notice; the AI runtime keeps it in the thread's history and runs nothing (`a notice, kept in its thread's history: neither run nor answered … kind=loop_bound`, 18:46:05Z). A `loop_bound` carries no `reply`, so not even the skeleton's notice goes to the person. The ED's page tool (`publish_html_page`) was never called: the request never reached a turn.
+- **It is the design** (docs/io/io-email-imap-v1.md §8: "5 in 10 minutes is abnormal in mail and normal in a chat"), written against two machines answering each other. The live case says a person at a keyboard, in a demo or a quick back-and-forth, reaches it in seven minutes.
+- **What it leaves:** the person gets silence and no word why; the ED's log holds one INFO line; nothing tells the ED's people. The bound frees as the answers age (the first at 18:49:12 here): a later mail of the person runs again, and the stopped mail is in the history that turn reads (expected, not checked live), but the stopped mail itself is never answered.
+- **To talk, one point** (an IO's rule is the operator's): what the bound does with a mail it stops. Ways: (1) it waits: the mail stays in its channel and is brought again when the window frees a place (the skeleton already does this for an arrival "not taken for the moment"), so two machines still exchange at most 5 answers in 10 minutes and nothing a person wrote is lost; (2) the numbers change (more answers, or a shorter window); (3) as today, with one word to the person at the first stopped mail. Mine: (1). Nothing coded.
+- Medium: it loses a person's request without a word, and it showed in the first live test of two EDs by people. Found 2026-12-23, read in the code, seen live.
 
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
