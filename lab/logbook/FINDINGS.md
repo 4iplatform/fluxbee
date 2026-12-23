@@ -14930,6 +14930,7 @@ router reviews.
 - **02:29:25Z:** Cloud's door no longer answers (no answer in 25 s, then twice in 20 s); the door's host does not take a connection in 12 s. `ops health` at 02:32:40Z: `ingress1 no answer`, the other three hives `failed=0` on 0.1.227.
 - **02:31:48Z:** B-30's recipe tried, a forced stop of VM 102: Proxmox refused it, `VM is locked (snapshot)`. Not worked around: undoing that lock is root's on the server (`qm unlock 102`); a token of another user cannot (`skiplock` and the `lock` option are root's alone).
 - **The operator told at once** (a notice to the phone, then the report): `qm unlock 102` as root on fb-pve0012.
+- **02:41:19Z, the operator asked whether this session could not do it itself.** Asked of Proxmox with the session's own token (`ai-claude@pve!vscode`, role Administrator on `/`, 47 privileges on the VM), the one call that does what `qm unlock` does (the `lock` option deleted): `HTTP 500 only root can set 'lock' config`. The session has no shell on the servers. Getting root another way (a token of root's, a console) would be taking an access nobody gave it: not done.
 
 **Read from it.**
 
