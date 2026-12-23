@@ -68,8 +68,8 @@ public blobs' curator). Archi's handbook, shipped with the package:
 
 Decisions as they were taken, with the operator's reasons. Dated; not rewritten afterwards.
 
-- [registration-by-capability-v1](registration-by-capability-v1.md) *(decided 2026-12-22, not built
-  yet)*: a stranger is always attended by the ED; a capability's action says when its person must be
+- [registration-by-capability-v1](registration-by-capability-v1.md) *(decided 2026-12-22; stage 1 live
+  in 0.1.227, stage 2 written and installed nowhere)*: a stranger is always attended by the ED; a capability's action says when its person must be
   registered, and then the person passes to the frontdesk by the router's policy, on one more status of the
   ILK (`registering`), and comes back to the ED registered or not. Its build in two stages (A-517).
 - [ed-system-mailbox-v1](ed-system-mailbox-v1.md) *(decided 2026-12-21, not built yet)*: every ED is born
