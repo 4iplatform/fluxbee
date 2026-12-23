@@ -1406,6 +1406,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Not the page tool (checked 2026-12-23 19:54Z):** `publish_html_page` is offered to that ED (33 of
   33 base tools) and works on 0.1.228: a standing test ED asked by mail published a page in 16 s and
   the link answered from outside (`page_gate.py`, 5 PASS). The request was lost by the bound alone.
+- **The talk opened (the operator, 2026-12-23):** *"si tenemos que hablar sobre este tema de simplemente
+  limitar a 5 rondas.. pueden ser mil, todo un tema si queda por dentro la conversacion, tambien puede
+  ser interminable por razones erradas.. el modelo no puede resolver esto? charlemos"*.
+  - **Read for it:** before the bound, code already keeps a machine's mail (its marks), a bounce, a copy
+    and another ED's answer to someone else from being answered (io-email-imap-v1 §8). The model can end
+    a conversation itself with `no_answer` (A-457), and did between two EDs on 2026-12-09 (A-477: the
+    third thank-you left unanswered, the bound never reached). The bound cuts before the model sees the
+    mail; the model does not know the pace, the IO does (it counts its own sends).
+  - **Point 1, put to the operator (waiting):** at 5 answers in 10 minutes the mail still runs as a
+    turn, and the model reads the fact (the IO's count) and decides: go on with a person, or leave an
+    automatic or repeating exchange unanswered. My recommendation. The other ways: the bound delays
+    instead of dropping; or no bound and no fact.
+  - **Next points, not put yet:** a last net by code for a loop whose every mail looks legitimate (two
+    agents), high and never silent; then the chat channels, which have no bound (the bound is
+    io-email's, not the skeleton's).
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
 **Found 2026-12-22 writing A-517's stage 2, part 1; read in `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`.**
