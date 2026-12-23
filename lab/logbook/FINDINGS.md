@@ -14946,6 +14946,13 @@ router reviews.
 - **From 02:56Z: fb-pve0012's VM API does not answer.** `ops disks` and `ops health` ended in read timeouts; the status of each of VMs 100, 101, 103, 104 and 102 on that server, no answer in 30 s (02:58Z, again 03:02Z), while the server's own status answers in 0.5 s: load average 4.1 then 4.6, iowait 0.3 %. The same call (VM 102's status) had answered at 02:53:44Z.
 - **The machines themselves go on (03:01:30Z to 03:02:16Z, the cluster's status feed, which is not that API):** VMs 100, 101, 103, 104, 300 and 301 `running`, each one's disk writes and network counters growing in 46 s (the motherbee 688 kB written, worker1 1.6 MB). Only the ingress is down.
 
+- **03:36Z, the operator:** *"la maquina no responde a naada.. esta muerta, no arranca ni sw apaga, no veo otra que recrearla"*. Read at 03:37Z to 03:40Z: fb-pve0012 itself answers (load 3.3); VMs 100, 101, 103, 104, 300 and 301 run and write; VM 102 stopped; the server's VM API still gives no answer; the machines' configuration does read (it is not served by the stuck part): every machine on that server has `onboot: 1`, VM 102 with its two cards (`fbint` and the public bridge) and one disk.
+- **Put to the operator (waiting), three ways to have an ingress again, with what is verified:**
+  1. **Restart fb-pve0012.** A new start of the server reads the file again (it reads through fb-pve0011 now), frees its VM API, and VM 102 comes back with its own disk: nothing recreated. Cost: every machine on that server down for the minutes of the restart (they stop with the server and start by themselves, `onboot: 1`). A server with a hung NFS request restarted on 2026-12-17 (fb-pve0011, B-30's entry). Root's.
+  2. **Recreate VM 102 around a copy of its disk**, the copy made through fb-pve0011, where the file reads: the same ingress, with its hive's keys and settings. The other machines stay up. Root's on both servers (the copy on one; the VM API of the other back, to start anything there), and the stuck server still needs its restart later.
+  3. **Recreate it from zero** (the template, `add_hive` with role ingress, its second card, its certificate, port 25's way to the mail machine): hours, and it loses the ingress's state for nothing, the disk being whole.
+  - Recommended: 1.
+
 **This session's part in that last point (my reading, not seen on the server: it has no shell there).**
 
 - Three reads of the stuck file were asked through fb-pve0012: the listing (02:45Z), the file's attributes (02:46Z), the attributes again (02:55Z). Each ended for the caller at 30 s. The API answered after the first two and not after the third.
