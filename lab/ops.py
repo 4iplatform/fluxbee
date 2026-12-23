@@ -12,6 +12,8 @@ Commands
                                    so query strings with '&' and JSON bodies pass untouched)
   run VM SCRIPT [ARGS...]          run a local bash or python (.py) script on a VM
   versions                         core version and manifest hash per hive
+  disks                            each hive's VM writes one line and syncs it: says which disk does
+                                   not answer (FINDINGS B-30); `deploy` runs it before its snapshots
   opa-status [HIVE...]             user OPA policy per hive: version, in_sync, published, router
   health [--since HH:MM]           per VM: failed units, gate denials, routing.src drops, records
                                    the router stream lost, usage records lost or rejected, the
@@ -24,8 +26,11 @@ Commands
   publish VERSION                  publish the built .deb to the apt repo on the build VM; the
                                    repo keeps the newest 10 versions, dist/ drops the older .debs
   deploy VERSION --snapshot NAME [--drop OLD]
-                                   snapshot every VM (one per VM: the new one replaces the one
-                                   named in --drop), apt install on the motherbee, wait for
+                                   check every VM's disk answers (none: no snapshot, nothing
+                                   installed), snapshot every VM (one per VM: the new one
+                                   replaces the one named in --drop; a VM that has the new one
+                                   already is passed, so a run that stopped at its snapshots
+                                   goes on), apt install on the motherbee, wait for
                                    its admin and for the spokes to answer, then SY.admin's
                                    installation update (POST /installation/update, from
                                    0.1.123), followed until every hive is on the release (a
@@ -469,20 +474,92 @@ def cmd_publish(a):
 
 # ---------------- deploy ----------------
 
+DISK_PROBE_SECS = 25  # what a VM gets to write one line and sync it
+
+
+def disk_answers(vm):
+    """Whether the VM's disk completes a write now: (True, "") or (False, why).
+
+    A VM whose disk hung (FINDINGS B-30) reads `running` at the hypervisor and goes on serving what it holds in
+    memory. A snapshot of it waits an hour on the guest's filesystem freeze, the freeze stops what the guest still
+    served, and a stopped snapshot task leaves the VM locked, which only root on the server undoes (FINDINGS B-31).
+    So the guest is asked to write and sync one line, and the hypervisor to confirm a write completed."""
+    n = pve.node(vm)
+
+    def writes():
+        stat = (pve.api("GET", "/nodes/%s/qemu/%s/status/current" % (n, vm)) or {}).get("blockstat") or {}
+        return sum((d.get("wr_operations") or 0) for d in stat.values() if isinstance(d, dict))
+
+    before = writes()
+    probe = "date > /var/tmp/.fluxbee-disk-probe && sync /var/tmp/.fluxbee-disk-probe"
+    try:
+        pid = (pve.api("POST", "/nodes/%s/qemu/%s/agent/exec" % (n, vm), {"command": ["/bin/sh", "-c", probe]},
+                       timeout=15, quiet_errors=True) or {}).get("pid")
+    except Exception as e:  # noqa: BLE001  (an HTTP 500 of the agent, a timeout)
+        return False, "its guest agent does not answer (%s)" % str(e)[:80]
+    deadline = time.time() + DISK_PROBE_SECS
+    while time.time() < deadline:
+        st = pve.api("GET", "/nodes/%s/qemu/%s/agent/exec-status?pid=%s" % (n, vm, pid)) or {}
+        if st.get("exited"):
+            if st.get("exitcode"):
+                return False, "its guest could not write a line (exit %s)" % st.get("exitcode")
+            if writes() <= before:
+                return False, "its guest says it wrote, and its disk completed no write"
+            return True, ""
+        time.sleep(1)
+    return False, "a line written in its guest was not on disk after %d s" % DISK_PROBE_SECS
+
+
+def cmd_disks(a):
+    """Each hive's VM asked to write one line and sync it: says which disk does not answer (FINDINGS B-30)."""
+    bad = 0
+    for hive, vm in hives().items():
+        t0 = time.time()
+        ok, why = disk_answers(vm)
+        print("%-10s vm%s %s (%.1f s)" % (hive, vm, "disk answers" if ok else "DISK DOES NOT ANSWER: " + why,
+                                         time.time() - t0))
+        bad += 0 if ok else 1
+    sys.exit(1 if bad else 0)
+
+
 def snapshot_all(new, drop):
-    plans = {}
+    """Each VM's new snapshot, then its old one dropped. Run again after it stopped half way, it goes on: a VM that
+    has the new snapshot is not snapshotted again. No snapshot is taken at all unless every VM's disk answers."""
+    plans, done = {}, set()
     for hive, vm in hives().items():
         have = pve._snapshots_by_age(pve.node(vm), vm)
+        half = [s.get("name") for s in have if s.get("snapstate")]
+        if half:
+            sys.exit("vm%s (%s) holds a snapshot that never completed (%s): delete it first, on purpose"
+                     % (vm, hive, ", ".join(half)))
+        names = [s.get("name") for s in have]
+        if new in names:
+            done.add(vm)
+            if drop and drop in names:
+                plans[vm] = drop
+            continue
         if len(have) >= MAX_SNAPSHOTS:
             oldest = have[0]["name"]
             if drop != oldest:
                 sys.exit("vm%s (%s) has %d snapshots: name the oldest to drop: --drop %s"
                          % (vm, hive, len(have), oldest))
             plans[vm] = oldest
+    stuck = []
+    for hive, vm in hives().items():
+        ok, why = disk_answers(vm)
+        if not ok:
+            stuck.append("vm%s (%s): %s" % (vm, hive, why))
+    if stuck:
+        sys.exit("no snapshot taken, nothing installed: a VM's disk does not answer (FINDINGS B-30: stop and start "
+                 "that VM first)\n  " + "\n  ".join(stuck))
+    print("  every VM's disk completed a write")
     # The new snapshot first, then the old one goes: a VM is never left without its backup.
     for hive, vm in hives().items():
-        pve.wait_task(pve.api("POST", "/nodes/%s/qemu/%s/snapshot" % (pve.node(vm), vm), {"snapname": new, "vmstate": 0}))
-        print("  vm%s: snapshot %s" % (vm, new))
+        if vm in done:
+            print("  vm%s: has %s already" % (vm, new))
+        else:
+            pve.wait_task(pve.api("POST", "/nodes/%s/qemu/%s/snapshot" % (pve.node(vm), vm), {"snapname": new, "vmstate": 0}))
+            print("  vm%s: snapshot %s" % (vm, new))
         if vm in plans:
             pve.wait_task(pve.api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (pve.node(vm), vm, plans[vm])))
             print("  vm%s: dropped %s" % (vm, plans[vm]))
@@ -1011,6 +1088,7 @@ def main():
     s = sub.add_parser("run"); s.add_argument("vm"); s.add_argument("script"); s.add_argument("args", nargs="*")
     s.set_defaults(fn=cmd_run)
     sub.add_parser("versions").set_defaults(fn=cmd_versions)
+    sub.add_parser("disks").set_defaults(fn=cmd_disks)
     s = sub.add_parser("opa-status"); s.add_argument("hives", nargs="*"); s.set_defaults(fn=cmd_opa_status)
     s = sub.add_parser("health"); s.add_argument("--since", help="HH:MM (UTC), default one hour ago")
     s.set_defaults(fn=cmd_health)

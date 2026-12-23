@@ -849,6 +849,7 @@ ops build 0.1.N --wait          # git pull + build-deb.sh on the build box (log 
 ops publish 0.1.N               # apt-repo-publish.sh --keep 10; dist/ drops the older .debs (log /root/publish-0.1.N.log)
 ops deploy 0.1.N --snapshot pre-<something>-0-1-N --drop <the-oldest>
 ops versions                    # core version and hash per hive: the installed one if there is one, otherwise dist's
+ops disks                       # each hive's VM writes one line and syncs it: which disk does not answer (B-30)
 ops opa-status                  # user OPA policy per hive
 ops health [--since HH:MM]      # per VM: units down, gate denials, routing.src drops (UTC)
 ops admin GET '/hives/motherbee/routes?x=1&y=2'   # no shell: the & and the JSON pass through intact
@@ -891,6 +892,19 @@ hash from `get_installation`).
 The one-snapshot rule (below) is kept this way: if a VM already has its one, `deploy` does not
 start until you name it with `--drop`. It takes the new one first, then deletes that one and no
 other. The ledger record is still made by hand.
+
+**Before its first snapshot `deploy` asks every VM to write one line and sync it** (`ops disks` runs the
+same check alone), and reads at the hypervisor that a write completed. If one VM's disk does not answer
+it takes no snapshot and installs nothing, and names the VM: that VM's disk is hung (FINDINGS B-30),
+and a snapshot of it would wait an hour on the guest's filesystem freeze, stop what the guest still
+served from memory, and leave the VM locked (FINDINGS B-31). Stop and start that VM first. A run
+that stopped at its snapshots is run again with the same arguments: a VM that has the new snapshot
+is passed, and its old one is dropped if it is still there.
+
+**A VM left locked by a snapshot that never completed** (`lock: snapshot`, the snapshot in state
+`prepare`): Proxmox refuses its stop and its start to anyone but root. On the VM's server, as root:
+`qm unlock <vmid>`. Then, by the API as always: stop it (forced), delete the half-made snapshot,
+start it. Never delete that snapshot while the VM runs on a hung disk.
 
 ### Record the deploy — ALWAYS (audit) · operator's rule (2026-08-20)
 

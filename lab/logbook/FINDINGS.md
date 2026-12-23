@@ -263,6 +263,14 @@ no change required
   the operator picks (PROD's disks on the server's own disk, a watch on a machine that stops writing).
   The operator, 2026-12-22: it reads as Proxmox's configuration (one machine goes on, another does not);
   the machines' disk settings read the same on all eight, the defaults.
+  A FOURTH time, the ingress (VM 102): no write completed from 2026-12-22 20:26Z, found 6 h later by
+  0.1.228's deploy (2026-12-23 02:25Z), which nothing had said in between.
+- B-31 🔴 A snapshot of a machine whose disk is hung makes it worse and locks it: 0.1.228's deploy
+  (2026-12-23) snapshotted the ingress on its hung disk; the guest's filesystem freeze never ended, the
+  ingress stopped serving (Cloud's door does not connect since about 02:28Z) and the stopped task left
+  the machine locked: Proxmox refuses its stop to anyone but root. Nothing of 0.1.228 was installed.
+  WAITING for the operator: `qm unlock 102` as root on fb-pve0012. In the repo: `ops deploy` checks
+  every machine's disk before its first snapshot and refuses otherwise (`ops disks`).
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
   is on fb-pve0012 since that evening and VM 301 was restarted there on the operator's word: its
@@ -14911,9 +14919,43 @@ router reviews.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
 - **2026-12-20 20:55Z, on the operator's word: VM 301 restarted, on the other server.** It did not shut down by itself in 90 s and was stopped; started on fb-pve0012 it came up by itself (its agent in 45 s) and its site answers from outside (200). So its stall was the machine's state after the NAS stopped answering, not damage to its disk that a start could not pass. Not looked at inside: its developer's. **Left:** the memory module of fb-pve0011, which now runs the build box alone; Cloud's side still names the old door of the hive (the new URL and token wait in `scratchpad/cloud-bearer-0.1.220.json`) and its tenants and keys are to be made again by Cloud.
 
+### B-31 🔴 OPEN (found 2026-12-23) [lab: the deploy tool, Proxmox] — A snapshot of a machine whose disk is hung makes it worse and locks it
+
+**What happened, in order (UTC, 2026-12-23; every time read from the clock or from Proxmox).**
+
+- **02:14:27Z:** `ops deploy 0.1.228 --snapshot pre-0-1-228 --drop pre-0-1-227` started, on the operator's go for the release. VMs 100 and 101 got their new snapshot and lost the old one, in seconds each.
+- **02:14:47Z:** the snapshot of VM 102 (the ingress) started and never ended. Its task's log: `freeze guest filesystem`, then `still waiting on guest fs freeze - timeout in 50 minutes`. The tool's own wait gave up at 600 s (02:24:49Z) and the deploy ended there: **nothing installed, the four hives on 0.1.227.** The task went on at the server.
+- **02:25:12Z, at the hypervisor:** VM 102 `running`, its `scsi0` idle for 21,513 s and no request completed in 12 s more, while VMs 100, 101 and 103 wrote. Its last completed request: about 20:26:39Z on 2026-12-22. That is B-30, a fourth time, on a machine that had gone on serving from memory for six hours (Cloud's door answered `cd_catalog` in 0.9 s at 02:26:56Z, and every order of the control before it).
+- **02:28:00Z:** this session stopped its own snapshot task, so that it would not go on to the disk's snapshot at the freeze's timeout. The task ended `unexpected status` (`querying status after freezing guest fs failed - received interrupt`) and its cleanup did not run: the machine keeps `lock: snapshot` and the snapshot `pre-0-1-228` in state `prepare`, its parent `pre-0-1-227` whole.
+- **02:29:25Z:** Cloud's door no longer answers (no answer in 25 s, then twice in 20 s); the door's host does not take a connection in 12 s. `ops health` at 02:32:40Z: `ingress1 no answer`, the other three hives `failed=0` on 0.1.227.
+- **02:31:48Z:** B-30's recipe tried, a forced stop of VM 102: Proxmox refused it, `VM is locked (snapshot)`. Not worked around: undoing that lock is root's on the server (`qm unlock 102`); a token of another user cannot (`skiplock` and the `lock` option are root's alone).
+- **The operator told at once** (a notice to the phone, then the report): `qm unlock 102` as root on fb-pve0012.
+
+**Read from it.**
+
+- The snapshot did not hang the disk: the disk was hung six hours before (B-30). The snapshot is what turned an ingress that still served from memory into one that does not serve.
+- **My reading of why, not verified inside the guest (it cannot be reached):** the snapshot asks the guest to freeze its filesystems; a freeze first waits for what is written and not on disk, which a hung disk never takes; while it waits, every new write in the guest waits too, and what served from memory stops at its next write. Stopping the task does not undo it: the undo is a call to the same agent, which is inside the freeze.
+- Whether the door stopped because of the freeze itself or of the task's stop two minutes before is not told apart: it answered at 02:26:56Z, twelve minutes into the freeze, and not at 02:29:25Z.
+- **The tool's part, and it is the one to fix:** `ops deploy` snapshotted every machine without asking whether its disk answered. `ops health` would have said `ingress1 no answer`, and the control before the deploy did not run it: it read the standing EDs and the gate's ED, none of which goes through the ingress.
+
+**Fixed in the repo (2026-12-23, `lab/ops.py`).**
+
+- Before its first snapshot `ops deploy` asks each machine's guest to write one line and sync it, and reads at the hypervisor that a write completed (`disk_answers`). One machine that does not: no snapshot, nothing installed, the machine named with B-30's recipe. `ops disks` runs the check alone.
+- Tried live at 02:33:53Z: VMs 100, 101 and 103 answer in about 3 s each; VM 102, `its guest agent does not answer`.
+- A run that stopped at its snapshots is run again with the same arguments: a machine that has the new snapshot is passed (before, the second run refused to start, asking to drop the new one). A snapshot that never completed stops the run, by name.
+- The handbook says both, and what to do with a machine left locked (§12, "The one-command release").
+
+**Left.**
+
+- **The operator's, now:** `qm unlock 102` as root on fb-pve0012. Then, by the API: a forced stop, the half-made snapshot `pre-0-1-228` deleted with the machine stopped (never while it runs on a hung disk: the delete goes through the same disk), a start, the disk and the hive read, and 0.1.228's deploy run again.
+- Lost on the ingress: what it would have written since 20:26Z on 2026-12-22 (its journal). Mail from outside for `ed.fluxbee.ai` waits at its senders while port 25 does not answer.
+- B-30 itself stays open, and this adds its cost: a hung machine that still serves is taken down by the next snapshot, so a deploy.
+
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
-**Seen three times in three days, the same way.**
+**Seen four times in four days, the same way.**
+
+- **2026-12-22 20:26Z, the ingress (VM 102, on fb-pve0012), found 2026-12-23 02:25Z:** its `scsi0` idle for 21,513 s at 02:25:12Z, no request completed in 12 s more, VMs 100, 101 and 103 writing. Nobody saw it for six hours: the ingress went on serving from memory (Cloud's door answered), `ops health` was not run in between, and nothing in the hive says a machine stopped writing (way 2 below). Found by 0.1.228's deploy, whose snapshot of it never ended and took it down (B-31). Since 2026-12-23 `ops deploy` and `ops disks` ask each machine's disk before a snapshot; that is no watch.
 
 - **2026-12-22, the motherbee again (VM 100, on fb-pve0012), 9 h 32 min after its last start:** its disk completed its last request at about 02:17:00Z. Seen at 02:18:49Z, in the middle of a test: Cloud's door answered `ADMIN_UNAVAILABLE` after SY.cloud's 20 s wait for SY.admin, and a script given to the guest got *"QEMU guest agent is not running"*. At the hypervisor at 02:23:14Z: `running`, `scsi0` idle for 375 s and for 391 s 12 s later, no request completed in between, while VMs 101 to 104 on the same server completed 1 to 93 writes in those 12 s. The server's log has its one line: `Dec 21 21:19:48 fb-pve0012 kernel: nfs: server 192.168.8.251 not responding, still trying` (02:19:48Z). **Brought back** as before: stop (forced) 02:24:09Z to 02:25:22Z (73 s), start, the agent at 02:26:05Z (38 s); the four hives read 0.1.224 and `failed=0` at 02:28Z, the door answered in 1.4 s. Nothing of the test was lost: what it had written (three ILKs purged, an ED born, a connection) was there, and the EDs on worker1 went on running. Down for 9 minutes, because a test was looking; nothing else would have said it.
 
