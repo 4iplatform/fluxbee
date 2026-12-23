@@ -264,12 +264,16 @@ no change required
   The operator, 2026-12-22: it reads as Proxmox's configuration (one machine goes on, another does not);
   the machines' disk settings read the same on all eight, the defaults.
   A FOURTH time, the ingress (VM 102): no write completed from 2026-12-22 20:26Z, found 6 h later by
-  0.1.228's deploy (2026-12-23 02:25Z), which nothing had said in between.
+  0.1.228's deploy (2026-12-23 02:25Z), which nothing had said in between. That time, with the machine
+  stopped: its disk file reads in 0.7 s through fb-pve0011 and not at all through fb-pve0012, where the
+  machine cannot start any more: the NAS and the file are well, ONE server is stuck on ONE file.
 - B-31 🔴 A snapshot of a machine whose disk is hung makes it worse and locks it: 0.1.228's deploy
   (2026-12-23) snapshotted the ingress on its hung disk; the guest's filesystem freeze never ended, the
   ingress stopped serving (Cloud's door does not connect since about 02:28Z) and the stopped task left
   the machine locked: Proxmox refuses its stop to anyone but root. Nothing of 0.1.228 was installed.
-  WAITING for the operator: `qm unlock 102` as root on fb-pve0012. In the repo: `ops deploy` checks
+  Unlocked by the operator (02:42:57Z) and stopped; it does NOT start (`got timeout`: fb-pve0012 does
+  not read its disk file, B-30) and this session's three reads of that file left fb-pve0012's VM API
+  without answer (03:02Z; the other machines run and write). WAITING for the operator, root on fb-pve0012. In the repo: `ops deploy` checks
   every machine's disk before its first snapshot and refuses otherwise (`ops disks`).
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
@@ -14932,6 +14936,23 @@ router reviews.
 - **The operator told at once** (a notice to the phone, then the report): `qm unlock 102` as root on fb-pve0012.
 - **02:41:19Z, the operator asked whether this session could not do it itself.** Asked of Proxmox with the session's own token (`ai-claude@pve!vscode`, role Administrator on `/`, 47 privileges on the VM), the one call that does what `qm unlock` does (the `lock` option deleted): `HTTP 500 only root can set 'lock' config`. The session has no shell on the servers. Getting root another way (a token of root's, a console) would be taking an access nobody gave it: not done.
 
+**After the unlock (UTC, 2026-12-23; every time read from the clock or from Proxmox).**
+
+- **02:42:57Z:** the lock is gone (the operator ran `qm unlock` as root on fb-pve0012).
+- **02:43:38Z to 02:44:49Z:** forced stop of VM 102 by the API, task OK in 71 s. The machine `stopped`, no lock, its parent `pre-0-1-227`, the half-made `pre-0-1-228` still in its config (state `prepare`).
+- **02:45Z and 02:46Z, before deleting or starting anything:** the storage's listing for VM 102 through fb-pve0012 gave no answer in 30 s (HTTP 596); the read of the one disk file, `vm-102-disk-0.qcow2`, the same, while VM 103's file answered in 0.7 s. Nothing deleted.
+- **02:47:36Z:** a start of VM 102 tried all the same (in B-30's earlier cases a stop and a start had been enough): the task failed at 02:48:18Z, `start failed: command '/usr/bin/kvm -id 102 …' failed: got timeout`. The machine stays stopped.
+- **02:54:55Z, the fact that says which side is stuck:** the same two reads asked THROUGH THE OTHER SERVER, fb-pve0011: VM 102's disk file answers in 0.7 s (qcow2, 20 GiB, 6.94 GB used), as VM 103's does. Through fb-pve0012 again at 02:55:33Z: VM 103's in 0.6 s, VM 102's no answer in 30 s. The storage reads `active` on both servers in 0.8 s. **The NAS and the file are well; fb-pve0012 alone does not get to that one file, with the machine that used it stopped.**
+- **From 02:56Z: fb-pve0012's VM API does not answer.** `ops disks` and `ops health` ended in read timeouts; the status of each of VMs 100, 101, 103, 104 and 102 on that server, no answer in 30 s (02:58Z, again 03:02Z), while the server's own status answers in 0.5 s: load average 4.1 then 4.6, iowait 0.3 %. The same call (VM 102's status) had answered at 02:53:44Z.
+- **The machines themselves go on (03:01:30Z to 03:02:16Z, the cluster's status feed, which is not that API):** VMs 100, 101, 103, 104, 300 and 301 `running`, each one's disk writes and network counters growing in 46 s (the motherbee 688 kB written, worker1 1.6 MB). Only the ingress is down.
+
+**This session's part in that last point (my reading, not seen on the server: it has no shell there).**
+
+- Three reads of the stuck file were asked through fb-pve0012: the listing (02:45Z), the file's attributes (02:46Z), the attributes again (02:55Z). Each ended for the caller at 30 s. The API answered after the first two and not after the third.
+- A server's API for its machines is served by a few worker processes (Proxmox's default is three). Each of those reads starts a program that opens the file; if that program can neither end nor be killed while the file is stuck, its worker waits for it for good. Three reads, three workers. The load average of 4 with no iowait is what four processes waiting in the kernel read as (the three reads and the start).
+- So: **a file that does not answer through a server is never read through that server again; it is read through the other one.** The second and third read through fb-pve0012 told nothing the first had not, and the third cost the server's VM API.
+- What would bring that API back is root's on fb-pve0012 (its API daemon restarted, or the server). Not verified from here.
+
 **Read from it.**
 
 - The snapshot did not hang the disk: the disk was hung six hours before (B-30). The snapshot is what turned an ingress that still served from memory into one that does not serve.
@@ -14948,7 +14969,8 @@ router reviews.
 
 **Left.**
 
-- **The operator's, now:** `qm unlock 102` as root on fb-pve0012. Then, by the API: a forced stop, the half-made snapshot `pre-0-1-228` deleted with the machine stopped (never while it runs on a hung disk: the delete goes through the same disk), a start, the disk and the hive read, and 0.1.228's deploy run again.
+- **The operator's, now (root on fb-pve0012; this session cannot):** bring the server's VM API back, and free the one file that server is stuck on. Until then VM 102 cannot start there, and this session can run nothing on that server's machines (no `ops run`, no health, no deploy). Whether a restart of the API daemon is enough for the first, and whether anything short of restarting the server frees the second, is not known from here.
+- **Then, by the API:** the half-made snapshot `pre-0-1-228` of VM 102 deleted with the machine stopped, a start, the disk and the hive read, and 0.1.228's deploy run again.
 - Lost on the ingress: what it would have written since 20:26Z on 2026-12-22 (its journal). Mail from outside for `ed.fluxbee.ai` waits at its senders while port 25 does not answer.
 - B-30 itself stays open, and this adds its cost: a hung machine that still serves is taken down by the next snapshot, so a deploy.
 
@@ -14957,6 +14979,8 @@ router reviews.
 **Seen four times in four days, the same way.**
 
 - **2026-12-22 20:26Z, the ingress (VM 102, on fb-pve0012), found 2026-12-23 02:25Z:** its `scsi0` idle for 21,513 s at 02:25:12Z, no request completed in 12 s more, VMs 100, 101 and 103 writing. Nobody saw it for six hours: the ingress went on serving from memory (Cloud's door answered), `ops health` was not run in between, and nothing in the hive says a machine stopped writing (way 2 below). Found by 0.1.228's deploy, whose snapshot of it never ended and took it down (B-31). Since 2026-12-23 `ops deploy` and `ops disks` ask each machine's disk before a snapshot; that is no watch.
+
+- **That fourth time is the first one read with the machine stopped (2026-12-23, B-31's entry has every time):** after a forced stop, VM 102 does not start on fb-pve0012 (`got timeout`), and its disk file's attributes do not come back through that server in 30 s, three times in ten minutes, while the same read **through fb-pve0011 answers in 0.7 s** and every other file answers through both. So the request that was never answered is not waiting at the NAS any more: fb-pve0012 is stuck on that one file by itself, and stopping the machine that used it did not free it. In the three earlier times a stop and a start were enough; this time the machine had been hung six hours and a snapshot's freeze had been asked of it. This agrees with the operator's reading of 2026-12-22 (one machine goes on, another does not: not hardware, not the network).
 
 - **2026-12-22, the motherbee again (VM 100, on fb-pve0012), 9 h 32 min after its last start:** its disk completed its last request at about 02:17:00Z. Seen at 02:18:49Z, in the middle of a test: Cloud's door answered `ADMIN_UNAVAILABLE` after SY.cloud's 20 s wait for SY.admin, and a script given to the guest got *"QEMU guest agent is not running"*. At the hypervisor at 02:23:14Z: `running`, `scsi0` idle for 375 s and for 391 s 12 s later, no request completed in between, while VMs 101 to 104 on the same server completed 1 to 93 writes in those 12 s. The server's log has its one line: `Dec 21 21:19:48 fb-pve0012 kernel: nfs: server 192.168.8.251 not responding, still trying` (02:19:48Z). **Brought back** as before: stop (forced) 02:24:09Z to 02:25:22Z (73 s), start, the agent at 02:26:05Z (38 s); the four hives read 0.1.224 and `failed=0` at 02:28Z, the door answered in 1.4 s. Nothing of the test was lost: what it had written (three ILKs purged, an ED born, a connection) was there, and the EDs on worker1 went on running. Down for 9 minutes, because a test was looking; nothing else would have said it.
 

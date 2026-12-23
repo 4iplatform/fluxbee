@@ -906,6 +906,13 @@ is passed, and its old one is dropped if it is still there.
 `qm unlock <vmid>`. Then, by the API as always: stop it (forced), delete the half-made snapshot,
 start it. Never delete that snapshot while the VM runs on a hung disk.
 
+**A disk file that does not answer through its server** (a read of the volume or of the storage's
+listing for that VM ends in HTTP 596 at 30 s): read it ONCE through that server, then through the
+OTHER server (`/nodes/<other>/storage/fluxbee-blob/content/<volume>`; the storage is shared). Never
+ask the stuck server again: on 2026-12-23 three such reads through fb-pve0012 were followed by that
+server's VM API not answering at all (FINDINGS B-31), and bringing it back is root's. A VM whose file
+does not answer through its server is not started there either: the start ends in `got timeout`.
+
 ### Record the deploy — ALWAYS (audit) · operator's rule (2026-08-20)
 
 **Every version that touches PROD is recorded in [`../DEPLOYMENTS.md`](../DEPLOYMENTS.md)** — the
