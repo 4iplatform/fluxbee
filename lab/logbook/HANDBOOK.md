@@ -902,9 +902,15 @@ that stopped at its snapshots is run again with the same arguments: a VM that ha
 is passed, and its old one is dropped if it is still there.
 
 **A VM left locked by a snapshot that never completed** (`lock: snapshot`, the snapshot in state
-`prepare`): Proxmox refuses its stop and its start to anyone but root. On the VM's server, as root:
-`qm unlock <vmid>`. Then, by the API as always: stop it (forced), delete the half-made snapshot,
-start it. Never delete that snapshot while the VM runs on a hung disk.
+`prepare`): Proxmox refuses its stop and its start to anyone but root. The lock is root's to remove,
+on the VM's server.
+
+**A snapshot that never completed is NOT deleted with `pve.py delsnapshot`.** It is in the VM's
+configuration and not on its disk, so Proxmox refuses the routine delete (`Snapshot ... does not
+exist on device 'drive-scsi0'`) and the refusal leaves the VM with `lock: snapshot-delete` and the
+snapshot in state `delete` (seen on VM 102, 2026-12-23 04:56Z; the VM went on running and serving).
+Both the lock and that snapshot's entry are root's to remove on the server; the way agreed with the
+operator is in FINDINGS B-31. `ops deploy` refuses to run while a VM lists such a snapshot.
 
 **A disk file that does not answer through its server** (a read of the volume or of the storage's
 listing for that VM ends in HTTP 596 at 30 s): read it ONCE through that server, then through the

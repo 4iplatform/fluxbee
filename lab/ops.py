@@ -530,7 +530,8 @@ def snapshot_all(new, drop):
         have = pve._snapshots_by_age(pve.node(vm), vm)
         half = [s.get("name") for s in have if s.get("snapstate")]
         if half:
-            sys.exit("vm%s (%s) holds a snapshot that never completed (%s): delete it first, on purpose"
+            sys.exit("vm%s (%s) holds a snapshot that never completed (%s): `delsnapshot` cannot remove it and "
+                     "leaves the VM locked; it is root's on the VM's server (HANDBOOK 12, FINDINGS B-31)"
                      % (vm, hive, ", ".join(half)))
         names = [s.get("name") for s in have]
         if new in names:

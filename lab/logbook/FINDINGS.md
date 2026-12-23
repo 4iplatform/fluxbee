@@ -277,13 +277,15 @@ no change required
   machine booted at 04:32Z and the ingress is back (its disk answers, its hive connected, Cloud's door in
   1.0 s, read 04:49Z to 04:52Z); the clone made to rebuild it (VM 105) deleted on their word (04:53Z).
   Left: VM 102's half-made snapshot `pre-0-1-228`, which stops the deploy tool, so 0.1.228 is not
-  installed yet. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
+  installed yet. Its routine delete, on the operator's yes (04:56:44Z), was REFUSED by Proxmox (the
+  snapshot is not on the disk) and left VM 102 with `lock: snapshot-delete`: the machine runs and
+  serves, and nothing of its configuration can change until root removes the lock. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
   refuses otherwise (`ops disks`).
 - B-32 🟡 After a server's start every machine boots at once and worker1's journal flush times out:
   `systemd-journal-flush.service` failed on worker1 at 2026-12-23 04:33:53Z (90 s), so `ops health`
-  reads `failed=1` there. Its journal is 1.4 G. The journal writes to disk now and the kernel named no
-  disk error at that boot; the other machines have no failed unit. Pending: the mark cleared on the
-  operator's word; a cap on the journal's size, to talk.
+  read `failed=1` there. Its journal is 1.4 G. The journal writes to disk and the kernel named no
+  disk error at that boot; the other machines had no failed unit. The mark cleared on the operator's
+  yes (the unit started again, 04:56:36Z, at once). Pending: a cap on the journal's size, to talk.
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
   is on fb-pve0012 since that evening and VM 301 was restarted there on the operator's word: its
@@ -15019,6 +15021,16 @@ router reviews.
 - **Snapshots as they are:** VM 100 and VM 101 `pre-0-1-228` (taken at 02:14Z on 0.1.227); VM 103 `pre-0-1-227`; VM 102 `pre-0-1-227` whole and the half-made `pre-0-1-228`.
 - **Stopped here, to talk (two things off the normal before the install):** B-32's failed unit on worker1, and VM 102's half-made snapshot: `ops deploy` refuses to run while it is there, and whether Proxmox takes the routine `delsnapshot` of a snapshot that never reached the disk, or what a refusal leaves behind, is not known from here.
 
+**04:56Z: the routine delete of VM 102's half-made snapshot, on the operator's yes: REFUSED, and the machine left locked.**
+
+- Put to the operator before (04:55Z), with the risk said: the snapshot never reached the disk, Proxmox may refuse the delete, and what a refusal leaves was not known. Their yes: *"si, corré los dos y seguí con el deploy"*.
+- **04:56:44Z `pve.py delsnapshot 102 pre-0-1-228`:** the task failed in 2 s: `VM 102 qmp command 'blockdev-snapshot-delete-internal-sync' failed - Snapshot with id 'null' and name 'pre-0-1-228' does not exist on device 'drive-scsi0'`.
+- **One read after it (04:57:16Z):** VM 102's configuration has `lock: snapshot-delete`; the snapshot `pre-0-1-228` is still listed, its state now `delete` (it was `prepare`); `pre-0-1-227` whole. The machine is running and serving: Cloud's door answers in 0.7 s.
+- **Stopped there.** No second try, no `force`, nothing else on that machine. The operator's next message (*"y borra el snapshot como siempre para continuar"*) names the routine way, which is the one that was refused: not run again.
+- **What the lock stops:** every change of VM 102 through Proxmox by anyone but root (its stop and start, a snapshot, its configuration), so the deploy too. It stops nothing in the running machine.
+- **What it takes, as far as this session knows (Proxmox's own documented options, none tried):** the lock removed by root on fb-pve0012 (as on 2026-12-23 02:42Z), and that snapshot's entry removed from the configuration with the delete's `force` option, which exists for a snapshot the disk does not hold. The operator decides who runs what.
+- **Corrected in the repo:** the handbook said to delete a half-made snapshot by the API "as always": it now says the routine delete is refused and locks the machine; `ops deploy`'s refusal says the same.
+
 ### B-32 🟡 OPEN (found 2026-12-23) [lab: the machines' start, journald] — After a server's start every machine boots at once and worker1's journal flush times out
 
 - **Seen 2026-12-23 04:50Z**, in the review after the operator's restart of fb-pve0012: `ops health` reads `failed=1` on worker1.
@@ -15027,7 +15039,8 @@ router reviews.
 - **The other machines** (motherbee, ingress, egress, mail), booted in the same ten seconds: no failed unit.
 - **My reading:** seven machines started at once on the NAS and worker1 has the largest journal to move; the flush did not fit in 90 s. Not proved: no measure of the disk's speed in that minute was taken.
 - **What it leaves:** the mark `failed` on that unit until someone clears it (starting the unit again runs the flush, which has nothing left to move), and `ops health` not clean on worker1 meanwhile, so a deploy's last check and a gate's first one read it.
-- **Pending:** the mark cleared on the operator's word; a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
+- **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
+- **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
