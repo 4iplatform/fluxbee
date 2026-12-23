@@ -1429,6 +1429,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     sliding count, shown from 5 on.
   - **Next point, not put yet:** the chat channels, which have no count (the bound is io-email's, not
     the skeleton's).
+  - **The operator on point 2 (2026-12-23):** *"aca tenemos dos casos si vemos velocidad y cantidad...si la
+    comunicacion es entre EDs, la velocidad de comunicacon y la cantidad puede ser indicio, un dato.. pero
+    si es entre humanos puede haber 1M emails y el criterio del modelo es lo unico que lo pararia... sigo
+    pensando que el criterio del modelo debe hacerlo, lo que le faltan son datos y la directiva en el
+    prompt, y si esto es demasiado complejo deberiamos colocar otro agente que evalue si los datos de
+    medicion indican sospecha.. podra funconar?"*
+  - **Read for it:** the model already reads the conversation's last 20 turns, each with its time to
+    the minute, who wrote it (a person, an agent, a WF: `render_memory_turn`) and its text. It does not
+    read the total past those 20, and no fixed text of an ED says what to do with an exchange that makes
+    no progress (`no_answer`'s card names a thank-you and a message that is not its own). SY.cognition
+    evaluates every turn with a person at the other end and, by the operator's decision of 2026-11-05,
+    none between agents.
+  - **Put to the operator (waiting):** two stages. Stage 1: the data (the run, and who identity says is
+    at the other end: an ED or a person) and the directive in the ED's prompt; a gate in pruebas that
+    tries to make loops (two EDs, an automatic contact with no marks, a fast person who must never be
+    left unanswered) and measures where the model stops. Stage 2, a second agent that judges whether the
+    exchange makes progress, asked only when the data pass a mark and whose verdict is one more fact for
+    the ED: only if the gate shows stage 1 is not enough.
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
 **Found 2026-12-22 writing A-517's stage 2, part 1; read in `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`.**
