@@ -1403,7 +1403,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What it leaves:** the person gets silence and no word why; the ED's log holds one INFO line; nothing tells the ED's people. The bound frees as the answers age (the first at 18:49:12 here): a later mail of the person runs again, and the stopped mail is in the history that turn reads (expected, not checked live), but the stopped mail itself is never answered.
 - **To talk, one point** (an IO's rule is the operator's): what the bound does with a mail it stops. Ways: (1) it waits: the mail stays in its channel and is brought again when the window frees a place (the skeleton already does this for an arrival "not taken for the moment"), so two machines still exchange at most 5 answers in 10 minutes and nothing a person wrote is lost; (2) the numbers change (more answers, or a shorter window); (3) as today, with one word to the person at the first stopped mail. Mine: (1). Nothing coded.
 - Medium: it loses a person's request without a word, and it showed in the first live test of two EDs by people. Found 2026-12-23, read in the code, seen live.
-
+- **Not the page tool (checked 2026-12-23 19:54Z):** `publish_html_page` is offered to that ED (33 of
+  33 base tools) and works on 0.1.228: a standing test ED asked by mail published a page in 16 s and
+  the link answered from outside (`page_gate.py`, 5 PASS). The request was lost by the bound alone.
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
 **Found 2026-12-22 writing A-517's stage 2, part 1; read in `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`.**
