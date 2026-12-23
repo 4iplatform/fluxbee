@@ -14991,6 +14991,17 @@ router reviews.
 - Lost on the ingress: what it would have written since 20:26Z on 2026-12-22 (its journal). Mail from outside for `ed.fluxbee.ai` waits at its senders while port 25 does not answer.
 - B-30 itself stays open, and this adds its cost: a hung machine that still serves is taken down by the next snapshot, so a deploy.
 
+**After 04:13Z: the operator's reboot of fb-pve0012, and the command log.**
+
+- **About 04:28Z** the operator wrote that fb-pve0012 "was lost completely after a reboot" (their own reboot; this session did not look) and ordered two things: the log of every command of the last 5 hours, none missing, and no touch of the infra until that is understood. This session's last call to the infra was at 04:13:22Z (`ops versions`).
+- **About 04:36Z** the operator wrote that the server came back "after a long while", and that work goes on once we agree how. Nothing was read since: the state of the servers and of every machine after that reboot is NOT known here.
+- **The command log** was built from the session's own transcript, not from memory. It is out of the repo, because its outputs hold internal addresses: `scratchpad/incident-2026-12-23/` (`INFORME-comandos-2026-12-23.md`, the report in Spanish for the operator; `comandos-completos.md`, every call verbatim with the start of its result; `calls.json`). In the window from 2026-12-22 23:36Z, 85 calls reached a server, a machine or the product: 53 reads, 20 changes, 3 refused by Proxmox, 8 unanswered, 1 failed. Every other call was local (files, git, GitHub's CI).
+- **Every call to the Proxmox API in the window that was not a read:** the deploy's snapshots and drops (VMs 100 and 101 done, VM 102's hung), the `DELETE` of that task, VM 102's stop (refused, then OK) and start (failed), `agent/exec` and `agent/ping`, the refused `delete=lock`, VM 105's clone, configuration, `onboot=0` and migrate, and VM 110's balloon (the build and the publish). None to a server's status, its services, its network, the storage's or the cluster's configuration.
+- **A fact for the cause:** when VM 102's disk hung (2026-12-22 20:26:39Z) this session was not calling the infra. Its last call before was `ops versions` at 18:43:22Z, and the next was at 21:25:50Z (tests on fb-build, on fb-pve0011). In between it was the talk of A-517's stage 2: local files only.
+- **To know before any start:** fb-pve0012 holds two machines with the same MAC addresses and addresses, VM 102 (`onboot: 1`) and VM 105 (`onboot: 0`, never started). What each did when the server booted was not read.
+- **Not known:** what hung the disk (B-30); what freed fb-pve0012's VM API before 04:12Z; what the reboot went through and why it took long. The server's own log of those hours is the source; the two tries to read it by the API failed (02:32Z a decode error of this session's script, 03:55Z no answer).
+- **Waiting:** the agreement with the operator on how this session works on the infra. Until then, no call to either server or to any machine.
+
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
 **Seen four times in four days, the same way.**
