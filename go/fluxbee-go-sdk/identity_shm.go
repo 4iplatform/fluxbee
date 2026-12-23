@@ -52,6 +52,7 @@ const (
 	// them for the three copies).
 	ilkOffIlkID       = 0
 	ilkOffType        = 16   // u8: 0 human, 1 agent, 2 system
+	ilkOffRegStatus   = 17   // u8: 0 temporary, 1 partial, 2 complete, 3 registering
 	ilkOffFlags       = 18   // u16
 	ilkOffTenantID    = 20   // [u8; 16]: the tenant the ILK is charged to
 	ilkOffDisplayName = 36   // [u8; 128]
@@ -452,12 +453,13 @@ func scanIlkEntriesByID(buf []byte, count int, id [16]byte) (IlkFacts, bool) {
 			continue
 		}
 		return IlkFacts{
-			Type:     ilkTypeName(entry[ilkOffType]),
-			Name:     identityFixedStr(entry[ilkOffDisplayName : ilkOffDisplayName+128]),
-			Virtual:  binary.LittleEndian.Uint16(entry[ilkOffFlags:])&ilkFlagVirtual != 0,
-			WorksFor: ilkWorksFor(entry[ilkOffWorksFor : ilkOffWorksFor+16]),
-			WorkRole: ilkWorkRoleName(entry[ilkOffWorkRole]),
-			TenantID: ilkTenantID(entry[ilkOffTenantID : ilkOffTenantID+16]),
+			Type:               ilkTypeName(entry[ilkOffType]),
+			Name:               identityFixedStr(entry[ilkOffDisplayName : ilkOffDisplayName+128]),
+			Virtual:            binary.LittleEndian.Uint16(entry[ilkOffFlags:])&ilkFlagVirtual != 0,
+			WorksFor:           ilkWorksFor(entry[ilkOffWorksFor : ilkOffWorksFor+16]),
+			WorkRole:           ilkWorkRoleName(entry[ilkOffWorkRole]),
+			TenantID:           ilkTenantID(entry[ilkOffTenantID : ilkOffTenantID+16]),
+			RegistrationStatus: ilkRegistrationStatusName(entry[ilkOffRegStatus]),
 		}, true
 	}
 	return IlkFacts{}, false
@@ -497,6 +499,33 @@ func ilkWorkRoleName(value byte) string {
 		return "connector"
 	case ilkWorkRoleCapability:
 		return "capability"
+	default:
+		return ""
+	}
+}
+
+// The registration statuses of an ILK, as IlkFacts.RegistrationStatus names them (SY.identity's
+// names): a person an IO node saw and nobody registered; one with part of their data; one
+// registered; and one the frontdesk is registering (docs/registration-by-capability-v1.md §5.1).
+const (
+	RegistrationTemporary   = "temporary"
+	RegistrationPartial     = "partial"
+	RegistrationComplete    = "complete"
+	RegistrationRegistering = "registering"
+)
+
+// ilkRegistrationStatusName is an entry's registration_status as the identity names it (fluxbee_sdk
+// registration_status_from_shm): "" for a byte no writer of this version writes.
+func ilkRegistrationStatusName(value byte) string {
+	switch value {
+	case 0:
+		return RegistrationTemporary
+	case 1:
+		return RegistrationPartial
+	case 2:
+		return RegistrationComplete
+	case 3:
+		return RegistrationRegistering
 	default:
 		return ""
 	}

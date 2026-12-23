@@ -105,6 +105,32 @@ const startFromEntryShape = `an entry is a node name with its hive ("IO.api.sale
 type RequestAction struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// RequiresRegistration says the action is for a registered person only
+	// (docs/registration-by-capability-v1.md §5.4): the door refuses it, before any state runs, for
+	// a conversation whose person is not registered yet, and has the frontdesk register them.
+	RequiresRegistration bool `json:"requires_registration,omitempty"`
+}
+
+// RequestActionOf is the request action input names, by its "action", among those def declares;
+// false when input names none of them.
+func (def *WorkflowDefinition) RequestActionOf(input map[string]any) (RequestAction, bool) {
+	name, _ := input["action"].(string)
+	for _, action := range def.RequestActions {
+		if action.Name == name {
+			return action, true
+		}
+	}
+	return RequestAction{}, false
+}
+
+// AsksRegistration reports whether one of def's request actions is for a registered person only.
+func (def *WorkflowDefinition) AsksRegistration() bool {
+	for _, action := range def.RequestActions {
+		if action.RequiresRegistration {
+			return true
+		}
+	}
+	return false
 }
 
 // The statuses of a reply (wf-orchestration-v1 §5.6): done, with its result; pending, the result

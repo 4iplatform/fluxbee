@@ -92,13 +92,13 @@ func TestLookupIlkReadsTypeAndNameFromTheIdentityMemory(t *testing.T) {
 		// SY.identity writes a person with no name under their own ILK (found in 0.1.101's gate).
 		{id: temp, kind: 0, name: "ilk:" + temp.String(), active: true},
 	})
-	if facts, ok, _ := lookupIlkAt(path, "ilk:"+temp.String()); !ok || facts != (IlkFacts{Type: "human"}) {
+	if facts, ok, _ := lookupIlkAt(path, "ilk:"+temp.String()); !ok || facts != (IlkFacts{Type: "human", RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("a person named by their own ILK has no name: %+v %v", facts, ok)
 	}
-	if facts, ok, err := lookupIlkAt(path, "ilk:"+ana.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Ana Pérez"}) {
+	if facts, ok, err := lookupIlkAt(path, "ilk:"+ana.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Ana Pérez", RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("ana: %+v %v %v", facts, ok, err)
 	}
-	if facts, ok, _ := lookupIlkAt(path, "ilk:"+wf.String()); !ok || facts != (IlkFacts{Type: "agent", Name: "WF.soporte@worker1"}) {
+	if facts, ok, _ := lookupIlkAt(path, "ilk:"+wf.String()); !ok || facts != (IlkFacts{Type: "agent", Name: "WF.soporte@worker1", RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("wf: %+v %v", facts, ok)
 	}
 	for _, miss := range []string{"ilk:" + gone.String(), "ilk:" + uuid.New().String(), "ilk:not-a-uuid", ""} {
@@ -111,6 +111,24 @@ func TestLookupIlkReadsTypeAndNameFromTheIdentityMemory(t *testing.T) {
 	}
 }
 
+// A person's registration status reads by SY.identity's names, the one the frontdesk writes while
+// it registers them among them (docs/registration-by-capability-v1.md §5.1); a byte this SDK does
+// not know reads as no status.
+func TestLookupIlkReadsTheRegistrationStatus(t *testing.T) {
+	statuses := []string{RegistrationTemporary, RegistrationPartial, RegistrationComplete, RegistrationRegistering, ""}
+	ilks := make([]testIlk, len(statuses))
+	for code := range statuses {
+		ilks[code] = testIlk{id: uuid.New(), kind: 0, status: byte(code), name: "Bruno", active: true}
+	}
+	path := writeIdentityRegion(t, ilks)
+	for code, want := range statuses {
+		facts, ok, err := lookupIlkAt(path, "ilk:"+ilks[code].id.String())
+		if err != nil || !ok || facts.RegistrationStatus != want {
+			t.Fatalf("status %d: %+v %v %v, want %q", code, facts, ok, err, want)
+		}
+	}
+}
+
 // A virtual person reads as a person with Virtual set; the bit changes no type.
 func TestLookupIlkReadsTheVirtualFlag(t *testing.T) {
 	laura, ana := uuid.New(), uuid.New()
@@ -118,10 +136,10 @@ func TestLookupIlkReadsTheVirtualFlag(t *testing.T) {
 		{id: laura, kind: 0, name: "Laura", active: true, virtual: true},
 		{id: ana, kind: 0, name: "Ana", active: true},
 	})
-	if facts, ok, err := lookupIlkAt(path, "ilk:"+laura.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Laura", Virtual: true}) {
+	if facts, ok, err := lookupIlkAt(path, "ilk:"+laura.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Laura", Virtual: true, RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("laura: %+v %v %v", facts, ok, err)
 	}
-	if facts, ok, err := lookupIlkAt(path, "ilk:"+ana.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Ana"}) {
+	if facts, ok, err := lookupIlkAt(path, "ilk:"+ana.String()); err != nil || !ok || facts != (IlkFacts{Type: "human", Name: "Ana", RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("ana: %+v %v %v", facts, ok, err)
 	}
 	if ilkFlagVirtual&0x001f != 0 {
@@ -150,7 +168,7 @@ func TestLookupIlkReadsWhomAnIlkWorksFor(t *testing.T) {
 			t.Fatalf("%s: %+v %v %v", want.role, facts, ok, err)
 		}
 	}
-	if facts, ok, err := lookupIlkAt(path, "ilk:"+alone.String()); err != nil || !ok || facts != (IlkFacts{Type: "agent", Name: "IO.slack@worker1"}) {
+	if facts, ok, err := lookupIlkAt(path, "ilk:"+alone.String()); err != nil || !ok || facts != (IlkFacts{Type: "agent", Name: "IO.slack@worker1", RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("alone: %+v %v %v", facts, ok, err)
 	}
 	if facts, ok, err := lookupIlkAt(path, "ilk:"+odd.String()); err != nil || !ok || facts.WorkRole != "" {
@@ -177,7 +195,7 @@ func TestLookupIlkByNodeAndTheConsciousOfAPerson(t *testing.T) {
 		{id: gone, kind: 1, node: "AI.gone@worker1", active: false, tenant: acme, worksFor: laura, workRole: ilkWorkRoleConscious},
 	})
 	ilk, facts, ok, err := lookupIlkByNodeAt(path, " AI.ed4qm7k2xa@worker1 ")
-	want := IlkFacts{Type: "agent", Name: "AI.ed4qm7k2xa@worker1", WorksFor: "ilk:" + laura.String(), WorkRole: "conscious", TenantID: "tnt:" + acme.String()}
+	want := IlkFacts{Type: "agent", Name: "AI.ed4qm7k2xa@worker1", WorksFor: "ilk:" + laura.String(), WorkRole: "conscious", TenantID: "tnt:" + acme.String(), RegistrationStatus: RegistrationTemporary}
 	if err != nil || !ok || ilk != "ilk:"+conscious.String() || facts != want {
 		t.Fatalf("conscious: %q %+v %v %v", ilk, facts, ok, err)
 	}
@@ -190,7 +208,7 @@ func TestLookupIlkByNodeAndTheConsciousOfAPerson(t *testing.T) {
 		}
 	}
 	ilk, facts, ok, err = lookupIlkByNodeAt(path, "WF.billing.acme@worker1")
-	if err != nil || !ok || ilk != "ilk:"+doorForAll.String() || facts != (IlkFacts{Type: "agent", WorkRole: "capability", TenantID: "tnt:" + acme.String()}) {
+	if err != nil || !ok || ilk != "ilk:"+doorForAll.String() || facts != (IlkFacts{Type: "agent", WorkRole: "capability", TenantID: "tnt:" + acme.String(), RegistrationStatus: RegistrationTemporary}) {
 		t.Fatalf("a door for every ED: %q %+v %v %v", ilk, facts, ok, err)
 	}
 	// A person's tenant, which a door of every ED checks against its own.
@@ -241,8 +259,10 @@ func TestReadSelfIlkFromEnv(t *testing.T) {
 }
 
 type testIlk struct {
-	id       uuid.UUID
-	kind     byte
+	id   uuid.UUID
+	kind byte
+	// status is the entry's registration_status: 0 temporary, 1 partial, 2 complete, 3 registering.
+	status   byte
 	name     string
 	active   bool
 	virtual  bool
@@ -295,6 +315,7 @@ func writeIdentityRegionWithAliases(t *testing.T, ilks []testIlk, aliases []test
 		entry := data[ilkOffset+i*ilkEntrySize:]
 		copy(entry[ilkOffIlkID:], ilk.id[:])
 		entry[ilkOffType] = ilk.kind
+		entry[ilkOffRegStatus] = ilk.status
 		if ilk.active {
 			flags := ilkFlagActive
 			if ilk.virtual {

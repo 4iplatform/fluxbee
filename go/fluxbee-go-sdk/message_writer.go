@@ -95,6 +95,10 @@ type IlkFacts struct {
 	WorkRole string
 	// TenantID is the tenant the ILK is charged to, "tnt:<uuid>"; "" when its entry holds none.
 	TenantID string
+	// RegistrationStatus is how far the ILK is registered: RegistrationTemporary, RegistrationPartial,
+	// RegistrationComplete or RegistrationRegistering; "" for a status this SDK does not know. It is
+	// read of a person: a capability's door reads it of no other ILK.
+	RegistrationStatus string
 }
 
 // fillWriterName fills the name of msg's writer, when it names an ILK and no name, with what facts

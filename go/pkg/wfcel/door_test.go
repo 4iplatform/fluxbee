@@ -229,6 +229,38 @@ func TestRequestActions(t *testing.T) {
 	assertErrorContains(t, err, "request_actions: describe the requests a capability's door takes: only a capability's door")
 }
 
+// requires_registration marks an action as for a registered person only
+// (docs/registration-by-capability-v1.md §5.4): a boolean, false when left out. A request names its
+// action by its input's "action": RequestActionOf finds it among the declared ones, and
+// AsksRegistration says whether any action of the door asks it.
+func TestARequestActionForARegisteredPersonOnly(t *testing.T) {
+	def, err := loadDoor(t, `[{"name": "invoice_state", "description": "The state of an invoice."}]`,
+		`[{"name": "price"}, {"name": "issue_order", "description": "Issues the order.", "requires_registration": true}]`)
+	if err != nil || def.RequestActions[0].RequiresRegistration || !def.RequestActions[1].RequiresRegistration || !def.AsksRegistration() {
+		t.Fatalf("the second action asks a registered person: %+v %v", def, err)
+	}
+	if action, ok := def.RequestActionOf(map[string]any{"action": "issue_order", "copies": 500}); !ok || !action.RequiresRegistration {
+		t.Fatalf("the action an input names: %+v %v", action, ok)
+	}
+	if action, ok := def.RequestActionOf(map[string]any{"action": "price"}); !ok || action.RequiresRegistration {
+		t.Fatalf("the action an input names: %+v %v", action, ok)
+	}
+	for _, input := range []map[string]any{{}, {"action": "refund"}, {"action": 7}, {"action": "ISSUE_ORDER"}, nil} {
+		if action, ok := def.RequestActionOf(input); ok {
+			t.Fatalf("%v names none of the door's actions: %+v", input, action)
+		}
+	}
+
+	def, err = loadDoor(t, "", "")
+	if err != nil || def.AsksRegistration() {
+		t.Fatalf("a door none of whose actions asks it: %+v %v", def, err)
+	}
+	_, err = loadDoor(t, `[{"name": "invoice_state", "description": "The state of an invoice."}]`, `[{"name": "a", "requires_registration": "yes"}]`)
+	if err == nil {
+		t.Fatal("requires_registration is a boolean")
+	}
+}
+
 // A door's instance starts on a CAPABILITY_REQUEST, a system message: its initial state's entry
 // actions keep no message and forward none of the event.
 func TestADoorsInitialStateKeepsAndForwardsNothing(t *testing.T) {

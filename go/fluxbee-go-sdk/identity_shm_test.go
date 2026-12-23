@@ -22,6 +22,7 @@ func TestIlkEntryLayoutMatchesTheFixtureSharedWithRust(t *testing.T) {
 		IlkEntrySize int             `json:"ilk_entry_size"`
 		Offsets      map[string]int  `json:"offsets"`
 		WorkRoles    map[string]byte `json:"work_roles"`
+		Statuses     map[string]byte `json:"registration_statuses"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the layout: %v", err)
@@ -34,15 +35,16 @@ func TestIlkEntryLayoutMatchesTheFixtureSharedWithRust(t *testing.T) {
 	}
 	// The offsets this SDK reads, and document_hash, which it names without reading.
 	for field, offset := range map[string]int{
-		"ilk_id":        ilkOffIlkID,
-		"ilk_type":      ilkOffType,
-		"flags":         ilkOffFlags,
-		"tenant_id":     ilkOffTenantID,
-		"display_name":  ilkOffDisplayName,
-		"handler_node":  ilkOffHandlerNode,
-		"works_for":     ilkOffWorksFor,
-		"work_role":     ilkOffWorkRole,
-		"document_hash": ilkOffDocumentHash,
+		"ilk_id":              ilkOffIlkID,
+		"ilk_type":            ilkOffType,
+		"registration_status": ilkOffRegStatus,
+		"flags":               ilkOffFlags,
+		"tenant_id":           ilkOffTenantID,
+		"display_name":        ilkOffDisplayName,
+		"handler_node":        ilkOffHandlerNode,
+		"works_for":           ilkOffWorksFor,
+		"work_role":           ilkOffWorkRole,
+		"document_hash":       ilkOffDocumentHash,
 	} {
 		got, ok := fixture.Offsets[field]
 		if !ok || got != offset {
@@ -59,6 +61,14 @@ func TestIlkEntryLayoutMatchesTheFixtureSharedWithRust(t *testing.T) {
 		}
 		if got := ilkWorkRoleName(code); got != want {
 			t.Fatalf("work role %d: %q, want %q", code, got, want)
+		}
+	}
+	if len(fixture.Statuses) != 4 {
+		t.Fatalf("registration statuses: %v", fixture.Statuses)
+	}
+	for name, code := range fixture.Statuses {
+		if got := ilkRegistrationStatusName(code); got != name {
+			t.Fatalf("registration status %d: %q, want %q", code, got, name)
 		}
 	}
 }

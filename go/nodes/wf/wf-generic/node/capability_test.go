@@ -767,3 +767,171 @@ func TestTheExampleDoor(t *testing.T) {
 		t.Fatalf("a request without its field: %v", reply)
 	}
 }
+
+// registeredDoor is doorWorkflowJSON whose invoice_state is for a registered person only.
+func registeredDoor() string {
+	return strings.Replace(doorWorkflowJSON, `{"name": "invoice_state", "description": "The state of an invoice, by its number."}`,
+		`{"name": "invoice_state", "description": "The state of an invoice, by its number.", "requires_registration": true}`, 1)
+}
+
+// requestWithConversation is a CAPABILITY_REQUEST as capabilityRequestFrom makes it, with
+// conversation in place of personConversation.
+func requestWithConversation(requestID, input, conversation string) sdk.Message {
+	msg := capabilityRequestFrom("AI.ed1@motherbee", requestID, "ilk:ed1", input)
+	msg.Payload = json.RawMessage(strings.Replace(string(msg.Payload), personConversation, conversation, 1))
+	return msg
+}
+
+// An action that is for a registered person only (docs/registration-by-capability-v1.md §5.4, §6)
+// goes on for a conversation whose person is registered, partial or complete. For one who is not,
+// temporary or already being registered, the door starts nothing: it tells the frontdesk, with a
+// registration_request that names no destination and goes by the person's ILK, and then answers
+// REGISTRATION_REQUIRED. An action that does not ask it goes on for anyone.
+func TestADoorHoldsAnActionToARegisteredPerson(t *testing.T) {
+	invoice := `{"action":"invoice_state","number":"A-1"}`
+	for _, status := range []string{sdk.RegistrationComplete, sdk.RegistrationPartial} {
+		rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+		rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1", RegistrationStatus: status}
+		startInstance(t, rt, capabilityRequestFrom("AI.ed1@motherbee", "r-1", "ilk:ed1", invoice))
+		if sentTo(t, disp, "AI.billing.ed1@motherbee"); len(disp.sent) != 1 {
+			t.Fatalf("%s: the request goes on, and nothing else is sent: %d sent", status, len(disp.sent))
+		}
+	}
+
+	for _, status := range []string{sdk.RegistrationTemporary, sdk.RegistrationRegistering, ""} {
+		rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+		rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1", RegistrationStatus: status}
+		request := capabilityRequestFrom("AI.ed1@motherbee", "r-1", "ilk:ed1", invoice)
+		dispatchOK(t, rt, request)
+		if rt.Registry.Count() != 0 || len(disp.sent) != 2 {
+			t.Fatalf("%q: no instance, the frontdesk told and the request answered: %d instances, %d sent", status, rt.Registry.Count(), len(disp.sent))
+		}
+		told := disp.sent[0]
+		var payload struct {
+			RequestID    string          `json:"request_id"`
+			EDILK        string          `json:"ed_ilk"`
+			EDNode       string          `json:"ed_node"`
+			Action       string          `json:"action"`
+			Conversation json.RawMessage `json:"conversation"`
+		}
+		if err := json.Unmarshal(told.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !told.Routing.Dst.IsResolve() || told.Meta.MsgType != "user" || derefString(told.Meta.Msg) != "registration_request" ||
+			derefString(told.Meta.SrcIlk) != "ilk:person" || told.Meta.ThreadID != nil ||
+			told.Routing.TraceID == "" || told.Routing.TraceID == request.Routing.TraceID {
+			t.Fatalf("%q: a registration_request with no destination, by the person's ILK, on a trace of its own, in no thread: %+v %+v", status, told.Routing, told.Meta)
+		}
+		if payload.RequestID != "r-1" || payload.EDILK != "ilk:ed1" || payload.EDNode != "AI.ed1@motherbee" ||
+			payload.Action != "invoice_state" || string(payload.Conversation) != personConversation {
+			t.Fatalf("%q: it names the request, its ED, the conscious that asked, the action and the conversation as received: %s", status, told.Payload)
+		}
+		answer := requestAnswer(t, disp.sent[1], "r-1")
+		if answer["status"] != "error" || answer["error_code"] != "REGISTRATION_REQUIRED" ||
+			!strings.Contains(fmt.Sprint(answer["message"]), `action "invoice_state" is for a registered person`) {
+			t.Fatalf("%q: the answer: %v", status, answer)
+		}
+	}
+
+	// The other action asks nobody registered.
+	rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1", RegistrationStatus: sdk.RegistrationTemporary}
+	startInstance(t, rt, capabilityRequestFrom("AI.ed1@motherbee", "r-2", "ilk:ed1", `{"action":"reconcile"}`))
+	if answer := requestAnswer(t, disp.sent[len(disp.sent)-1], "r-2"); answer["status"] != "pending" || len(disp.sent) != 1 {
+		t.Fatalf("an action that does not ask it goes on: %v, %d sent", answer, len(disp.sent))
+	}
+
+	// The frontdesk is told before the conscious is answered: when that cannot be sent, the request
+	// is not answered REGISTRATION_REQUIRED, which would hold the ED's answer for nobody.
+	rt, disp = newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1"}
+	disp.sendErr = fmt.Errorf("sender queue full")
+	if err := Dispatch(context.Background(), capabilityRequestFrom("AI.ed1@motherbee", "r-3", "ilk:ed1", invoice), rt); err == nil ||
+		!strings.Contains(err.Error(), "registration_request") || rt.Registry.Count() != 0 {
+		t.Fatalf("a registration_request that cannot be sent fails the request: %v", err)
+	}
+}
+
+// A request the frontdesk could ask nobody for is PERSON_REQUIRED, and nothing is told to the
+// frontdesk (docs/registration-by-capability-v1.md §6, details 4 and 7): no person in its
+// conversation, one identity does not hold, a Digital Executive, an agent, or a person not
+// registered in a conversation that takes no answer. A registered person passes in such a
+// conversation: nobody has to be asked.
+func TestADoorAsksARegisteredPersonOnlyWhereOneCanBeAsked(t *testing.T) {
+	invoice := `{"action":"invoice_state","number":"A-1"}`
+	noAnswer := strings.Replace(personConversation, `"takes_answer":true`, `"takes_answer":false`, 1)
+	for _, c := range []struct {
+		name         string
+		conversation string
+		person       *ilkFacts
+		message      string
+	}{
+		{"no person", strings.Replace(personConversation, `"person_ilk":"ilk:person",`, ``, 1), nil, "this conversation names no person"},
+		{"a person identity does not hold", personConversation, nil, "identity does not hold this conversation's person"},
+		{"a Digital Executive", personConversation, &ilkFacts{Type: "human", Virtual: true, RegistrationStatus: sdk.RegistrationComplete}, "not a person"},
+		{"an agent", personConversation, &ilkFacts{Type: "agent", RegistrationStatus: sdk.RegistrationComplete}, "not a person"},
+		{"not registered, in a conversation that takes no answer", noAnswer, &ilkFacts{Type: "human"}, "cannot be asked to register here"},
+		{"not registered, in a conversation through no IO node", strings.Replace(personConversation, `IO.wapp.ed1@motherbee`, `AI.ed2@motherbee`, 1), &ilkFacts{Type: "human"}, "cannot be asked to register here"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+			if c.person != nil {
+				rt.Identity.(fakeIdentity).ilks["ilk:person"] = *c.person
+			}
+			dispatchOK(t, rt, requestWithConversation("r-1", invoice, c.conversation))
+			if rt.Registry.Count() != 0 || len(disp.sent) != 1 {
+				t.Fatalf("no instance, one answer and nothing to the frontdesk: %d instances, %d sent", rt.Registry.Count(), len(disp.sent))
+			}
+			if answer := requestAnswer(t, disp.sent[0], "r-1"); answer["error_code"] != "PERSON_REQUIRED" || !strings.Contains(fmt.Sprint(answer["message"]), c.message) {
+				t.Fatalf("the answer: %v", answer)
+			}
+		})
+	}
+
+	rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", RegistrationStatus: sdk.RegistrationComplete}
+	startInstance(t, rt, requestWithConversation("r-2", invoice, noAnswer))
+	if len(disp.sent) != 1 {
+		t.Fatalf("a registered person passes where nobody can be asked: %d sent", len(disp.sent))
+	}
+}
+
+// A request says which action it asks by its input's "action". On a door with an action for a
+// registered person only, an input that names none of its actions is refused: left out, the name
+// would pass the check. A door none of whose actions asks it takes such an input as before.
+func TestADoorWithARegisteredActionNeedsItsRequestsToNameTheirAction(t *testing.T) {
+	anyInput := func(definition string) string {
+		start := strings.Index(definition, `"input_schema": {`)
+		end := strings.Index(definition, `"initial_state"`)
+		return definition[:start] + `"input_schema": {"type": "object"},` + "\n  " + definition[end:]
+	}
+	for _, input := range []string{`{}`, `{"action":"refund"}`, `{"action":7}`} {
+		rt, disp := newDoorRuntime(t, "", anyInput(registeredDoor()), "ilk:ed1", nil)
+		rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", RegistrationStatus: sdk.RegistrationComplete}
+		dispatchOK(t, rt, capabilityRequestFrom("AI.ed1@motherbee", "r-1", "ilk:ed1", input))
+		if rt.Registry.Count() != 0 || len(disp.sent) != 1 {
+			t.Fatalf("%s: no instance, one answer: %d instances, %d sent", input, rt.Registry.Count(), len(disp.sent))
+		}
+		if answer := requestAnswer(t, disp.sent[0], "r-1"); answer["error_code"] != "INVALID_INPUT" ||
+			!strings.Contains(fmt.Sprint(answer["message"]), "input.action names none of this capability's actions (invoice_state, reconcile)") {
+			t.Fatalf("%s: the answer: %v", input, answer)
+		}
+	}
+	rt, _ := newDoorRuntime(t, "", anyInput(doorWorkflowJSON), "ilk:ed1", nil)
+	if refusal := rt.checkRegistration(rt.Def, &capabilityRequest{RequestID: "r-2", Conversation: json.RawMessage(personConversation)}, map[string]any{}); refusal != nil {
+		t.Fatalf("a door none of whose actions asks a registered person checks nothing: %+v", refusal)
+	}
+}
+
+// WF_HELP says which actions are for a registered person only, so the conscious reads it before it
+// asks.
+func TestWFHelpSaysWhichActionsAskARegisteredPerson(t *testing.T) {
+	rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+	name := MsgWFHelp
+	dispatchOK(t, rt, from("AI.ed1@motherbee", sdk.Message{Routing: sdk.Routing{Src: "conscious-uuid", TraceID: "trace-help"}, Meta: sdk.Meta{MsgType: sdk.SYSTEMKind, Msg: &name}, Payload: json.RawMessage(`{}`)}))
+	_, answer := lastSent(t, disp)
+	actions, _ := json.Marshal(answer["actions"])
+	if string(actions) != `[{"description":"The state of an invoice, by its number.","name":"invoice_state","requires_registration":true},{"name":"reconcile"}]` {
+		t.Fatalf("its actions: %s", actions)
+	}
+}

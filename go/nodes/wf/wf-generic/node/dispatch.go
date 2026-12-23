@@ -402,14 +402,18 @@ func handleWFHelp(ctx context.Context, msg sdk.Message, rt *NodeRuntime) error {
 }
 
 // requestActions are a capability's door's request actions as WF_HELP lists them (the stage's wire
-// contract §3): each one's name, and its description when the definition gives one; none for a WF
-// that declares none.
+// contract §3): each one's name, its description when the definition gives one, and
+// requires_registration when it is for a registered person only, so the conscious reads it before
+// it asks; none for a WF that declares none.
 func requestActions(def *WorkflowDefinition) []map[string]any {
 	actions := make([]map[string]any, 0, len(def.RequestActions))
 	for _, action := range def.RequestActions {
 		entry := map[string]any{"name": action.Name}
 		if action.Description != "" {
 			entry["description"] = action.Description
+		}
+		if action.RequiresRegistration {
+			entry["requires_registration"] = true
 		}
 		actions = append(actions, entry)
 	}

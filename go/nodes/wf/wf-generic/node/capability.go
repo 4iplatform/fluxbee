@@ -12,6 +12,7 @@ import (
 
 	sdk "github.com/4iplatform/json-router/fluxbee-go-sdk"
 	wfcel "github.com/4iplatform/json-router/pkg/wfcel"
+	"github.com/google/uuid"
 )
 
 // A capability's door (wf-orchestration-v1 §5.6, docs/digital-executive-v1-stage-3.md §5 and §6.1):
@@ -33,6 +34,19 @@ const (
 	// control verbs do (node_not_configured, store_unavailable).
 	errCodeInvalidRequest = "INVALID_REQUEST"
 	errCodeInvalidInput   = "INVALID_INPUT"
+
+	// The codes of an action that is for a registered person only (requires_registration,
+	// docs/registration-by-capability-v1.md §5.4, §6): the conversation's person is not registered
+	// yet, and the frontdesk was told to register them (errCodeRegistrationRequired); or the request
+	// has no person the frontdesk could ask, none at all, one that is no person, or one in a
+	// conversation that takes no answer (errCodePersonRequired), and nothing is told to anyone.
+	errCodeRegistrationRequired = "REGISTRATION_REQUIRED"
+	errCodePersonRequired       = "PERSON_REQUIRED"
+
+	// msgRegistrationRequest is the meta.msg of what the door tells the frontdesk on
+	// errCodeRegistrationRequired: a user message with no destination, which the router takes to the
+	// frontdesk by the system policy's rule for a person who is not registered.
+	msgRegistrationRequest = "registration_request"
 
 	// maxResultText is how much of a result a notify's text shows, the rest cut with a mark: the
 	// whole result is in its meta.context.capability_result.
@@ -94,6 +108,16 @@ func (rt *NodeRuntime) takeCapabilityRequest(ctx context.Context, msg sdk.Messag
 	req, input, refusal := rt.admitRequest(def, msg)
 	if refusal != nil {
 		return rt.refuseRequest(msg, *refusal)
+	}
+	if refusal := rt.checkRegistration(def, req, input); refusal != nil {
+		if refusal.code == errCodeRegistrationRequired {
+			// The frontdesk is told first: a request refused for a registration nobody asked for
+			// would leave its person unanswered, the ED's answer of that turn being held.
+			if err := rt.askRegistration(ctx, msg, req, refusal.action); err != nil {
+				return err
+			}
+		}
+		return rt.refuseRequest(msg, refusal.requestRefusal)
 	}
 	if rt.Def == nil {
 		return rt.refuseRequest(msg, requestRefusal{errCodeStoreUnavailable, rt.storeDown.cause.Message})
@@ -158,6 +182,148 @@ func (rt *NodeRuntime) admitRequest(def *WorkflowDefinition, msg sdk.Message) (*
 		TraceID:      msg.Routing.TraceID,
 		Conversation: json.RawMessage(conversation),
 	}, input, nil
+}
+
+// checkRegistration is why the door starts no instance for a request admitRequest admitted,
+// when its action is for a registered person only (docs/registration-by-capability-v1.md §5.4, §6);
+// nil for a request that goes on. A door none of whose actions asks it checks nothing.
+//   - A request says which action it asks by its input's "action": on a door with an action that
+//     asks a registered person, an input that names none of its actions is refused
+//     (INVALID_INPUT), since leaving the name out would pass the check.
+//   - The person held to it is the conversation's, written by the conscious's runtime: none, one
+//     identity does not hold, an agent or a Digital Executive is PERSON_REQUIRED.
+//   - A person whose status is partial or complete is registered: the request goes on.
+//   - Any other is not: in a conversation where they can be asked (it takes an answer, through an
+//     IO node, in a thread), REGISTRATION_REQUIRED, and the frontdesk is told; in any other,
+//     PERSON_REQUIRED.
+func (rt *NodeRuntime) checkRegistration(def *WorkflowDefinition, req *capabilityRequest, input map[string]any) *registrationRefusal {
+	if !def.AsksRegistration() {
+		return nil
+	}
+	action, named := def.RequestActionOf(input)
+	if !named {
+		names := make([]string, 0, len(def.RequestActions))
+		for _, declared := range def.RequestActions {
+			names = append(names, declared.Name)
+		}
+		return refuseFor("", errCodeInvalidInput, fmt.Sprintf(
+			"input.action names none of this capability's actions (%s): one of them is for a registered person only, so a request says which action it asks",
+			strings.Join(names, ", ")))
+	}
+	if !action.RequiresRegistration {
+		return nil
+	}
+	var conversation struct {
+		ThreadID    string `json:"thread_id"`
+		PersonILK   string `json:"person_ilk"`
+		IONode      string `json:"io_node"`
+		TakesAnswer bool   `json:"takes_answer"`
+	}
+	if req.Conversation != nil {
+		_ = json.Unmarshal(req.Conversation, &conversation)
+	}
+	person := strings.TrimSpace(conversation.PersonILK)
+	if person == "" {
+		return refuseFor(action.Name, errCodePersonRequired, fmt.Sprintf(
+			"action %q is for a registered person, and this conversation names no person: ask it in the conversation of the person it is for",
+			action.Name))
+	}
+	facts, found, err := rt.identity().ilk(person)
+	switch {
+	case err != nil:
+		return refuseFor(action.Name, errCodeUnauthorized, fmt.Sprintf("identity could not be read for the conversation's person: %v", err))
+	case !found:
+		return refuseFor(action.Name, errCodePersonRequired, fmt.Sprintf(
+			"action %q is for a registered person, and identity does not hold this conversation's person: ask it in the conversation of the person it is for",
+			action.Name))
+	case facts.Type != "human" || facts.Virtual:
+		return refuseFor(action.Name, errCodePersonRequired, fmt.Sprintf(
+			"action %q is for a registered person, and this conversation is with a Digital Executive or an agent, not a person: ask it in the conversation of the person it is for",
+			action.Name))
+	}
+	switch facts.RegistrationStatus {
+	case sdk.RegistrationComplete, sdk.RegistrationPartial:
+		return nil
+	}
+	io := strings.TrimSpace(conversation.IONode)
+	askable := conversation.TakesAnswer && strings.TrimSpace(conversation.ThreadID) != "" && wfcel.IsIO(io) && strings.Contains(io, "@")
+	if !askable {
+		return refuseFor(action.Name, errCodePersonRequired, fmt.Sprintf(
+			"action %q is for a registered person; this conversation's person is not registered and cannot be asked to register here (the conversation takes no answer, or names no IO node and thread to ask them through): ask it when they write to you",
+			action.Name))
+	}
+	return refuseFor(action.Name, errCodeRegistrationRequired, fmt.Sprintf(
+		"action %q is for a registered person, and this conversation's person is not registered yet. The frontdesk asks them to register now, in this conversation: your answer of this turn is not sent. You are told how it ended in this conversation; then ask this action again",
+		action.Name))
+}
+
+// registrationRefusal is a requestRefusal of an action that is for a registered person only, with
+// that action's name ("" when the input named none).
+type registrationRefusal struct {
+	requestRefusal
+	action string
+}
+
+func refuseFor(action, code, message string) *registrationRefusal {
+	return &registrationRefusal{requestRefusal{code, message}, action}
+}
+
+// askRegistration tells the frontdesk that req, the request msg carried, was refused because its
+// conversation's person is not registered (docs/registration-by-capability-v1.md §2 step 3, §6): a
+// registration_request, a user message with no destination that goes by the person's ILK, which the
+// router takes to the frontdesk by the system policy's rule for a person not registered. Its
+// payload is the request's id, its ED, the conscious that asked (the result goes to it), the action
+// and the conversation as received; no datum of the person. It names no thread: it is no turn of
+// the person's conversation. The frontdesk tells the conscious how the registration ended.
+func (rt *NodeRuntime) askRegistration(ctx context.Context, msg sdk.Message, req *capabilityRequest, action string) error {
+	if rt.ActCtx.Dispatcher == nil {
+		return fmt.Errorf("%s: no dispatcher configured", msgRegistrationRequest)
+	}
+	var conversation struct {
+		PersonILK string `json:"person_ilk"`
+	}
+	_ = json.Unmarshal(req.Conversation, &conversation)
+	person := strings.TrimSpace(conversation.PersonILK)
+	payload, err := wfcel.EncodeJSON(map[string]any{
+		"request_id":   req.RequestID,
+		"ed_ilk":       req.EDILK,
+		"ed_node":      req.Sender,
+		"action":       action,
+		"conversation": req.Conversation,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: marshal payload: %w", msgRegistrationRequest, err)
+	}
+	metaContext := map[string]any{sdk.WriterKey: rt.ActCtx.writer()}
+	if trace := sdk.TraceOf(msg.Meta.Context); trace != nil {
+		metaContext[sdk.TraceKey] = trace
+	}
+	contextRaw, err := wfcel.EncodeJSON(metaContext)
+	if err != nil {
+		return fmt.Errorf("%s: marshal meta.context: %w", msgRegistrationRequest, err)
+	}
+	name := msgRegistrationRequest
+	request := sdk.Message{
+		Routing: sdk.Routing{
+			Src:     rt.ActCtx.Dispatcher.NodeUUID(),
+			Dst:     sdk.ResolveDestination(),
+			TTL:     16,
+			TraceID: uuid.NewString(),
+		},
+		Meta: sdk.Meta{
+			MsgType: wfMsgType,
+			Msg:     &name,
+			SrcIlk:  &person,
+			Context: contextRaw,
+		},
+		Payload: payload,
+	}
+	if err := sendWithRetry(ctx, rt.ActCtx, msgRegistrationRequest, request, sdk.TraceNote{Act: []string{msgRegistrationRequest}}); err != nil {
+		return err
+	}
+	log.Printf("wf: %s sent for request_id=%q action=%q person=%s ed=%s conscious=%q (trace_id=%s, the request's %s)",
+		msgRegistrationRequest, req.RequestID, action, person, req.EDILK, req.Sender, request.Routing.TraceID, msg.Routing.TraceID)
+	return nil
 }
 
 // checkConscious checks in identity that sender, the router-stamped name of a request's sender, is

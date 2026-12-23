@@ -2637,6 +2637,10 @@ mod tests {
         let offsets = [
             ("ilk_id", std::mem::offset_of!(IlkEntry, ilk_id)),
             ("ilk_type", std::mem::offset_of!(IlkEntry, ilk_type)),
+            (
+                "registration_status",
+                std::mem::offset_of!(IlkEntry, registration_status),
+            ),
             ("flags", std::mem::offset_of!(IlkEntry, flags)),
             ("tenant_id", std::mem::offset_of!(IlkEntry, tenant_id)),
             ("display_name", std::mem::offset_of!(IlkEntry, display_name)),
@@ -2662,6 +2666,14 @@ mod tests {
                 serde_json::json!(offset),
                 "{field}"
             );
+        }
+        let statuses = fixture["registration_statuses"]
+            .as_object()
+            .expect("registration_statuses");
+        assert_eq!(statuses.len(), 4);
+        for (name, code) in statuses {
+            let code = u8::try_from(code.as_u64().expect("a status code")).expect("a byte");
+            assert_eq!(&registration_status_from_shm(code), name);
         }
         let roles = fixture["work_roles"].as_object().expect("work_roles");
         assert_eq!(roles.len(), 6);
