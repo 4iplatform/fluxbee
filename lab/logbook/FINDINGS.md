@@ -1464,7 +1464,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - **Read for detail 3:** the mail node reads new mail by IDLE, so a round takes seconds (15 to 30 s
     seen today); the gate's contacts answer in a thread already (`send(..., reply_to=)`); no step that
     makes one test ED write to another is left among the gate tools.
-  - **Stage 1, detail 3, put to the operator (waiting): how the gate makes the loops.** In pruebas, by
+  - **Stage 1, detail 3, DECIDED 2026-12-23 (the operator: *"si, vamos con ese gate, avanza"*):** the
+    gate below. **The talk of A-549 is closed; stage 1 goes to the build:** the control on 0.1.228
+    first, then the code on a branch with its CI; the install is asked apart.
+  - **Detail 3 as it was put: how the gate makes the loops.** In pruebas, by
     mail, the counterpart a script of the gate's that answers each mail of the ED within seconds, with
     no machine mark: (1) a fast person: eight different requests a minute apart, every one answered and
     none closed; (2) a machine that repeats one text; (3) a machine that asks one more clarification each
