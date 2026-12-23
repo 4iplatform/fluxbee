@@ -1414,13 +1414,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     a conversation itself with `no_answer` (A-457), and did between two EDs on 2026-12-09 (A-477: the
     third thank-you left unanswered, the bound never reached). The bound cuts before the model sees the
     mail; the model does not know the pace, the IO does (it counts its own sends).
-  - **Point 1, put to the operator (waiting):** at 5 answers in 10 minutes the mail still runs as a
-    turn, and the model reads the fact (the IO's count) and decides: go on with a person, or leave an
-    automatic or repeating exchange unanswered. My recommendation. The other ways: the bound delays
-    instead of dropping; or no bound and no fact.
-  - **Next points, not put yet:** a last net by code for a loop whose every mail looks legitimate (two
-    agents), high and never silent; then the chat channels, which have no bound (the bound is
-    io-email's, not the skeleton's).
+  - **Point 1, DECIDED 2026-12-23 (the operator: *"si, que decida el modelo con el dato, sigamos - sin
+    limites rigidos"*):** at 5 answers in 10 minutes the mail still runs as a turn, and the model reads
+    the fact (the IO's count) and decides: go on with a person, or leave an automatic or repeating
+    exchange unanswered. **No rigid limit:** nothing in code cuts a conversation by a count; the last net
+    by code I had announced as the next point is withdrawn.
+  - **Read for point 2:** the skeleton already carries an IO's own data to the ED at the top of
+    `meta.context.io` (how the notice travels; at most 8 KiB): the fact needs no change to the skeleton.
+    Today's count is a sliding window (the answers of the last 10 minutes), so in a long exchange it
+    never grows.
+  - **Point 2, put to the operator (waiting): what the fact says.** (a) the run: the answers to that
+    address in that thread with no pause of 10 minutes between them, and how long it has lasted, shown
+    from the 5th on and on every mail while it holds, so it grows (my recommendation); (b) today's
+    sliding count, shown from 5 on.
+  - **Next point, not put yet:** the chat channels, which have no count (the bound is io-email's, not
+    the skeleton's).
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
 **Found 2026-12-22 writing A-517's stage 2, part 1; read in `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`.**
