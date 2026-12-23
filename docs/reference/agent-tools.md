@@ -1742,6 +1742,8 @@ Ask one of your executive's capabilities for data or an action, and get its answ
   - `invalid_capability_answer`: The capability answered without a status: its answer is not used.
   - `INVALID_INPUT`: The capability's own: `input` does not follow its input_schema. Fix it and ask again.
   - `UNAUTHORIZED`: The capability's own: it does not take requests from you.
+  - `REGISTRATION_REQUIRED`: The capability's own: the action is for a registered person, and the person of this conversation is not registered yet. The frontdesk asks them to register now, in this conversation, and nothing you write in this turn is sent: end your turn, and do not write to them by another tool. How it ended comes as a new message in this conversation; ask the action again then.
+  - `PERSON_REQUIRED`: The capability's own: the action is for a registered person, and nobody can be asked to register in this conversation (it names no person, it is with another executive, or it takes no answer; the message says which). Ask it in the conversation of the person it is for, when they write to you.
 
 Input:
 
@@ -1848,7 +1850,7 @@ Output:
           "type": "string"
         },
         "note": {
-          "description": "What you may do with its files.",
+          "description": "What you may do with its files, or what its refusal for a registered person means for this turn.",
           "type": "string"
         },
         "request_id": {
