@@ -273,8 +273,17 @@ no change required
   the machine locked: Proxmox refuses its stop to anyone but root. Nothing of 0.1.228 was installed.
   Unlocked by the operator (02:42:57Z) and stopped; it does NOT start (`got timeout`: fb-pve0012 does
   not read its disk file, B-30) and this session's three reads of that file left fb-pve0012's VM API
-  without answer (03:02Z; the other machines run and write). WAITING for the operator, root on fb-pve0012. In the repo: `ops deploy` checks
-  every machine's disk before its first snapshot and refuses otherwise (`ops disks`).
+  without answer (03:02Z; the other machines run and write). The operator restarted fb-pve0012: every
+  machine booted at 04:32Z and the ingress is back (its disk answers, its hive connected, Cloud's door in
+  1.0 s, read 04:49Z to 04:52Z); the clone made to rebuild it (VM 105) deleted on their word (04:53Z).
+  Left: VM 102's half-made snapshot `pre-0-1-228`, which stops the deploy tool, so 0.1.228 is not
+  installed yet. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
+  refuses otherwise (`ops disks`).
+- B-32 🟡 After a server's start every machine boots at once and worker1's journal flush times out:
+  `systemd-journal-flush.service` failed on worker1 at 2026-12-23 04:33:53Z (90 s), so `ops health`
+  reads `failed=1` there. Its journal is 1.4 G. The journal writes to disk now and the kernel named no
+  disk error at that boot; the other machines have no failed unit. Pending: the mark cleared on the
+  operator's word; a cap on the journal's size, to talk.
 - B-28 🟡 fb-pve0011 logs memory errors on one module, growing; its NAS mount stopped answering once
   (2026-12-20 00:51:53Z) and Cloud's machine (VM 301) stalled there for 20 h. Every running system
   is on fb-pve0012 since that evening and VM 301 was restarted there on the operator's word: its
@@ -15001,6 +15010,24 @@ router reviews.
 - **To know before any start:** fb-pve0012 holds two machines with the same MAC addresses and addresses, VM 102 (`onboot: 1`) and VM 105 (`onboot: 0`, never started). What each did when the server booted was not read.
 - **Not known:** what hung the disk (B-30); what freed fb-pve0012's VM API before 04:12Z; what the reboot went through and why it took long. The server's own log of those hours is the source; the two tries to read it by the API failed (02:32Z a decode error of this session's script, 03:55Z no answer).
 - **Waiting:** the agreement with the operator on how this session works on the infra. Until then, no call to either server or to any machine.
+
+**04:47Z to 04:53Z: the way of working agreed, the review after the reboot, VM 105 deleted.**
+
+- **The operator's agreement (04:47Z), after reading the command log:** the routine runs as it was agreed, without asking step by step; the moment something is off the normal this session stops and talks, so that both know what happened and a hardware or configuration problem is seen, not covered; no shortcut, no access or command outside the normal process. Then their order: review everything, delete the cloned machine if all is well, and go on with the install of the release.
+- **The review (routine commands, 04:49Z to 04:52Z):** both servers online; VMs 100 to 104, 300 and 301 running on fb-pve0012; every machine of the hive and the mail machine booted between 04:32:02Z and 04:32:13Z (the server's start). `ops disks`: the four answer in about 3 s. `ops versions`: the four hives on 0.1.227, `core=ok`, the ingress too. `ops health`: clean on motherbee, ingress1 and egress1, the edge's certificate and the web door well; `failed=1` on worker1 (B-32). The motherbee sees its three spokes connected; Cloud's door answers in 1.0 s; `fb-mail-port.service` active on the ingress since 04:33:40Z; the standing EDs' nodes RUNNING, HEALTHY and connected since 04:35Z.
+- **VM 105 deleted (04:53:03Z to 04:53:10Z)** with `pve.py destroy 105`, on the operator's word: it was stopped and never started. Its bootstrap key and the saved configuration of VM 102, local files made for the rebuild, deleted too; last night's one-off scripts deleted (their text is in the command log).
+- **Snapshots as they are:** VM 100 and VM 101 `pre-0-1-228` (taken at 02:14Z on 0.1.227); VM 103 `pre-0-1-227`; VM 102 `pre-0-1-227` whole and the half-made `pre-0-1-228`.
+- **Stopped here, to talk (two things off the normal before the install):** B-32's failed unit on worker1, and VM 102's half-made snapshot: `ops deploy` refuses to run while it is there, and whether Proxmox takes the routine `delsnapshot` of a snapshot that never reached the disk, or what a refusal leaves behind, is not known from here.
+
+### B-32 🟡 OPEN (found 2026-12-23) [lab: the machines' start, journald] — After a server's start every machine boots at once and worker1's journal flush times out
+
+- **Seen 2026-12-23 04:50Z**, in the review after the operator's restart of fb-pve0012: `ops health` reads `failed=1` on worker1.
+- **The unit:** `systemd-journal-flush.service` (the system's, not Fluxbee's). worker1 booted at 04:32:03Z; the unit started at 04:32:23Z and systemd ended it at 04:33:53Z: `start operation timed out` (90 s). The machine's userspace took 2 min 37 s to come up.
+- **Read on worker1:** its journal takes 1.4 G; it writes to `/var/log/journal` now (its file written at the minute of the read); the kernel's log of that boot names no disk error, no hung task, no timeout. No other unit failed in that boot.
+- **The other machines** (motherbee, ingress, egress, mail), booted in the same ten seconds: no failed unit.
+- **My reading:** seven machines started at once on the NAS and worker1 has the largest journal to move; the flush did not fit in 90 s. Not proved: no measure of the disk's speed in that minute was taken.
+- **What it leaves:** the mark `failed` on that unit until someone clears it (starting the unit again runs the flush, which has nothing left to move), and `ops health` not clean on worker1 meanwhile, so a deploy's last check and a gate's first one read it.
+- **Pending:** the mark cleared on the operator's word; a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
