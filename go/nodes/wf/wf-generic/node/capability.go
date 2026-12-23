@@ -69,6 +69,11 @@ type capabilityRequest struct {
 	// io_node, ich, channel, takes_answer}), which a notify gives back as received: the
 	// engine reads its thread_id alone and never changes it.
 	Conversation json.RawMessage `json:"conversation,omitempty"`
+	// SenderName is the name the medium shows for the conversation's person, which the conscious's
+	// runtime read of its turn's message and sent beside the conversation: never an address, and
+	// never kept with the instance. A registration_request alone carries it, in its conversation,
+	// for the frontdesk to offer the person (docs/registration-by-capability-v1.md §6, detail 8).
+	SenderName string `json:"-"`
 	// Replied is the status of the reply that answered the request, "" before one did: a request is
 	// answered once, and a notify comes after a reply pending.
 	Replied string `json:"replied,omitempty"`
@@ -80,6 +85,7 @@ type capabilityRequestPayload struct {
 	EDILK        string          `json:"ed_ilk"`
 	Input        json.RawMessage `json:"input"`
 	Conversation json.RawMessage `json:"conversation"`
+	SenderName   string          `json:"sender_name"`
 }
 
 // isCapabilityRequest reports whether msg is a CAPABILITY_REQUEST.
@@ -181,6 +187,7 @@ func (rt *NodeRuntime) admitRequest(def *WorkflowDefinition, msg sdk.Message) (*
 		SenderUUID:   msg.Routing.Src,
 		TraceID:      msg.Routing.TraceID,
 		Conversation: json.RawMessage(conversation),
+		SenderName:   strings.TrimSpace(payload.SenderName),
 	}, input, nil
 }
 
@@ -273,8 +280,9 @@ func refuseFor(action, code, message string) *registrationRefusal {
 // registration_request, a user message with no destination that goes by the person's ILK, which the
 // router takes to the frontdesk by the system policy's rule for a person not registered. Its
 // payload is the request's id, its ED, the conscious that asked (the result goes to it), the action
-// and the conversation as received; no datum of the person. It names no thread: it is no turn of
-// the person's conversation. The frontdesk tells the conscious how the registration ended.
+// and the conversation as received, with the name the medium shows for its person when the request
+// brought one (sender_name); no other datum of the person. It names no thread: it is no turn of the
+// person's conversation. The frontdesk tells the conscious how the registration ended.
 func (rt *NodeRuntime) askRegistration(ctx context.Context, msg sdk.Message, req *capabilityRequest, action string) error {
 	if rt.ActCtx.Dispatcher == nil {
 		return fmt.Errorf("%s: no dispatcher configured", msgRegistrationRequest)
@@ -284,12 +292,21 @@ func (rt *NodeRuntime) askRegistration(ctx context.Context, msg sdk.Message, req
 	}
 	_ = json.Unmarshal(req.Conversation, &conversation)
 	person := strings.TrimSpace(conversation.PersonILK)
+	var asked any = req.Conversation
+	if req.SenderName != "" {
+		named, err := wfcel.DecodeJSONObject(req.Conversation)
+		if err != nil {
+			return fmt.Errorf("%s: the request's conversation: %w", msgRegistrationRequest, err)
+		}
+		named["sender_name"] = req.SenderName
+		asked = named
+	}
 	payload, err := wfcel.EncodeJSON(map[string]any{
 		"request_id":   req.RequestID,
 		"ed_ilk":       req.EDILK,
 		"ed_node":      req.Sender,
 		"action":       action,
-		"conversation": req.Conversation,
+		"conversation": asked,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: marshal payload: %w", msgRegistrationRequest, err)

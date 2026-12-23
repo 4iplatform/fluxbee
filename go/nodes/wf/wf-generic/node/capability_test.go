@@ -833,8 +833,37 @@ func TestADoorHoldsAnActionToARegisteredPerson(t *testing.T) {
 		}
 	}
 
-	// The other action asks nobody registered.
+	// The name the medium shows for the person, which the conscious's runtime sends beside the
+	// conversation, goes to the frontdesk in the conversation, and is kept nowhere: a request that
+	// goes on keeps its conversation as received.
+	named := func(requestID string) sdk.Message {
+		msg := capabilityRequestFrom("AI.ed1@motherbee", requestID, "ilk:ed1", invoice)
+		msg.Payload = json.RawMessage(strings.Replace(string(msg.Payload), `"conversation":`, `"sender_name":" Bruno Diaz ","conversation":`, 1))
+		return msg
+	}
 	rt, disp := newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
+	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1"}
+	dispatchOK(t, rt, named("r-n1"))
+	var told struct {
+		Conversation map[string]any `json:"conversation"`
+	}
+	if err := json.Unmarshal(disp.sent[0].Payload, &told); err != nil {
+		t.Fatal(err)
+	}
+	var received map[string]any
+	_ = json.Unmarshal([]byte(personConversation), &received)
+	received["sender_name"] = "Bruno Diaz"
+	if fmt.Sprint(told.Conversation) != fmt.Sprint(received) {
+		t.Fatalf("the frontdesk reads the name in the conversation: %v", told.Conversation)
+	}
+	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1", RegistrationStatus: sdk.RegistrationComplete}
+	instanceID := startInstance(t, rt, named("r-n2"))
+	if row := mustGetInstance(t, rt, instanceID); strings.Contains(row.RequestJSON, "Bruno") || !strings.Contains(row.RequestJSON, personConversation) {
+		t.Fatalf("an instance keeps no name with its request: %s", row.RequestJSON)
+	}
+
+	// The other action asks nobody registered.
+	rt, disp = newDoorRuntime(t, "", registeredDoor(), "ilk:ed1", nil)
 	rt.Identity.(fakeIdentity).ilks["ilk:person"] = ilkFacts{Type: "human", TenantID: "tnt:t1", RegistrationStatus: sdk.RegistrationTemporary}
 	startInstance(t, rt, capabilityRequestFrom("AI.ed1@motherbee", "r-2", "ilk:ed1", `{"action":"reconcile"}`))
 	if answer := requestAnswer(t, disp.sent[len(disp.sent)-1], "r-2"); answer["status"] != "pending" || len(disp.sent) != 1 {

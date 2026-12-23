@@ -6,6 +6,7 @@
 //! step 3), can go unanswered: a workflow waits for its agent's answer, and a capability's result or
 //! a due task is something the ED told a person it would tell them.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use crate::between_eds::says_between_eds;
 use crate::capabilities::capability_result_of;
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
 use crate::message::Message;
+use crate::registration::registration_result_of;
 use crate::runtime::running_notice_kind;
 use crate::tasks::{one_line, Task};
 use crate::{AiSdkError, Result};
@@ -47,11 +49,13 @@ enum Goes {
     Nowhere,
 }
 
-/// One turn's answer: where it goes and, once the model left the message unanswered, why.
+/// One turn's answer: where it goes; once the model left the message unanswered, why; and whether
+/// it is held for a registration.
 #[derive(Debug, Default)]
 pub struct TurnAnswer {
     goes: Goes,
     left_out: Mutex<Option<String>>,
+    held_for_registration: AtomicBool,
 }
 
 impl TurnAnswer {
@@ -74,6 +78,11 @@ impl TurnAnswer {
             Goes::ToWhoWaits(
                 "this is the result of something you asked for, and the person of this \
                  conversation waits for it: tell them what came of it",
+            )
+        } else if registration_result_of(msg).is_some() {
+            Goes::ToWhoWaits(
+                "this is how the registration of this conversation's person ended, and they \
+                 wait for your answer: write it",
             )
         } else if running_notice_kind(msg).is_some() {
             Goes::Nowhere
@@ -103,7 +112,21 @@ impl TurnAnswer {
         Self {
             goes,
             left_out: Mutex::default(),
+            held_for_registration: AtomicBool::new(false),
         }
+    }
+
+    /// Holds the turn's answer (docs/registration-by-capability-v1.md §2, step 4): a capability's
+    /// door refused a request of this turn because the conversation's person is not registered,
+    /// and the frontdesk writes to them now, in this conversation. Nothing the turn writes is sent,
+    /// whoever waits for it: the person gets one message, the frontdesk's.
+    pub fn hold_for_registration(&self) {
+        self.held_for_registration.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the turn's answer is held for a registration.
+    pub fn held_for_registration(&self) -> bool {
+        self.held_for_registration.load(Ordering::Relaxed)
     }
 
     /// Why the message is left unanswered, once the model chose so.
@@ -116,7 +139,7 @@ impl TurnAnswer {
 
     /// Whether the turn can end with nothing to send.
     pub fn may_be_none(&self) -> bool {
-        self.goes == Goes::Nowhere || self.left_out().is_some()
+        self.goes == Goes::Nowhere || self.left_out().is_some() || self.held_for_registration()
     }
 }
 
@@ -256,6 +279,48 @@ mod tests {
             },
             payload: json!({"type": "text", "content": "gracias!"}),
         }
+    }
+
+    /// A turn whose answer is held for a registration ends with nothing to send, whoever waits
+    /// for it; and a registration's result is answered, to the person of its conversation
+    /// (docs/registration-by-capability-v1.md §5.5).
+    #[tokio::test]
+    async fn a_held_answer_is_none_and_a_registrations_result_is_answered() {
+        for turn in [
+            message(IO, json!({})),
+            message("WF.orders@worker1", json!({})),
+        ] {
+            let answer = TurnAnswer::of_turn(&turn);
+            assert!(!answer.may_be_none() && !answer.held_for_registration());
+            answer.hold_for_registration();
+            assert!(answer.may_be_none() && answer.held_for_registration());
+            assert_eq!(answer.left_out(), None);
+        }
+
+        let mut result = message(
+            "SY.frontdesk.gov@motherbee",
+            json!({
+                "registration_result": {
+                    "request_id": "r-1",
+                    "ed_ilk": "ilk:11111111-1111-4111-8111-111111111111",
+                    "capability": "WF.print@worker1",
+                    "action": "issue_order",
+                    "status": "registered",
+                    "conversation": {"thread_id": "thread:1", "io_node": IO}
+                }
+            }),
+        );
+        result.meta.msg = Some("registration_result".to_string());
+        let answer = Arc::new(TurnAnswer::of_turn(&result));
+        let refused = NoAnswerTool::new(answer.clone())
+            .call(json!({"why": "nothing to say to them now"}))
+            .await
+            .unwrap();
+        assert_eq!(refused["error_code"], json!(ANSWER_EXPECTED));
+        assert!(refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("registration")));
+        assert!(!answer.may_be_none());
     }
 
     /// Only a person's message can be left unanswered; a notice's turn has no answer to send.

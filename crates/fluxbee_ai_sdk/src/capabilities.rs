@@ -20,6 +20,11 @@
 //!   (`screen_capability_result`); the turn runs in the person's conversation, and its answer goes
 //!   to the IO node the conversation names, never back to the door (`address_to_conversation`).
 //!   From any other sender the field is taken out and the message runs as any other.
+//! - **An action for a registered person only** (docs/registration-by-capability-v1.md §5.4, §5.5):
+//!   a door answers `REGISTRATION_REQUIRED` for a person who is not registered, and the frontdesk
+//!   asks them in the conversation. `ask_capability` then holds the turn's answer (`TurnAnswer`), so
+//!   the person gets one message, the frontdesk's. How the registration ended comes as a
+//!   `registration_result` (`crate::registration`), a turn in the same conversation.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -40,6 +45,12 @@ use tokio::time::Instant;
 
 use crate::between_eds::{says_between_eds, INTERNAL_CHANNEL};
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
+use crate::no_answer::TurnAnswer;
+use crate::registration::{
+    registration_result_of, PERSON_REQUIRED, REGISTRATION_REQUIRED, REGISTRATION_RESULT_KEY,
+    REGISTRATION_RESULT_MSG,
+};
+use crate::tasks::one_line;
 use crate::turn_files::{TurnFiles, FILES_WAIT, MESSAGE_FILES_MAX};
 use crate::{AiSdkError, Result};
 
@@ -108,6 +119,10 @@ const UNKNOWN_CAPABILITY: &str = "unknown_capability";
 const NO_CONVERSATION: &str = "no_conversation";
 const CAPABILITY_UNAVAILABLE: &str = "capability_unavailable";
 const INVALID_CAPABILITY_ANSWER: &str = "invalid_capability_answer";
+
+/// The most characters of the name a medium shows that a request carries (`sender_name`): a name,
+/// in one line, never a text.
+const SENDER_NAME_MAX_CHARS: usize = 120;
 
 /// One capability of an ED: its door, by the node name identity gives the door's ILK.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,8 +252,9 @@ fn trimmed(value: Option<&str>) -> Option<String> {
 
 impl CapabilityConversation {
     /// The conversation of the turn `msg`, never the model's: on a capability's result (one the
-    /// runtime let through, `screen_capability_result`), the conversation it carries; on any other
-    /// message, the message's own: its thread (`meta.thread_id`), its sender (`meta.src_ilk`), the
+    /// runtime let through, `screen_capability_result`) or a registration's
+    /// (`screen_registration_result`), the conversation it carries; on any other message, the
+    /// message's own: its thread (`meta.thread_id`), its sender (`meta.src_ilk`), the
     /// node it came through (`routing.src_l2_name`, as the router stamped it), the ICH it came by
     /// (`meta.ich`) and, from `meta.context.io`, its `channel` and whether its message takes an
     /// answer, as the IO wrote them. A
@@ -246,8 +262,8 @@ impl CapabilityConversation {
     /// the channel `internal`, with the other ED's conscious as its node. None without a thread or
     /// a node.
     pub fn of_turn(msg: &Message) -> Option<Self> {
-        if let Some(result) = capability_result_of(msg) {
-            return Some(result.conversation);
+        if let Some(conversation) = result_conversation(msg) {
+            return Some(conversation);
         }
         let io = msg
             .meta
@@ -419,14 +435,22 @@ pub(crate) fn screen_capability_result(
 }
 
 /// The conversation the answer to `msg` goes to: the one its result carries, when `msg` is a
-/// capability's result the runtime let through; None for any other message.
+/// capability's result or a registration's that the runtime let through; None for any other
+/// message. It holds no name: a conversation a case or a task keeps has none.
 pub(crate) fn result_conversation(msg: &Message) -> Option<CapabilityConversation> {
-    capability_result_of(msg).map(|result| result.conversation)
+    capability_result_of(msg)
+        .map(|result| result.conversation)
+        .or_else(|| registration_result_of(msg).map(|result| result.conversation))
+        .map(|conversation| CapabilityConversation {
+            sender_name: None,
+            ..conversation
+        })
 }
 
-/// Sends `reply`, the answer to a capability's result or to a task's fire, into `conversation`
-/// (stage 3 §6.1): to its IO node, for its person (`dst_ilk`), by its connection (`meta.ich`), in
-/// its thread, and without the result (docs/ich-and-identifiers-v1.md §6.2). It names no message it
+/// Sends `reply`, the answer to a capability's result, to a registration's or to a task's fire,
+/// into `conversation` (stage 3 §6.1): to its IO node, for its person (`dst_ilk`), by its
+/// connection (`meta.ich`), in its thread, and without the result
+/// (docs/ich-and-identifiers-v1.md §6.2). It names no message it
 /// answers, so the node goes on in the conversation from its last message. Its `meta.context.io`
 /// holds what the node asks of the IO alone, the copies; for a conversation that takes no answer,
 /// no `io` at all. Its `src_ilk` stays for the runtime to stamp: the ED while identity confirms
@@ -441,6 +465,10 @@ pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &Capabi
         _ => Map::new(),
     };
     context.remove(CAPABILITY_RESULT_KEY);
+    context.remove(REGISTRATION_RESULT_KEY);
+    if reply.meta.msg.as_deref() == Some(REGISTRATION_RESULT_MSG) {
+        reply.meta.msg = None;
+    }
     // The copies the node asked for (`io.cc`, docs/digital-executive-v1-layer-3.md, step 3's
     // build) go with it.
     let cc = context
@@ -1090,6 +1118,10 @@ pub struct AskCapabilityTool {
     files: Arc<TurnFiles>,
     /// How long it waits for the files of an answer, for all of them (`FILES_WAIT`).
     files_wait: Duration,
+    /// The turn's answer, which a door's `REGISTRATION_REQUIRED` holds (`holding`).
+    answer: Option<Arc<TurnAnswer>>,
+    /// The name the medium showed of whoever wrote the turn's message (`shown_as`).
+    shown_name: Option<String>,
 }
 
 impl AskCapabilityTool {
@@ -1107,7 +1139,34 @@ impl AskCapabilityTool {
             conversation,
             files,
             files_wait: FILES_WAIT,
+            answer: None,
+            shown_name: None,
         }
+    }
+
+    /// The turn's answer, which the tool holds when a door answers `REGISTRATION_REQUIRED`
+    /// (docs/registration-by-capability-v1.md §2, step 4): the frontdesk writes to the person then,
+    /// and nothing the turn writes is sent.
+    pub fn holding(mut self, answer: Arc<TurnAnswer>) -> Self {
+        self.answer = Some(answer);
+        self
+    }
+
+    /// The name the medium showed of whoever wrote the turn's message, unverified
+    /// (`TurnOrigin::shown_name`): a request carries it beside its conversation (`sender_name`),
+    /// in one line of `SENDER_NAME_MAX_CHARS` at most, and its door gives it to the frontdesk alone,
+    /// which offers it to the person it registers (§6, detail 8). Never an address, and never the
+    /// model's.
+    pub fn shown_as(mut self, name: Option<&str>) -> Self {
+        self.shown_name = name
+            .map(|name| {
+                one_line(name)
+                    .chars()
+                    .take(SENDER_NAME_MAX_CHARS)
+                    .collect::<String>()
+            })
+            .filter(|name| !name.is_empty());
+        self
     }
 
     /// What the model reads of `files`, those `door`'s answer to `request_id` carries
@@ -1255,6 +1314,10 @@ impl AgentTool for AskCapabilityTool {
                  in this conversation: tell the person you will let them know.",
                 "The request carries this conversation by itself: `input` holds only what the \
                  capability's `input_schema` asks.",
+                "An action the list marks `requires_registration` is for a registered person \
+                 only. Ask it as any other: its capability checks the person of this \
+                 conversation, and the frontdesk registers them. Never ask a person for \
+                 registration data yourself.",
             ]
             .map(String::from)
             .into(),
@@ -1409,6 +1472,22 @@ impl AgentTool for AskCapabilityTool {
                     "UNAUTHORIZED",
                     "The capability's own: it does not take requests from you.",
                 ),
+                ToolErrorCode::new(
+                    REGISTRATION_REQUIRED,
+                    "The capability's own: the action is for a registered person, and the person \
+                     of this conversation is not registered yet. The frontdesk asks them to \
+                     register now, in this conversation, and nothing you write in this turn is \
+                     sent: end your turn, and do not write to them by another tool. How it \
+                     ended comes as a new message in this conversation; ask the action again \
+                     then.",
+                ),
+                ToolErrorCode::new(
+                    PERSON_REQUIRED,
+                    "The capability's own: the action is for a registered person, and nobody \
+                     can be asked to register in this conversation (it names no person, it is \
+                     with another executive, or it takes no answer; the message says which). \
+                     Ask it in the conversation of the person it is for, when they write to you.",
+                ),
             ],
         }
     }
@@ -1481,12 +1560,15 @@ impl AgentTool for AskCapabilityTool {
             ));
         };
         let request_id = uuid::Uuid::new_v4().to_string();
-        let payload = json!({
+        let mut payload = json!({
             "request_id": request_id,
             "ed_ilk": ed,
             "input": input,
             "conversation": conversation,
         });
+        if let Some(name) = &self.shown_name {
+            payload["sender_name"] = json!(name);
+        }
         tracing::info!(
             node_name = %directory.node_name,
             capability = %door.node_name,
@@ -1506,6 +1588,28 @@ impl AgentTool for AskCapabilityTool {
                 .returned_files(&door.node_name, &request_id, files)
                 .await;
             answer.extend(view);
+        }
+        if answer.get("error_code").and_then(Value::as_str) == Some(REGISTRATION_REQUIRED) {
+            match &self.answer {
+                Some(turn) => {
+                    turn.hold_for_registration();
+                    tracing::info!(
+                        node_name = %directory.node_name,
+                        capability = %door.node_name,
+                        request_id = %request_id,
+                        thread_id = %conversation.thread_id,
+                        "ask_capability: the conversation's person is not registered; the \
+                         frontdesk asks them, and this turn's answer is held"
+                    );
+                }
+                None => tracing::warn!(
+                    node_name = %directory.node_name,
+                    capability = %door.node_name,
+                    request_id = %request_id,
+                    "ask_capability: a capability answered REGISTRATION_REQUIRED to a turn \
+                     whose answer this tool cannot hold: the person may get two messages"
+                ),
+            }
         }
         Ok(answer)
     }
@@ -2250,6 +2354,109 @@ mod tests {
         assert_eq!(out["error_code"], json!(CAPABILITY_UNAVAILABLE));
         assert_eq!(out["retryable"], json!(false));
         assert_eq!(out["capability"], json!(DOOR));
+    }
+
+    /// An action for a registered person only (docs/registration-by-capability-v1.md §5.5): the
+    /// request carries the name the medium showed beside its conversation, in one line, never in
+    /// it; a door's `REGISTRATION_REQUIRED` holds the turn's answer, and no other answer does.
+    #[tokio::test]
+    async fn a_doors_registration_required_holds_the_turns_answer() {
+        let (router, mut harness) =
+            RouterDispatcherTestHarness::new("AI.ed4qm7k2xa@worker1", profile());
+        let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let turn = Arc::new(TurnAnswer::default());
+        let tool = Arc::new(
+            AskCapabilityTool::new(
+                directory(router, seq),
+                Some(ED.to_string()),
+                Some(conversation()),
+                no_files(),
+            )
+            .holding(turn.clone())
+            .shown_as(Some(&format!(" Bruno\n Diaz {}", "x".repeat(200)))),
+        );
+        for (code, held) in [("PERSON_REQUIRED", false), ("REGISTRATION_REQUIRED", true)] {
+            let call = {
+                let tool = tool.clone();
+                tokio::spawn(async move {
+                    AgentTool::call(
+                        tool.as_ref(),
+                        json!({"capability": DOOR, "input": {"action": "issue_order"}}),
+                    )
+                    .await
+                })
+            };
+            let request = harness.next_outgoing().await.expect("a request");
+            let name = request.payload["sender_name"].as_str().expect("a name");
+            assert!(name.starts_with("Bruno Diaz x") && name.chars().count() == 120);
+            assert_eq!(
+                request.payload["conversation"],
+                serde_json::to_value(conversation()).unwrap(),
+                "the conversation holds no name"
+            );
+            harness
+                .inject(answer_to(
+                    &request,
+                    MSG_CAPABILITY_REQUEST_RESPONSE,
+                    json!({
+                        "status": "error",
+                        "request_id": request.payload["request_id"],
+                        "error_code": code,
+                        "message": "for a registered person",
+                    }),
+                ))
+                .await
+                .unwrap();
+            let out = call.await.unwrap().expect("a result");
+            assert_eq!(
+                out["error_code"],
+                json!(code),
+                "the door's answer, as it is"
+            );
+            assert_eq!(turn.held_for_registration(), held, "{code}");
+            assert_eq!(turn.may_be_none(), held, "{code}");
+        }
+    }
+
+    /// A registration's result the runtime let through is a turn in the conversation it names
+    /// (docs/registration-by-capability-v1.md §5.5): the turn's conversation is the result's,
+    /// without the name its door's request carried, and its answer goes to that conversation's IO
+    /// node, saying nothing of the result.
+    #[test]
+    fn a_registrations_result_is_a_turn_in_the_conversation_it_names() {
+        let mut named = conversation();
+        named.sender_name = Some("Bruno Diaz".to_string());
+        let mut msg = result_message(crate::registration::FRONTDESK_NODE, json!(null));
+        msg.meta.msg = Some(REGISTRATION_RESULT_MSG.to_string());
+        msg.meta.context = Some(json!({
+            REGISTRATION_RESULT_KEY: {
+                "request_id": "req-1",
+                "ed_ilk": ED,
+                "capability": DOOR,
+                "action": "issue_order",
+                "status": "registered",
+                "asked_here": true,
+                "conversation": named,
+            }
+        }));
+        assert_eq!(CapabilityConversation::of_turn(&msg), Some(conversation()));
+        assert_eq!(result_conversation(&msg), Some(conversation()));
+
+        let mut reply = crate::message::build_reply_message_runtime_src(
+            &msg,
+            json!({"type": "text", "content": "done"}),
+        );
+        address_to_conversation(&mut reply, &conversation());
+        assert!(
+            matches!(&reply.routing.dst, Destination::Unicast(node) if *node == conversation().io_node)
+        );
+        assert_eq!(reply.meta.dst_ilk, conversation().person_ilk);
+        assert_eq!(reply.meta.msg, None, "it names no result");
+        assert!(reply
+            .meta
+            .context
+            .as_ref()
+            .is_some_and(|context| context.get(REGISTRATION_RESULT_KEY).is_none()));
     }
 
     /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the files of a door's answer join the

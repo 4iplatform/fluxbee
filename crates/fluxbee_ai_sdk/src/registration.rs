@@ -10,6 +10,12 @@
 //! Both are `user` messages named by `meta.msg`. The request's payload is the request; the result
 //! is in `meta.context.registration_result`, as a capability's result is in its own key, and its
 //! payload is the person's last message when nobody answered it yet.
+//!
+//! On the ED's side (§5.5): the door's refusal `REGISTRATION_REQUIRED` holds the answer of the turn
+//! that asked (`AskCapabilityTool`), and the runtime takes a result only from the frontdesk, by the
+//! name its router stamps, for the ED the agent speaks as (`screen_registration_result`). It runs
+//! as a turn in the conversation it names, whose answer goes to that conversation's IO node; one
+//! result is kept with no turn (`RegistrationResult::runs_no_turn`).
 
 use fluxbee_sdk::protocol::{Destination, Meta, Routing};
 use serde::{Deserialize, Serialize};
@@ -31,6 +37,13 @@ pub const REGISTRATION_RESULT_KEY: &str = "registration_result";
 /// A result's `status`: the person is registered now, or is not.
 pub const REGISTERED: &str = "registered";
 pub const NOT_REGISTERED: &str = "not_registered";
+
+/// A door's refusal of an action that is for a registered person only (§5.4), as `ask_capability`
+/// returns it: the conversation's person is not registered yet and the frontdesk was told to
+/// register them, so the turn's answer is held; or nobody can be asked to register in the
+/// conversation, and nobody was told.
+pub const REGISTRATION_REQUIRED: &str = "REGISTRATION_REQUIRED";
+pub const PERSON_REQUIRED: &str = "PERSON_REQUIRED";
 
 /// Why a registration ended with nobody registered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +205,15 @@ impl RegistrationResult {
         }
     }
 
+    /// Whether the ED's runtime keeps the result with no turn (§6, detail 2): the person was asked
+    /// in this conversation and wrote in another one, so nothing of theirs waits for an answer
+    /// here. The result stays in the conversation's history, as the router's copy of it.
+    pub fn runs_no_turn(&self) -> bool {
+        self.status == NOT_REGISTERED
+            && self.reason == Some(NotRegistered::WroteElsewhere)
+            && self.asked_here
+    }
+
     /// The line a result's payload says when it carries no message of the person.
     pub fn line(&self) -> String {
         match self.reason {
@@ -248,6 +270,171 @@ pub fn registration_result_of(msg: &Message) -> Option<RegistrationResult> {
     }
     let value = msg.meta.context.as_ref()?.get(REGISTRATION_RESULT_KEY)?;
     serde_json::from_value(value.clone()).ok()
+}
+
+/// What the runtime does with a message that says it is a registration's result.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RegistrationScreen {
+    /// It says no such thing: it goes on as any other message.
+    Absent,
+    /// The frontdesk's, for the ED this agent speaks as: a turn in the conversation it names,
+    /// whose answer goes to that conversation's IO node.
+    Runs { request_id: String, status: String },
+    /// The frontdesk's, for this ED, and kept with no turn (`RegistrationResult::runs_no_turn`).
+    Kept { request_id: String },
+    /// Not the frontdesk's: what says it is a result is taken out, and the message runs as any
+    /// other.
+    Ignored(String),
+    /// The frontdesk's, and whose it is cannot be told now: identity does not confirm yet the ED
+    /// the agent's config names, as in the seconds after a restart. It goes back to the frontdesk,
+    /// which sends it again.
+    NotNow(String),
+    /// The frontdesk's, and not one this agent takes: not as the contract says, or for another ED.
+    /// Never run and never answered: the frontdesk gets no answer from a conscious.
+    Dropped(String),
+}
+
+/// Screens `msg`, a message the runtime is about to run, for a registration's result
+/// (docs/registration-by-capability-v1.md §5.5): taken only from the frontdesk, by the name its
+/// router stamped (`routing.src_l2_name`, `FRONTDESK_NODE`), for `ed`, the person the agent speaks
+/// as while identity confirms it. `names_ed` says whether the agent's config names an ED,
+/// confirmed or not. One that runs takes its conversation's thread as the turn's.
+pub(crate) fn screen_registration_result(
+    msg: &mut Message,
+    names_ed: bool,
+    ed: Option<&str>,
+) -> RegistrationScreen {
+    if !msg.meta.msg_type.eq_ignore_ascii_case("user") {
+        return RegistrationScreen::Absent;
+    }
+    let named = msg.meta.msg.as_deref() == Some(REGISTRATION_RESULT_MSG);
+    let carried = msg
+        .meta
+        .context
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|context| context.contains_key(REGISTRATION_RESULT_KEY));
+    if !named && !carried {
+        return RegistrationScreen::Absent;
+    }
+    let sender = msg
+        .routing
+        .src_l2_name
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    if sender != FRONTDESK_NODE {
+        if let Some(context) = msg.meta.context.as_mut().and_then(Value::as_object_mut) {
+            context.remove(REGISTRATION_RESULT_KEY);
+        }
+        if named {
+            msg.meta.msg = None;
+        }
+        return RegistrationScreen::Ignored(format!(
+            "{sender:?} is not the frontdesk ({FRONTDESK_NODE})"
+        ));
+    }
+    let Some(ed) = ed.map(str::trim).filter(|ed| !ed.is_empty()) else {
+        return if names_ed {
+            RegistrationScreen::NotNow(
+                "identity does not confirm yet the executive this agent speaks as".to_string(),
+            )
+        } else {
+            RegistrationScreen::Dropped("this agent speaks as no ED".to_string())
+        };
+    };
+    let Some(result) = registration_result_of(msg) else {
+        return RegistrationScreen::Dropped("its result cannot be read".to_string());
+    };
+    if !result.ed_ilk.trim().eq_ignore_ascii_case(ed) {
+        return RegistrationScreen::Dropped("it is for another ED than this agent's".to_string());
+    }
+    if result.status != REGISTERED && result.status != NOT_REGISTERED {
+        return RegistrationScreen::Dropped(format!("its status is {:?}", result.status));
+    }
+    let thread_id = result.conversation.thread_id.trim();
+    let io_node = result.conversation.io_node.trim();
+    if thread_id.is_empty() || !io_node.starts_with("IO.") || !io_node.contains('@') {
+        return RegistrationScreen::Dropped(
+            "its conversation names no thread or no IO node".to_string(),
+        );
+    }
+    if result.runs_no_turn() {
+        return RegistrationScreen::Kept {
+            request_id: result.request_id,
+        };
+    }
+    msg.meta.thread_id = Some(thread_id.to_string());
+    RegistrationScreen::Runs {
+        request_id: result.request_id,
+        status: result.status,
+    }
+}
+
+/// A registration's result as the model reads it, ahead of the message
+/// (`meta.context.registration_result`, one the runtime let through): what asked for it, that the
+/// answer of the turn that asked was never sent, how it ended, and what is the ED's to do now. None
+/// for any other message.
+pub fn registration_result_prompt_block(msg: &Message) -> Option<String> {
+    let result = registration_result_of(msg)?;
+    let mut lines = vec![
+        "Registration result:".to_string(),
+        format!(
+            "This comes from the frontdesk, not from the person. Your capability {} refused its \
+             action {} in this conversation (request {}) because the person was not registered, \
+             and the frontdesk took the registration. Your answer of that turn was not sent to \
+             anyone.",
+            result.capability, result.action, result.request_id
+        ),
+    ];
+    let asked = if result.asked_here {
+        "in this conversation"
+    } else {
+        "in another conversation of theirs"
+    };
+    let again = "Asking the action again has the frontdesk ask them again; never ask a person \
+                 for registration data yourself.";
+    let registered = result.status == REGISTERED;
+    lines.push(match (registered, result.reason) {
+        (true, _) => format!(
+            "Status: registered. The frontdesk asked the person {asked}, and they are registered \
+             now. Ask the action again now, with what this conversation says, and tell them what \
+             came of it."
+        ),
+        (false, Some(NotRegistered::NotGiven)) => format!(
+            "Status: not_registered (not_given). The frontdesk asked the person {asked}, and \
+             they did not give their name: the action stays refused. {again}"
+        ),
+        (false, Some(NotRegistered::WroteElsewhere)) => format!(
+            "Status: not_registered (wrote_elsewhere). The frontdesk asked the person {asked}, \
+             and before answering they wrote in a conversation other than that one, which ended \
+             the registration: the action stays refused. {again}"
+        ),
+        (false, Some(NotRegistered::NeverAsked)) => format!(
+            "Status: not_registered (never_asked). The frontdesk could not write to the person: \
+             nobody asked them anything, and the action stays refused. {again}"
+        ),
+        (false, Some(NotRegistered::Failed) | None) => format!(
+            "Status: not_registered (failed). The frontdesk asked the person {asked} and could \
+             not carry the registration through: the action stays refused. {again}"
+        ),
+    });
+    lines.push(
+        if result.carries_message {
+            "The message below is the person's last one, which nobody answered: answer it."
+        } else if registered {
+            "The line below only names this result: it is no message of the person."
+        } else {
+            "The line below only names this result: it is no message of the person. Their \
+             message of the turn you asked in is still unanswered: answer it now."
+        }
+        .to_string(),
+    );
+    lines.push(
+        "Your reply goes to the person of this conversation, not to the frontdesk.".to_string(),
+    );
+    Some(lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -390,5 +577,154 @@ mod tests {
             msg.meta.context.unwrap()[REGISTRATION_RESULT_KEY]["reason"],
             json!("not_given")
         );
+    }
+
+    /// The frontdesk's word to the ED's conscious, as its router delivers it.
+    fn result_message(reason: Option<NotRegistered>, asked_in: &str) -> Message {
+        let request = registration_request_of(&request_message(request_payload())).unwrap();
+        let result = RegistrationResult::of(&request, reason, &conversation(asked_in));
+        let mut msg = registration_result_message(
+            &request.ed_node,
+            &result,
+            json!({"type": "text", "content": result.line()}),
+            "t-9",
+        );
+        msg.routing.src = "uuid-frontdesk".to_string();
+        msg.routing.src_l2_name = Some(FRONTDESK_NODE.to_string());
+        msg
+    }
+
+    #[test]
+    fn a_result_is_taken_only_from_the_frontdesk_for_the_agents_ed() {
+        let screen = |msg: &mut Message| screen_registration_result(msg, true, Some(ED));
+
+        // Any other message goes on.
+        let mut plain = result_message(None, "thread:a");
+        plain.meta.msg = None;
+        plain.meta.context = None;
+        assert_eq!(screen(&mut plain), RegistrationScreen::Absent);
+        let mut control = result_message(None, "thread:a");
+        control.meta.msg_type = "system".to_string();
+        assert_eq!(screen(&mut control), RegistrationScreen::Absent);
+
+        // The frontdesk's, for this ED: a turn in the conversation it names.
+        let mut registered = result_message(None, "thread:a");
+        registered.meta.thread_id = None;
+        assert_eq!(
+            screen(&mut registered),
+            RegistrationScreen::Runs {
+                request_id: "req-1".to_string(),
+                status: REGISTERED.to_string()
+            }
+        );
+        assert_eq!(registered.meta.thread_id.as_deref(), Some("thread:a"));
+        assert!(registration_result_of(&registered).is_some());
+
+        // Kept with no turn only when the person, asked here, wrote elsewhere.
+        let mut kept = result_message(Some(NotRegistered::WroteElsewhere), "thread:a");
+        assert_eq!(
+            screen(&mut kept),
+            RegistrationScreen::Kept {
+                request_id: "req-1".to_string()
+            }
+        );
+        for (reason, asked_in) in [
+            (NotRegistered::WroteElsewhere, "thread:b"),
+            (NotRegistered::NotGiven, "thread:a"),
+            (NotRegistered::NeverAsked, "thread:a"),
+            (NotRegistered::Failed, "thread:a"),
+        ] {
+            assert_eq!(
+                screen(&mut result_message(Some(reason), asked_in)),
+                RegistrationScreen::Runs {
+                    request_id: "req-1".to_string(),
+                    status: NOT_REGISTERED.to_string()
+                },
+                "{reason:?} asked in {asked_in}"
+            );
+        }
+
+        // From anyone else, what says it is a result is taken out, and the message goes on.
+        let mut forged = result_message(None, "thread:a");
+        forged.routing.src_l2_name = Some("AI.other@worker1".to_string());
+        assert!(matches!(
+            screen(&mut forged),
+            RegistrationScreen::Ignored(_)
+        ));
+        assert_eq!(forged.meta.msg, None);
+        assert_eq!(registration_result_of(&forged), None);
+        assert!(forged
+            .meta
+            .context
+            .unwrap()
+            .get(REGISTRATION_RESULT_KEY)
+            .is_none());
+
+        // The frontdesk's, with the ED not confirmed yet: it sends it again. For an agent of no
+        // ED, for another ED, or not as the contract says: neither run nor answered.
+        let mut early = result_message(None, "thread:a");
+        assert!(matches!(
+            screen_registration_result(&mut early, true, None),
+            RegistrationScreen::NotNow(_)
+        ));
+        assert!(registration_result_of(&early).is_some(), "kept as it came");
+        assert!(matches!(
+            screen_registration_result(&mut result_message(None, "thread:a"), false, None),
+            RegistrationScreen::Dropped(_)
+        ));
+        assert!(matches!(
+            screen_registration_result(&mut result_message(None, "thread:a"), true, Some(BRUNO)),
+            RegistrationScreen::Dropped(_)
+        ));
+        let dropped = |change: &dyn Fn(&mut Value)| {
+            let mut msg = result_message(None, "thread:a");
+            change(&mut msg.meta.context.as_mut().unwrap()[REGISTRATION_RESULT_KEY]);
+            matches!(screen(&mut msg), RegistrationScreen::Dropped(_))
+        };
+        assert!(dropped(&|result| result["status"] = json!("done")));
+        assert!(dropped(
+            &|result| result["conversation"]["io_node"] = json!("AI.x@worker1")
+        ));
+        assert!(dropped(
+            &|result| result["conversation"]["thread_id"] = json!(" ")
+        ));
+        assert!(dropped(&|result| *result = json!("registered")));
+    }
+
+    #[test]
+    fn the_model_reads_how_the_registration_ended_and_what_is_its_to_do() {
+        let block = |msg: &Message| registration_result_prompt_block(msg).expect("a block");
+
+        let registered = block(&result_message(None, "thread:a"));
+        assert!(registered.starts_with("Registration result:\n"));
+        assert!(registered.contains(DOOR) && registered.contains("emitir_orden"));
+        assert!(registered.contains("Your answer of that turn was not sent"));
+        assert!(registered.contains("Status: registered."));
+        assert!(registered.contains("asked the person in this conversation"));
+        assert!(registered.contains("Ask the action again now"));
+        assert!(registered.contains("it is no message of the person."));
+        assert!(!registered.contains("still unanswered"));
+        assert!(registered.ends_with("not to the frontdesk."));
+
+        let elsewhere = block(&result_message(None, "thread:b"));
+        assert!(elsewhere.contains("asked the person in another conversation of theirs"));
+
+        let mut declined = result_message(Some(NotRegistered::NotGiven), "thread:a");
+        declined.meta.context.as_mut().unwrap()[REGISTRATION_RESULT_KEY]["carries_message"] =
+            json!(true);
+        let declined = block(&declined);
+        assert!(declined.contains("Status: not_registered (not_given)."));
+        assert!(declined.contains("the action stays refused"));
+        assert!(declined.contains("never ask a person for registration data yourself"));
+        assert!(declined.contains("the person's last one, which nobody answered: answer it."));
+
+        let never = block(&result_message(Some(NotRegistered::NeverAsked), "thread:a"));
+        assert!(never.contains("Status: not_registered (never_asked)."));
+        assert!(never.contains("nobody asked them anything"));
+        assert!(never.contains("is still unanswered: answer it now."));
+
+        let mut plain = result_message(None, "thread:a");
+        plain.meta.msg = None;
+        assert_eq!(registration_result_prompt_block(&plain), None);
     }
 }

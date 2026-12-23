@@ -40,7 +40,9 @@ use crate::message::{
 };
 use crate::node_trait::AiNode;
 use crate::refusal_log::RefusalLog;
-use crate::registration::{registration_result_message, RegistrationResult};
+use crate::registration::{
+    registration_result_message, screen_registration_result, RegistrationResult, RegistrationScreen,
+};
 use crate::sent_answers::{SentAnswer, SentAnswers};
 use crate::speaks_as::{configured_person, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus};
 use crate::tasks::{is_task_answer, task_fire_of, Task};
@@ -1339,8 +1341,9 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// (docs/digital-executive-v1-memory.md §7). A task's fire to a node whose
     /// config names the person it speaks as is an LLM turn too, or answered `NOT_TAKEN`
     /// (`take_task_fire`, docs/digital-executive-v1-tasks.md §3.4). A message that carries a
-    /// capability's result is screened first (`screen_capability`). Word that an answer did not reach
-    /// its node makes it go again (`hear`). While the runtime stops, a turn is given back
+    /// capability's result is screened first (`screen_capability`), and so is a registration's
+    /// (`screen_registration`). Word that an answer did not reach its node makes it go again
+    /// (`hear`). While the runtime stops, a turn is given back
     /// (`give_back`). A task that ended first gives back its place.
     fn take(&mut self, mut msg: Message) -> Result<()> {
         self.settle_ended()?;
@@ -1356,7 +1359,9 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             self.note_load();
             return Ok(());
         }
-        if !is_control_traffic(&msg) && !self.screen_capability(&mut msg) {
+        if !is_control_traffic(&msg)
+            && !(self.screen_capability(&mut msg) && self.screen_registration(&mut msg))
+        {
             return Ok(());
         }
         if is_control_traffic(&msg) {
@@ -1612,6 +1617,82 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                     src_l2_name = ?msg.routing.src_l2_name,
                     reason = %reason,
                     "a capability's result is neither run nor answered"
+                );
+                false
+            }
+        }
+    }
+
+    /// Screens a message that says it is a registration's result
+    /// (docs/registration-by-capability-v1.md §5.5, `screen_registration_result`) against the ED the
+    /// agent speaks as now: the frontdesk's, for that ED, runs as a turn in the conversation it
+    /// names, and its answer goes to that conversation's IO node (`process_one`); from any other
+    /// sender what says so is taken out and the message runs as any other. False for one that does
+    /// not run: kept with no turn (the person wrote in another conversation than the one they were
+    /// asked in), which stays in its conversation's history as the router's copy of it; not as the
+    /// contract says or for another ED, which is not answered either; or one whose ED identity does
+    /// not confirm yet, which goes back to the frontdesk with `NOT_TAKEN`, so it sends it again.
+    fn screen_registration(&mut self, msg: &mut Message) -> bool {
+        let ed = self.metrics.speaks_as.confirmed();
+        let screen = screen_registration_result(
+            msg,
+            configured_person(self.config.speaks_as.as_deref()).is_some(),
+            ed.as_deref(),
+        );
+        match screen {
+            RegistrationScreen::Absent => true,
+            RegistrationScreen::Runs { request_id, status } => {
+                tracing::info!(
+                    trace_id = %msg.routing.trace_id,
+                    request_id = %request_id,
+                    status = %status,
+                    thread_id = ?msg.meta.thread_id,
+                    "a registration's result runs as a turn in its person's conversation; the \
+                     answer goes to the person's IO node"
+                );
+                true
+            }
+            RegistrationScreen::Kept { request_id } => {
+                tracing::info!(
+                    trace_id = %msg.routing.trace_id,
+                    request_id = %request_id,
+                    thread_id = ?msg.meta.thread_id,
+                    "a registration's result is kept with no turn: its person wrote in another \
+                     conversation than the one they were asked in; it stays in this one's history"
+                );
+                false
+            }
+            RegistrationScreen::Ignored(reason) => {
+                tracing::warn!(
+                    trace_id = %msg.routing.trace_id,
+                    src_l2_name = ?msg.routing.src_l2_name,
+                    reason = %reason,
+                    "a message says it is a registration's result and is not the frontdesk's: \
+                     that is taken out, and the message runs as any other"
+                );
+                true
+            }
+            RegistrationScreen::NotNow(reason) => {
+                tracing::info!(
+                    trace_id = %msg.routing.trace_id,
+                    reason = %reason,
+                    "a registration's result is not taken now, and the frontdesk sends it again"
+                );
+                if !self.send_not_taken(msg, &reason) {
+                    tracing::warn!(
+                        trace_id = %msg.routing.trace_id,
+                        direct_capacity = self.config.direct_capacity,
+                        "a registration's result is lost: its NOT_TAKEN could not be sent, every \
+                         place of the direct lane taken"
+                    );
+                }
+                false
+            }
+            RegistrationScreen::Dropped(reason) => {
+                tracing::warn!(
+                    trace_id = %msg.routing.trace_id,
+                    reason = %reason,
+                    "a registration's result from the frontdesk is neither run nor answered"
                 );
                 false
             }
@@ -2070,7 +2151,8 @@ fn with_jitter(base: Duration) -> Duration {
 /// Runs `msg`'s handler once, within `handler_timeout` (its lane's), and sends its answer: to the
 /// requester, or, for a capability's result the runtime let through (`Lanes::screen_capability`),
 /// into the person's conversation it carries, never to its door (docs/digital-executive-v1-stage-3.md
-/// §6.1). A notice that runs sends nothing (docs/digital-executive-v1-memory.md §7): its answer, an
+/// §6.1); a registration's result the same way, never to the frontdesk
+/// (`Lanes::screen_registration`, docs/registration-by-capability-v1.md §5.5). A notice that runs sends nothing (docs/digital-executive-v1-memory.md §7): its answer, an
 /// error one too, is dropped with an INFO line, so it reaches no one and no trace has an entry of
 /// it. A task's answer goes into the task's conversation, or nowhere (`send_task_answer`).
 async fn process_one<N: AiNode, W: ReplyWriter>(
@@ -2097,8 +2179,8 @@ async fn process_one<N: AiNode, W: ReplyWriter>(
         return Ok(());
     };
     // The reply goes to the requester's UUID: its entry in the cycle's trace names the requester by
-    // the name the router stamped on the request. A capability's result is answered to the
-    // person's IO node, which the entry names.
+    // the name the router stamped on the request. A capability's result, or a registration's, is
+    // answered to the person's IO node, which the entry names.
     let conversation = result_conversation(&msg);
     let requester = match &conversation {
         Some(conversation) => Some(conversation.io_node.clone()),
@@ -2817,9 +2899,9 @@ fn no_room(config: &RuntimeConfig) -> String {
 
 /// What tells the sender of `msg`, a turn the runtime turned away without running it, to send it
 /// again later, and that sender's name; `state` says what the runtime is. A capability's result goes
-/// back to its door with `NOT_TAKEN`: the door keeps it, where the person's IO node, which gets the
-/// answer to one that runs, knows nothing of it (FINDINGS A-454). Any other turn is answered
-/// `ai_runtime_busy` (`busy_reply`).
+/// back to its door with `NOT_TAKEN`, and a registration's to the frontdesk: the sender keeps it,
+/// where the person's IO node, which gets the answer to one that runs, knows nothing of it
+/// (FINDINGS A-454). Any other turn is answered `ai_runtime_busy` (`busy_reply`).
 fn turned_away(msg: &Message, state: &str) -> Option<(Option<String>, Message)> {
     let refusal = if result_conversation(msg).is_some() {
         not_taken_node_busy(msg, &format!("the AI runtime is {state}"))
@@ -4068,6 +4150,154 @@ mod tests {
         runtime.let_turns_go(1);
         runtime.no_answer().await;
         assert!(!runtime.node.started().contains(&"odd".to_string()));
+    }
+
+    /// The frontdesk's word of how a registration ended, for the person's conversation, from
+    /// `sender`: registered, or not for `reason`, asked in this conversation or in another.
+    fn registration_turn(
+        id: &str,
+        sender: &str,
+        reason: Option<&str>,
+        asked_here: bool,
+    ) -> Message {
+        let mut msg = turn(id);
+        msg.routing.src = format!("uuid-of-{sender}");
+        msg.routing.src_l2_name = Some(sender.to_string());
+        msg.meta.msg = Some("registration_result".to_string());
+        msg.meta.dst_ilk = Some(ED.to_string());
+        let mut result = json!({
+            "request_id": format!("req-{id}"),
+            "ed_ilk": ED,
+            "capability": DOOR,
+            "action": "issue_order",
+            "status": if reason.is_some() { "not_registered" } else { "registered" },
+            "asked_here": asked_here,
+            "carries_message": false,
+            "conversation": {
+                "thread_id": "thread-of-ana",
+                "person_ilk": PERSON,
+                "io_node": "IO.wapp.ed4qm7k2xa@worker1",
+                "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
+                "channel": "whatsapp",
+                "takes_answer": true,
+                "sender_name": "Ana Lab"
+            }
+        });
+        if let Some(reason) = reason {
+            result["reason"] = json!(reason);
+        }
+        msg.meta.context = Some(json!({ "registration_result": result }));
+        msg
+    }
+
+    /// docs/registration-by-capability-v1.md §5.5: the frontdesk's word of how a registration ended
+    /// runs as a turn in the person's conversation, and its answer goes to the person's IO node as
+    /// the ED, never to the frontdesk; with the ED not confirmed yet the frontdesk is told
+    /// `NOT_TAKEN`, and sends it again. One whose person, asked here, wrote in another conversation
+    /// runs no turn. From any other sender what says it is a result is taken out and the message is
+    /// answered as before; the frontdesk's for another ED is neither run nor answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_registrations_result_is_answered_in_its_persons_conversation_never_to_the_frontdesk()
+    {
+        let mut runtime = Harness::start_with_identity(
+            RuntimeConfig {
+                worker_pool_size: 1,
+                queue_capacity: 1,
+                self_ilk_id: Some(CONSCIOUS.to_string()),
+                speaks_as: Some(ED.to_string()),
+                ..RuntimeConfig::default()
+            },
+            Some(ed_identity()),
+        );
+        const IO: &str = "IO.wapp.ed4qm7k2xa@worker1";
+        const FRONTDESK: &str = crate::registration::FRONTDESK_NODE;
+        runtime
+            .send(registration_turn("early", FRONTDESK, None, true))
+            .await;
+        let early = runtime.answer().await;
+        assert_not_taken(&early, "early", &format!("uuid-of-{FRONTDESK}"));
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+
+        for (id, reason, asked_here) in [
+            ("registered", None, true),
+            ("declined", Some("not_given"), true),
+            ("elsewhere-of-another", Some("wrote_elsewhere"), false),
+        ] {
+            runtime
+                .send(registration_turn(id, FRONTDESK, reason, asked_here))
+                .await;
+            runtime.let_turns_go(1);
+            let answer = runtime.answer().await;
+            assert!(
+                matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == IO),
+                "{id}: {:?}",
+                answer.routing.dst
+            );
+            assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON), "{id}");
+            assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED), "{id}");
+            assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-ana"));
+            assert_eq!(answer.meta.msg, None, "{id}: it names no result");
+            let context = answer.meta.context.as_ref().expect("a context");
+            assert!(context.get("registration_result").is_none(), "{context}");
+            assert_eq!(runtime.note_of(id).to.as_deref(), Some(IO));
+        }
+
+        // Asked here, the person wrote in another conversation: kept, and no turn.
+        runtime
+            .send(registration_turn(
+                "kept",
+                FRONTDESK,
+                Some("wrote_elsewhere"),
+                true,
+            ))
+            .await;
+        runtime.no_answer().await;
+        assert!(!runtime.node.started().contains(&"kept".to_string()));
+
+        // With no room for it, it goes back to the frontdesk.
+        for id in ["held-turn", "waiting-turn"] {
+            runtime.send(turn(id)).await;
+        }
+        runtime
+            .send(registration_turn("busy", FRONTDESK, None, true))
+            .await;
+        let refused = runtime.answer().await;
+        assert_not_taken(&refused, "busy", &format!("uuid-of-{FRONTDESK}"));
+        runtime.let_turns_go(2);
+        assert_eq!(
+            ids(&[runtime.answer().await, runtime.answer().await]),
+            ["held-turn", "waiting-turn"]
+        );
+
+        // Not the frontdesk's: answered to its sender, as any message, saying nothing of a result.
+        runtime
+            .send(registration_turn("forged", "AI.other@worker1", None, true))
+            .await;
+        runtime.let_turns_go(1);
+        let answer = runtime.answer().await;
+        assert!(matches!(
+            &answer.routing.dst,
+            Destination::Unicast(dst) if dst == "uuid-of-AI.other@worker1"
+        ));
+        assert_eq!(answer.meta.msg, None);
+        assert!(answer
+            .meta
+            .context
+            .as_ref()
+            .is_some_and(|context| context.get("registration_result").is_none()));
+
+        // The frontdesk's, for another ED: neither run nor answered.
+        let mut other = registration_turn("other-ed", FRONTDESK, None, true);
+        other.meta.context.as_mut().unwrap()["registration_result"]["ed_ilk"] = json!(PERSON);
+        runtime.send(other).await;
+        runtime.let_turns_go(1);
+        runtime.no_answer().await;
+        assert!(!runtime.node.started().contains(&"other-ed".to_string()));
     }
 
     /// The direct lane's bound: past it a message is dropped, neither run nor answered, and the

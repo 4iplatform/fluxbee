@@ -125,9 +125,11 @@ pub use own_files_tools::{
     OWN_FILE_EDIT_TOOL, OWN_FILE_READ_TOOL,
 };
 pub use registration::{
-    is_registration_request, registration_request_of, registration_result_of, same_conversation,
-    NotRegistered, RegistrationRequest, RegistrationResult, FRONTDESK_NODE, NOT_REGISTERED,
-    REGISTERED, REGISTRATION_REQUEST_MSG, REGISTRATION_RESULT_KEY, REGISTRATION_RESULT_MSG,
+    is_registration_request, registration_request_of, registration_result_of,
+    registration_result_prompt_block, same_conversation, NotRegistered, RegistrationRequest,
+    RegistrationResult, FRONTDESK_NODE, NOT_REGISTERED, PERSON_REQUIRED, REGISTERED,
+    REGISTRATION_REQUEST_MSG, REGISTRATION_REQUIRED, REGISTRATION_RESULT_KEY,
+    REGISTRATION_RESULT_MSG,
 };
 pub use runtime::{
     busy_reply, runs_without_model, NodeRuntime, Outbox, RetryPolicy, RuntimeConfig, RuntimeLoad,

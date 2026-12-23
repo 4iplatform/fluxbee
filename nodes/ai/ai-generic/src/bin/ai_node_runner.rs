@@ -16,25 +16,25 @@ use fluxbee_ai_sdk::{
     capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
     copy_by_a_fellow_ed, create_function_calling_model, ed_of_conscious, extract_text,
     installation_file_path, is_copy_notice, is_infrastructure_message, is_vault_secret_changed,
-    note_infrastructure_message, resolve_message_contract,
-    resolve_model_input_from_payload_with_options, says_between_eds, set_reply_evaluation,
-    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
-    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AlarmKept,
-    AskCapabilityTool, BetweenEdsTurn, CapabilityConversation, CapabilityDirectory, CaseCloseTool,
-    CaseConversation, CaseId, CaseJoin, CaseJoining, CaseNoteTool, CaseOpenTool, CasePassTool,
-    CasePeople, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases,
-    ControlRequest, ExpiredCase, FilesDeadline, FunctionCallingConfig, FunctionCallingModel,
-    FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput,
-    FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore,
-    MenuContract, Message, MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool,
-    NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool,
-    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
-    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
-    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
-    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
-    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
-    TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX,
-    MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    note_infrastructure_message, registration_result_of, registration_result_prompt_block,
+    resolve_message_contract, resolve_model_input_from_payload_with_options, says_between_eds,
+    set_reply_evaluation, task_due_prompt_block, task_fire_of, AgentTool, AiAccount,
+    AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource,
+    AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
+    CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
+    CaseNoteTool, CaseOpenTool, CasePassTool, CasePeople, CaseReadTool, CaseTellTool,
+    CaseToolsProvider, CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline,
+    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
+    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
+    HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
+    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead,
+    OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal,
+    OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad,
+    RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool,
+    TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource, ThreadStateDeleteTool,
+    ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore, ThreadStateToolsProvider, ToolCard,
+    ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer, TurnCopies, TurnFiles, TurnOrigin,
+    UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -503,14 +503,17 @@ struct BehaviorContext {
 impl BehaviorContext {
     /// The context of the turn `msg`. A capability's result, which the AI runtime lets through
     /// only from one of the ED's capabilities, is a turn in the person's conversation: the agent
-    /// talks to that person, not to the door (docs/digital-executive-v1-stage-3.md §6.1).
+    /// talks to that person, not to the door (docs/digital-executive-v1-stage-3.md §6.1). So is a
+    /// registration's result, which it lets through only from the frontdesk
+    /// (docs/registration-by-capability-v1.md §5.5).
     fn of_message(msg: &Message) -> Self {
         let origin = TurnOrigin::of_turn(msg);
         Self {
             thread_id: extract_thread_id(msg),
-            src_ilk: match capability_result_of(msg) {
-                Some(result) => result.conversation.person_ilk,
-                None => extract_src_ilk(msg),
+            src_ilk: match (capability_result_of(msg), registration_result_of(msg)) {
+                (Some(result), _) => result.conversation.person_ilk,
+                (None, Some(result)) => result.conversation.person_ilk,
+                (None, None) => extract_src_ilk(msg),
             },
             trace_id: Some(msg.routing.trace_id.clone()),
             conversation: origin.conversation.clone(),
@@ -943,8 +946,12 @@ impl AiNode for GenericAiNode {
             }
         }
         let capability_result = capability_result_of(&msg);
+        let registration_block = registration_result_prompt_block(&msg);
         if let Some(refusal) = self
-            .not_defined_yet(&msg, capability_result.is_some())
+            .not_defined_yet(
+                &msg,
+                capability_result.is_some() || registration_block.is_some(),
+            )
             .await
         {
             return Ok(Some(refusal));
@@ -1112,8 +1119,8 @@ impl AiNode for GenericAiNode {
             .map(|turn| between_eds_prompt_block(turn, self.own_case_of(turn).as_ref()));
         // What the model reads before the message: a confirmed ED's MEMORY.md with its cases, a
         // notice's block, the ED's place, its capabilities, the memory block, the message's trace,
-        // the WF's block, a capability's result, then who sent the message, named as the recent
-        // turns name a speaker, with what they are to the ED.
+        // the WF's block, a capability's result or a registration's, then who sent the message,
+        // named as the recent turns name a speaker, with what they are to the ED.
         let prompt_blocks = [
             own_memory_block.as_deref(),
             notice_block.as_deref(),
@@ -1124,6 +1131,7 @@ impl AiNode for GenericAiNode {
             trace_block.as_deref(),
             wf_block.as_deref(),
             capability_block.as_deref(),
+            registration_block.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1160,6 +1168,7 @@ impl AiNode for GenericAiNode {
                     .is_some_and(fluxbee_ai_sdk::carries_responsibilities),
                 wf_block = wf_block.is_some(),
                 capability_result = capability_result.is_some(),
+                registration_result = registration_block.is_some(),
                 input_len = input.len(),
                 input_preview = %text_preview(&input, 240),
                 "incoming user message"
@@ -1549,9 +1558,10 @@ impl GenericAiNode {
     /// before its ILK's assets reach its hive (FINDINGS A-472): `ai_runtime_busy`, retryable, so
     /// its IO brings the message again once the agent is the ED, and the model is not called. The
     /// "unconfigured" answer went to the person as the ED's mail. Only a person's message: a
-    /// capability's result keeps its way, and so does any message to an agent of no person.
-    async fn not_defined_yet(&self, msg: &Message, capability_result: bool) -> Option<Message> {
-        if capability_result
+    /// capability's result or a registration's (`later_result`) keeps its way, and so does any
+    /// message to an agent of no person.
+    async fn not_defined_yet(&self, msg: &Message, later_result: bool) -> Option<Message> {
+        if later_result
             || self.own_files.is_none()
             || !msg.meta.msg_type.eq_ignore_ascii_case("user")
         {
@@ -1692,6 +1702,20 @@ impl GenericAiNode {
             );
             return Ok(None);
         }
+        // Nor does a turn whose answer a capability's refusal holds: the frontdesk writes to the
+        // person, who gets that one message (docs/registration-by-capability-v1.md §5.5).
+        if ctx.answer.held_for_registration() {
+            tracing::info!(
+                node_name = %self.node_name,
+                trace_id = ?ctx.trace_id,
+                thread_id = ?ctx.thread_id,
+                src_ilk = ?ctx.src_ilk,
+                answered = matches!(&answer, Ok(Some(_))),
+                "the turn's answer is held: a capability asked for its person to be registered, \
+                 and the frontdesk writes to them; nothing is sent"
+            );
+            return Ok(None);
+        }
         match answer? {
             None if !ctx.answer.may_be_none() => Err(AiSdkError::NoAnswer {
                 provider: credential.provider,
@@ -1709,7 +1733,8 @@ impl GenericAiNode {
     ///
     /// A model that ends with no text, no file and no page is asked once more, in the same loop, with
     /// its tools and what they gave (`no_text_request`, FINDINGS A-457). `None` when it ends so again,
-    /// and when there is nothing to send (`TurnAnswer::may_be_none`).
+    /// when there is nothing to send (`TurnAnswer::may_be_none`), and when the answer is held for a
+    /// registration (`TurnAnswer::held_for_registration`).
     async fn run_tool_loop(
         &self,
         model: &dyn FunctionCallingModel,
@@ -1734,7 +1759,7 @@ impl GenericAiNode {
         let mut result = runner.run_with_input(model, tools, run_input).await?;
         let mut asked_again = false;
         loop {
-            if ctx.answer.left_out().is_some() {
+            if ctx.answer.left_out().is_some() || ctx.answer.held_for_registration() {
                 return Ok(None);
             }
             let answer = tool_loop_answer(
@@ -2207,12 +2232,18 @@ impl GenericAiNode {
         // identity confirms it (docs/digital-executive-v1-stage-3.md §6); the files one returns
         // join the turn's (docs/digital-executive-v1-layer-3.md §14, step 4).
         if let Some(directory) = &self.capabilities {
-            registry.register(Arc::new(AskCapabilityTool::new(
-                directory.clone(),
-                self.runtime_load.speaks_as_person(),
-                ctx.conversation.clone(),
-                files(),
-            )))?;
+            // A capability that refuses because its person is not registered holds the turn's
+            // answer: the frontdesk writes to them (docs/registration-by-capability-v1.md §5.5).
+            registry.register(Arc::new(
+                AskCapabilityTool::new(
+                    directory.clone(),
+                    self.runtime_load.speaks_as_person(),
+                    ctx.conversation.clone(),
+                    files(),
+                )
+                .holding(ctx.answer.clone())
+                .shown_as(ctx.origin.shown_name.as_deref()),
+            ))?;
         }
         // And may leave a person's message unanswered (FINDINGS A-457), which asks nothing of
         // identity.
@@ -12677,6 +12708,61 @@ mod tests {
         let (answer, left_out, ..) = run(model).await;
         assert_eq!(answer, Some(AiBehaviorOutput::text("De nada.").into()));
         assert_eq!(left_out, None);
+    }
+
+    /// Stands in for `ask_capability` when its door answers `REGISTRATION_REQUIRED`: it holds the
+    /// turn's answer, as the tool does.
+    struct RefusedForRegistration {
+        answer: Arc<TurnAnswer>,
+    }
+
+    #[async_trait]
+    impl fluxbee_ai_sdk::FunctionTool for RefusedForRegistration {
+        fn definition(&self) -> fluxbee_ai_sdk::FunctionToolDefinition {
+            AskCapabilityTool::card().model_definition()
+        }
+
+        async fn call(&self, _arguments: Value) -> fluxbee_ai_sdk::Result<Value> {
+            self.answer.hold_for_registration();
+            Ok(json!({
+                "status": "error",
+                "error_code": "REGISTRATION_REQUIRED",
+                "message": "for a registered person"
+            }))
+        }
+    }
+
+    /// docs/registration-by-capability-v1.md §5.5: once a capability's refusal holds the turn's
+    /// answer, what the model writes is not sent, before the call or after it, and a model that
+    /// then ends with no text is not asked once more.
+    #[tokio::test]
+    async fn a_turn_whose_answer_is_held_for_a_registration_sends_nothing() {
+        let ask = || Some(("ask_capability", json!({"capability": "WF.print@worker1"})));
+        for script in [
+            vec![
+                (None, ask()),
+                (Some("El frontdesk te va a escribir."), None),
+            ],
+            vec![(Some("Ya emito la orden."), ask()), (None, None)],
+        ] {
+            let model = TurnByTurn::new(script);
+            let ctx = BehaviorContext::default();
+            let mut tools = FunctionToolRegistry::new();
+            tools
+                .register(Arc::new(RefusedForRegistration {
+                    answer: ctx.answer.clone(),
+                }))
+                .expect("register");
+            let files = TurnFiles::default();
+            let text = "acepto, imprimí 500".to_string();
+            let answer = test_node()
+                .run_tool_loop(&model, &tools, &files, &ctx, text, None, None)
+                .await
+                .expect("the tool loop");
+            assert_eq!(answer, None);
+            assert!(ctx.answer.held_for_registration());
+            assert_eq!(model.seen.lock().expect("seen").len(), 2);
+        }
     }
 
     /// Stands in for `publish_html_page`: answers each call with `answer`, as the tool does.
