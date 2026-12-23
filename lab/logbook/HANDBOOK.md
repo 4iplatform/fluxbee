@@ -909,8 +909,11 @@ on the VM's server.
 configuration and not on its disk, so Proxmox refuses the routine delete (`Snapshot ... does not
 exist on device 'drive-scsi0'`) and the refusal leaves the VM with `lock: snapshot-delete` and the
 snapshot in state `delete` (seen on VM 102, 2026-12-23 04:56Z; the VM went on running and serving).
-Both the lock and that snapshot's entry are root's to remove on the server; the way agreed with the
-operator is in FINDINGS B-31. `ops deploy` refuses to run while a VM lists such a snapshot.
+Both the lock and that snapshot's entry are root's to remove, in the shell of the VM's server:
+`qm unlock <vmid>`, then `qm delsnapshot <vmid> <name> --force` (`--force` takes the entry out of the
+configuration though the disk has nothing to delete; it prints the same "does not exist" line as a
+warning). Done so by the operator on VM 102, 2026-12-23 (FINDINGS B-31). Never the Snapshots tab's
+Remove for such a snapshot: it is the routine delete. `ops deploy` refuses to run while a VM lists one.
 
 **A disk file that does not answer through its server** (a read of the volume or of the storage's
 listing for that VM ends in HTTP 596 at 30 s): read it ONCE through that server, then through the

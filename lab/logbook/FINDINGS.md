@@ -279,7 +279,9 @@ no change required
   Left: VM 102's half-made snapshot `pre-0-1-228`, which stops the deploy tool, so 0.1.228 is not
   installed yet. Its routine delete, on the operator's yes (04:56:44Z), was REFUSED by Proxmox (the
   snapshot is not on the disk) and left VM 102 with `lock: snapshot-delete`: the machine runs and
-  serves, and nothing of its configuration can change until root removes the lock. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
+  serves, and nothing of its configuration can change until root removes the lock. The operator
+  removed the lock and that entry (`qm unlock 102`, `qm delsnapshot 102 pre-0-1-228 --force`, 05:0xZ):
+  VM 102 clean at 05:04:36Z, one snapshot, no lock. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
   refuses otherwise (`ops disks`).
 - B-32 🟡 After a server's start every machine boots at once and worker1's journal flush times out:
   `systemd-journal-flush.service` failed on worker1 at 2026-12-23 04:33:53Z (90 s), so `ops health`
@@ -15030,6 +15032,13 @@ router reviews.
 - **What the lock stops:** every change of VM 102 through Proxmox by anyone but root (its stop and start, a snapshot, its configuration), so the deploy too. It stops nothing in the running machine.
 - **What it takes, as far as this session knows (Proxmox's own documented options, none tried):** the lock removed by root on fb-pve0012 (as on 2026-12-23 02:42Z), and that snapshot's entry removed from the configuration with the delete's `force` option, which exists for a snapshot the disk does not hold. The operator decides who runs what.
 - **Corrected in the repo:** the handbook said to delete a half-made snapshot by the API "as always": it now says the routine delete is refused and locks the machine; `ops deploy`'s refusal says the same.
+
+**05:00Z to 05:05Z: the lock and the snapshot's entry removed by the operator; the machine clean.**
+
+- The operator chose to do it themselves and asked for the commands (*"lo hago yo, dame el comando o guiame en la interfaz"*). Given with each word explained, for the shell of fb-pve0012 as root: `qm unlock 102`, then `qm delsnapshot 102 pre-0-1-228 --force`; and the warning not to use the Snapshots tab's Remove on that snapshot (it is the routine delete, which locks the machine again).
+- **Their run (the screen they sent):** `qm unlock 102` printed nothing; `qm delsnapshot 102 pre-0-1-228 --force` printed the same `... does not exist on device 'drive-scsi0'` line, as a warning, and gave the prompt back.
+- **Read 05:04:36Z:** VM 102 has no lock, one snapshot (`pre-0-1-227`), `current`'s parent `pre-0-1-227`; it runs.
+- **So the way out of a snapshot that never completed is root's two commands above, in that order**; this session's token can do neither the first, and the second only off the routine.
 
 ### B-32 🟡 OPEN (found 2026-12-23) [lab: the machines' start, journald] — After a server's start every machine boots at once and worker1's journal flush times out
 
