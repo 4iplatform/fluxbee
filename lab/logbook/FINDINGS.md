@@ -1451,7 +1451,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     turn of a communication (a thread and its agent), whatever the channel and between agents too, with
     the writer's kind and the time, and with no model call (`take_stream_batch`,
     `COGNITION_RECENT_TURNS`). The mail node counts its own sends alone.
-  - **Stage 1, detail 1, put to the operator (waiting): where the run is counted.** (a) SY.cognition's
+  - **Stage 1, detail 1, DECIDED 2026-12-23 (the operator: *"si, que la cuente cognition, sigamos"*):**
+    (a) below. It also closes the point of the chat channels: every channel has the count.
+  - **Read for detail 2:** a turn's prompt is made of blocks, and a block's rule comes with its data
+    (the recent conversation's line on relays, the notice's block); an ED has no standing text of rules
+    besides its tools' cards and its package's own prompt. `no_answer` is offered to an ED's conscious
+    alone and may leave unanswered a person's message that came through an IO, or another ED's
+    (`TurnAnswer::of_turn`); its card's *when to use* names a thank-you, a message that asks for no
+    answer and one that is others' to deal with.
+  - **Stage 1, detail 2, put to the operator (waiting): where the directive goes and what it asks.**
+    (a) it comes with the fact, in the block of the recent conversation, only when a run is shown, and to
+    the node that may leave a message unanswered (an ED's conscious); its test is whether the exchange
+    moves forward or repeats itself; with another ED, what adds nothing is left unanswered; with a person,
+    the ED says once what it needs to go on and leaves what repeats unanswered; `no_answer`'s card names
+    the case (my recommendation); (b) a standing rule in every turn of every ED; (c) in each package's
+    prompt.
+  - **Detail 1 as it was put:** (a) SY.cognition's
     intake counts it for each communication and the package carries it; the AI runtime writes the line;
     the mail node stops counting and `loop_bound` is deleted (my recommendation; the operator,
     2026-10-30: *"cognitive debería resolver eso... no quisiera usar la memoria propia del SDK de IA"*);
