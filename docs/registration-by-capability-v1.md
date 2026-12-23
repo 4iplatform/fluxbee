@@ -4,8 +4,9 @@
 > day and its four details decided (§5.1 to §5.3). Stage 1 is live since 0.1.227 (2026-12-22): SY.identity, the
 > policy, the router (§5.1, §5.2) and the IO skeleton (§5.3). Nothing of it shows yet: nothing sends its two
 > messages before stage 2. Stage 2's details were decided on 2026-12-22, one at a time (§6), and its code
-> has the operator's go since that day, in two parts (§7): both are written (§5.4 to §5.6, "As built")
-> and installed nowhere. The talk, with the operator's words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
+> has the operator's go since that day, in two parts (§7): both are written (§5.4 to §5.6, "As built").
+> **Stage 2 is live since 0.1.228 (2026-12-23):** its gate on 8.x read §2 end to end by mail, both endings and a
+> mail to another ED meanwhile (§7). The talk, with the operator's words at each point and what was read in the code for it, is in [FINDINGS](../lab/logbook/FINDINGS.md),
 > A-517. It settles the open point of [ich-and-identifiers-v1](ich-and-identifiers-v1.md) §12 (the frontdesk's
 > circuit). It changes three things that stand today: the door of a capability gains one check at admission
 > ([stage 3](digital-executive-v1-stage-3.md) §5); an ED's IO sends for one more node, bounded
@@ -493,6 +494,21 @@ parts, each on its branch with its CI, and installed once, with both (the operat
 frontdesk, the AI runtime's word of a lost message and the IO hearing the frontdesk, which alone shows
 nothing since no door sends a `registration_request`; then the door with the ED's runtime, which turns
 the circuit on.
+
+**Stage 2's gate, 0.1.228 on 8.x (2026-12-23, [DEPLOYMENTS](../lab/DEPLOYMENTS.md)).** A test ED with a
+capability of two actions, `price` and `issue_order` (the second with `requires_registration`), three
+contacts nobody had seen, all by mail:
+
+| Step | What was read | Time |
+|---|---|---|
+| The price asked by a stranger | Answered by the ED; the person `temporary` | 15 s |
+| The order asked | The door refuses, the ED's turn sends nothing, ONE mail: the frontdesk's question, by the ED's mailbox, with the name the mail showed; the person `registering` | 15 s |
+| The name answered | The router takes it to the frontdesk; `complete`, named; the ED's turn asks again and its mail carries the order's number | 15 s |
+| "No", and another question | `not registered`, `temporary` again; the ED answers that message, no order | 13 s |
+| A new mail to another ED meanwhile | The registration ends by code, the mail is given back and brought again; the other ED answers; the first ED is told and runs no turn | 15 s |
+
+The IO's wait for identity's copy (§5.3) was needed twice, about 250 ms each, and not at all once. Covered by
+tests alone: `PERSON_REQUIRED`, a lost question, the frontdesk with no case, two EDs asking for one person.
 
 ## 8. Left for later
 

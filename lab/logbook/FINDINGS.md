@@ -92,7 +92,7 @@ no change required
 
 ### Identity, vault and SY.admin
 
-- A-517 🔵 The frontdesk's registration by chat has no IO that reaches it: an ED's IO sends straight to
+- A-517 ✅ LIVE whole in 0.1.228 (2026-12-23). The frontdesk's registration by chat has no IO that reaches it: an ED's IO sends straight to
   its ED, so the policy's rule for a temporary ILK never sees those messages, and an IO with no fixed
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
   operator registers them. IN ITS TALK since 2026-12-22. Decided: a stranger is always answered, by the
@@ -129,7 +129,12 @@ no change required
   admission and refuses with `REGISTRATION_REQUIRED`, after a `registration_request` to the frontdesk,
   or `PERSON_REQUIRED`; the ED's runtime holds the turn's answer, which is not sent and recorded
   nowhere, and runs the frontdesk's `registration_result` as a turn in the person's conversation),
-  installed nowhere. NEXT: the install of both parts as one release with its gate, asked apart.
+  installed nowhere until 0.1.228. STAGE 2 LIVE IN 0.1.228 (2026-12-23 05:06Z): its gate by mail in
+  tenant pruebas read the three paths whole (a price answered to a temporary; the order refused and
+  ONE mail, the frontdesk's question, 15 s later; registered and the order issued 15 s after the name;
+  declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
+  `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
+  frontdesk with no case, two EDs asking for one person.
 - A-548 🟢 SY.frontdesk.gov carries an immediate memory (a thread's summary and last turns) that its
   baked config turns off and nothing can turn on: code no path runs, left as found when A-517's stage 2
   removed the chat it was written for. Pending, low: delete it, with its store and its section of the
@@ -137,7 +142,8 @@ no change required
 - A-547 🟢 In a core update a hive's orchestrator restarts itself while it still relaunches its nodes
   onto the new runtime: the relaunch in hand is killed with it, and that node stays down until the
   new process's reconcile reaches it. Seen in 0.1.227's deploy on worker1 (25 node units): Laura Sur's
-  conscious, about 10 s; one WARN and one ERROR of the stop. Pending, low: to hold the self-restart
+  conscious, about 10 s; one WARN and one ERROR of the stop. Seen again in 0.1.228's deploy: worker1
+  the last hive, on target at +35.3 s (28.1 s by its own record). Pending, low: to hold the self-restart
   until the reconcile ends, or to stop relaunching once it is scheduled.
 - A-546 🟢 Identity's shared memory has no index of its ILKs by id: a read of one ILK walks the live
   entries. The router's new read (A-517 stage 1) does it for each message an IO node sends with a
@@ -267,7 +273,7 @@ no change required
   0.1.228's deploy (2026-12-23 02:25Z), which nothing had said in between. That time, with the machine
   stopped: its disk file reads in 0.7 s through fb-pve0011 and not at all through fb-pve0012, where the
   machine cannot start any more: the NAS and the file are well, ONE server is stuck on ONE file.
-- B-31 🔴 A snapshot of a machine whose disk is hung makes it worse and locks it: 0.1.228's deploy
+- B-31 ✅ CLOSED 2026-12-23 (the tool refuses now; 0.1.228 installed at 05:06Z). A snapshot of a machine whose disk is hung makes it worse and locks it: 0.1.228's deploy
   (2026-12-23) snapshotted the ingress on its hung disk; the guest's filesystem freeze never ended, the
   ingress stopped serving (Cloud's door does not connect since about 02:28Z) and the stopped task left
   the machine locked: Proxmox refuses its stop to anyone but root. Nothing of 0.1.228 was installed.
@@ -282,7 +288,9 @@ no change required
   serves, and nothing of its configuration can change until root removes the lock. The operator
   removed the lock and that entry (`qm unlock 102`, `qm delsnapshot 102 pre-0-1-228 --force`, 05:0xZ):
   VM 102 clean at 05:04:36Z, one snapshot, no lock. In the repo: `ops deploy` checks every machine's disk before its first snapshot and
-  refuses otherwise (`ops disks`).
+  refuses otherwise (`ops disks`). The deploy ran again with the same arguments at 05:06:06Z and
+  installed 0.1.228 (187 s, rc 0; VMs 100 and 101 kept their snapshot of 02:14Z). What hung the disk
+  stays B-30's; the way of working agreed that night is METHOD §2's.
 - B-32 🟡 After a server's start every machine boots at once and worker1's journal flush times out:
   `systemd-journal-flush.service` failed on worker1 at 2026-12-23 04:33:53Z (90 s), so `ops health`
   read `failed=1` there. Its journal is 1.4 G. The journal writes to disk and the kernel named no
@@ -1778,7 +1786,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 
 **Fixed 2026-12-19,** with the ICH revamp's design record: docs/README.md lists the ED's fourteen pages (the design, the notes, the four stages and what the ED does), the workflows' design, cognition across hands, the message trace and the hive's config, and io-web-v2's two stage pages hang from its line; docs/io/README.md lists the mail's index page, and its line on the Slack IO, which said "Not built yet", says its stage 1 is live. Checked: no page at the top of docs/ or in docs/io is left out, and `scripts/check_doc_links.py` finds no broken link.
 
-### A-517 🔵 [router, IO skeleton, SY.frontdesk.gov] to talk — The frontdesk's registration by chat has no IO that reaches it
+### A-517 ✅ LIVE 0.1.227 (stage 1) and 0.1.228 (stage 2, 2026-12-23) [router, IO skeleton, SY.frontdesk.gov, the WF engine, the AI runtime] — The frontdesk's registration by chat has no IO that reaches it
 
 The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito para indagar al interlocutor para registrarse con sy.frontdesk.gov que esta pero no se si tiene todo el circuito completo. a el iria si el registro del ILK es temporal por OPA."* Read in the code:
 
@@ -1993,6 +2001,17 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
      - **CORRECTION of what I told the operator in the talk** (decision 10: *"si, escribe solo el frontdesk, sigamos"*): I said the ED's answer of that turn "stays in its history, as a notice's". Read in the code, it does not: cognition keeps what the router delivers (src/bin/sy_cognition.rs, `recent_turn_of`), and docs/digital-executive-v1-memory.md §7 says of a notice's answer that nothing records it as said. The build follows the code: the held answer is not sent and recorded nowhere, which is right, since the person never got it. The decision stands as the operator said it. The record's three lines are corrected.
      - **Beyond the ten decisions, mine, put to the operator with the part's report:** (1) a request names its action by `input.action`, and on a door with any `requires_registration` action an input naming none of its declared actions is refused `INVALID_INPUT` (the door cannot tell whether a registered person is asked for); (2) `sender_name`, the name the medium showed, goes as a field of `CAPABILITY_REQUEST` beside its conversation, the door keeps it in memory for that request alone (in no instance) and adds it only to the conversation of its `registration_request`; a result's conversation has it taken out.
      - **Known and left as they are** (the record's §5.5): the frontdesk unreachable when the door refuses (the door answers nothing, the request times out, nothing is held); a door's copy of identity behind right after a registration (one more round through the frontdesk, which answers `registered` at once); in the ED's history a result that carries the person's last message shows as the frontdesk's; a task's fire whose turn is held ends with A-545's WARN; the hold does not restrain a case tool (`case_tell`, `case_write`) from writing to the person in that same turn: the card says not to, and the gate reads it.
+
+**STAGE 2 LIVE in 0.1.228 (2026-12-23 05:06Z; lab/DEPLOYMENTS.md), checked on 8.x by mail in tenant pruebas** (`r228_gate.py`, the gate's ED Nora Imprenta `ed7g4nba7t` with `print-shop` 2, whose `issue_order` says `requires_registration`):
+
+- **Registered.** A contact nobody saw asks a price: answered in 15 s, `temporary`. He accepts: the door sends the `registration_request` and refuses `REGISTRATION_REQUIRED` (05:18:35Z), Nora's turn sends nothing, the frontdesk starts (05:18:36Z) and ONE mail comes by Nora's mailbox 15 s after the order (*"¿Quieres que te registremos con el nombre Bruno Diaz?"*); identity says `registering`. His name (05:20:51Z) is taken by worker1's router to the frontdesk, which registers him (`complete`, named) and tells Nora (05:20:54Z); her turn asks again and her mail carries the order `OT-22801`, 15 s after his name. No last word of the frontdesk.
+- **Declined.** Asked, a second contact says no and asks something else: `not registered` (`reason=NotGiven`), back to `temporary`, and Nora answers that message with no order 13 s after it.
+- **A mail to another ED meanwhile.** Asked, a third contact writes a new mail to Laura Buzon: the frontdesk ends the registration by code (`reason=WroteElsewhere`), gives the mail back, Laura Buzon's IO keeps it in its channel and brings it again (`undelivered: no_registration`, `wait_s=5`), and she answers 15 s after it; `temporary` again; Nora is told, keeps the result with no turn and writes nothing.
+- **The IO's wait for identity's copy** seen live twice (252 ms and 251 ms) and not needed once (the copy already said `registering`: the message goes straight out and the IO logs nothing).
+- **Two ways a held turn ends, both seen:** the model writes a text and the runner holds it (`the turn's answer is held … nothing is sent`, `answered=false`), or the model itself leaves the message unanswered after reading the refusal (`the agent leaves the message unanswered`, why "Registration required; frontdesk is handling"). Either way the person gets the frontdesk's one mail.
+- **Cloud's `register_human`** registers as before (1.0 s, `complete`). worker1's router: 13 reads, mean 182 µs; 15 reads, mean 189 µs.
+- **Covered by tests alone:** `PERSON_REQUIRED` (no person, an ED, a conversation that takes no answer), the lost question, the frontdesk with no case, two EDs asking for one person.
+- **Left for later, as the record says (§8):** `partial`, a contact proven by a code, the sweep of temporary ILKs; and the points known and left as they are (§5.5).
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
@@ -14936,7 +14955,7 @@ router reviews.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
 - **2026-12-20 20:55Z, on the operator's word: VM 301 restarted, on the other server.** It did not shut down by itself in 90 s and was stopped; started on fb-pve0012 it came up by itself (its agent in 45 s) and its site answers from outside (200). So its stall was the machine's state after the NAS stopped answering, not damage to its disk that a start could not pass. Not looked at inside: its developer's. **Left:** the memory module of fb-pve0011, which now runs the build box alone; Cloud's side still names the old door of the hive (the new URL and token wait in `scratchpad/cloud-bearer-0.1.220.json`) and its tenants and keys are to be made again by Cloud.
 
-### B-31 🔴 OPEN (found 2026-12-23) [lab: the deploy tool, Proxmox] — A snapshot of a machine whose disk is hung makes it worse and locks it
+### B-31 ✅ CLOSED 2026-12-23 (found the same day) [lab: the deploy tool, Proxmox] — A snapshot of a machine whose disk is hung makes it worse and locks it
 
 **What happened, in order (UTC, 2026-12-23; every time read from the clock or from Proxmox).**
 
@@ -15039,6 +15058,8 @@ router reviews.
 - **Their run (the screen they sent):** `qm unlock 102` printed nothing; `qm delsnapshot 102 pre-0-1-228 --force` printed the same `... does not exist on device 'drive-scsi0'` line, as a warning, and gave the prompt back.
 - **Read 05:04:36Z:** VM 102 has no lock, one snapshot (`pre-0-1-227`), `current`'s parent `pre-0-1-227`; it runs.
 - **So the way out of a snapshot that never completed is root's two commands above, in that order**; this session's token can do neither the first, and the second only off the routine.
+
+- **Closed, 2026-12-23 05:09Z:** with VM 102 clean (05:04:36Z), `ops disks` (four answers, 2.4 s to 2.8 s) and `ops health` clean, `ops deploy 0.1.228 --snapshot pre-0-1-228 --drop pre-0-1-227` ran again with the same arguments from 05:06:06Z: it passed VMs 100 and 101 ("has pre-0-1-228 already"), snapshotted 102 and 103 and dropped their `pre-0-1-227`, and installed 0.1.228 on the four hives in 187 s, rc 0. Each VM lists one snapshot. What stays open is not this item's: what hung VM 102's disk on 2026-12-22 20:26Z (B-30), what the server's own log says of that night (never read: two tries by the API failed), and B-32.
 
 ### B-32 🟡 OPEN (found 2026-12-23) [lab: the machines' start, journald] — After a server's start every machine boots at once and worker1's journal flush times out
 

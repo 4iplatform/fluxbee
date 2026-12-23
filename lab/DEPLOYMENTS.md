@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.228** | 2026-12-23 | `1a2365d2` | motherbee + spokes (core): A-517's stage 2, the circuit: a capability's action may say `requires_registration`; its door (the WF engine) checks the conversation's person at admission, tells the frontdesk (`registration_request`) and refuses `REGISTRATION_REQUIRED`, or `PERSON_REQUIRED` where nobody can be asked; the ED's runtime holds that turn's answer and runs the frontdesk's `registration_result` as a turn in the person's conversation; SY.frontdesk.gov asks one question by the ED's own mailbox, registers with the confirmed name, ends registered or not, one case per person with the EDs that asked; the IO skeleton hears the frontdesk's word. The old chat by name and email removed. No stored data converts; the Cloud contract gains the section's lines | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files; the gate's three paths by mail (registered, declined, a mail to another ED), `register_human` as before. First attempt stopped at VM 102's snapshot (B-31), nothing installed then | snapshots `pre-0-1-228` (100, 101: 02:14Z; 102, 103: 05:06Z, each on 0.1.227), or `apt install fluxbee=0.1.227` + the installation's update |
 | **0.1.227** | 2026-12-22 | `4fd9b76c` | motherbee + spokes (core): A-517's stage 1, the status and the rule: SY.identity's status `registering` and its two messages (`ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION`, the frontdesk's alone); the system policy's case and the router asking it for a message an IO node sends that names its node (one ILK read in place, a line on its reads every ten minutes); the IO skeleton sending for the frontdesk, known by its fixed name, only an answer to a person it is registering. Riding: the notice's dispatch line that claims no outcome (A-544). Nothing shows before stage 2: nobody is `registering`. No package changes, nothing stored converts; the Cloud contract gains one line | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files, the six IOs of pruebas' EDs `connected` on the new skeleton; the installed binaries hold the new texts (none on 0.1.226); a node that is not the frontdesk is refused both messages by their own answers; the router's reads on worker1: 21 in ten minutes, mean 188 µs, longest 462 µs. NOT seen live, by what stage 1 is: the divert, identity's two writes, the IO's leave and its wait. Found: a hive's orchestrator restarts itself in a core update while it relaunches its nodes, and the one in hand stays down until the new process reaches it (A-547, low; Laura Sur's conscious, about 10 s) | the snapshots `pre-0-1-227` (each machine at 0.1.226, on fb-pve0012) |
 | **0.1.226** | 2026-12-22 | `931e91b9` | motherbee + spokes (core), the AI runtime alone: a copy of a mail another ED of the same legal entity wrote runs no turn at the ED that gets it and stays in its thread's history (A-530 way 1); `case_write` is refused, nothing sent, when the case named already talks by mail with that person (`in_conversation`, `this_conversation`; A-530 way 3); riding: Archi's handbook says two tries in a row (A-542's count). No package changes, nothing stored converts, the Cloud contract untouched | ✅ live, health clean on the four hives; the gate's 13 checks (10 PASS at its first reading and 3 FAIL of the tool's, then both runs' journals read again with the tool corrected: 4 PASS), the smoke's 24, the standing EDs' 9 and their files: a real pass from Laura Gate to Laura Sur, the introduction's copy kept with no turn, one case and one mail to the contact, her answer's copy kept at Laura Gate. The control on 0.1.225 with the same steps: both copies ran a turn, two cases, two mails to the contact. `case_write`'s refusal is the unit tests' (not seen live). Found: the dispatch line that says a notice runs before its node decides (A-544, low; it gave the gate's first reading 3 FAIL, the tool's); a test case's daily alarm that ends in a WARN of a lost promise (A-545, low) | the snapshots `pre-0-1-226` (each machine at 0.1.225, on fb-pve0012) |
 | **0.1.225** | 2026-12-22 | `58987273` | motherbee + spokes (core): an ED's removal frees every address its person holds and deletes its mailbox's key (A-535, A-540: identity's reason `ed_removed`, SY.deploy's alone through SY.admin); the IO skeleton's one order: the login, then the channel written, then `connected` once identity holds it, a refusal straight to `address_refused` (A-539, A-537; SY.deploy checks a connection after its relation); "try again" is an order, `cd_upgrade` of a connection to the version it runs with nothing changed, and the same credential saved again or SY.vault's start begins nothing (A-538, A-541); Archi's four reads (A-532, A-534). No package changes, nothing stored converts | ✅ live, health clean on the four hives; gate 102 PASS, the smoke's 24 and the standing EDs' 9: an ED removed and born again with its name and no purge, a person marked by hand freed by the removal, a birth that made nothing removed clean, a blocked login that takes no address, the same credential and a vault restart that begin nothing, the order to try again (a refused login, then a refused address), a refused channel that never says `connected` in 180 readings, Archi's four reads. The control on 0.1.224 with the same steps: 9 FAIL, each fix's "before". Cleaned in pruebas, approved: Gate Buzon's five marked ILKs, five removed records, four `ed_mailbox:` keys of EDs that are no more. Found: nothing new in the product (A-542, low, from the build) | the snapshots `pre-0-1-225` (each machine at 0.1.224, on fb-pve0012), or `apt install fluxbee=0.1.224`: nothing stored changed shape |
@@ -237,6 +238,111 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.228 — A-517's stage 2: a capability's action asks for a registered person, and the frontdesk registers them by the ED's own channel
+
+- **Date:** 2026-12-23 (2026-12-23 05:06Z; 02:06 ART) · **Previous version:** 0.1.227 · **Commit:** `1a2365d2`
+  (part 1, branch `coa/a517-stage2-frontdesk`, head `51504f2f`; part 2, branch `coa/a517-stage2-door`, head
+  `aa6ac5b2`; both joined by fast-forward).
+- **Scope:** motherbee and the three spokes (core). The WF engine (`wf-generic`, Go) and the Go SDK's read of
+  an ILK's registration status; the AI SDK and `ai.generic`; SY.frontdesk.gov; the IO skeleton (every IO built
+  on it). A package's door may declare `requires_registration: true` on an action; no package changes by
+  itself, nothing stored converts.
+- **Why:** the operator's decisions of 2026-12-22 in A-517's talk
+  ([registration-by-capability-v1](../docs/registration-by-capability-v1.md)) and stage 2's ten details,
+  each decided with them; their go on the code (*"si, arrancá con el código de la etapa 2 en dos partes"*)
+  and on this install (*"si, instalá la etapa 2 como release 0.1.228"*).
+- **What changed:**
+  - **The capability's door:** an action with `requires_registration` is checked at admission against the
+    conversation's person: `complete` and `partial` pass; `temporary` and `registering` get
+    `REGISTRATION_REQUIRED`, after a `registration_request` to the frontdesk; no human person, or a
+    conversation that takes no answer, gets `PERSON_REQUIRED` and the frontdesk is told nothing.
+  - **The ED's runtime:** on `REGISTRATION_REQUIRED` the turn's answer is held (not sent, recorded nowhere):
+    the person gets one message, the frontdesk's. A `registration_result` from the frontdesk (accepted by its
+    fixed name) runs a turn in the person's conversation, or is kept with no turn when the person wrote
+    somewhere else.
+  - **SY.frontdesk.gov:** takes the door's request, writes `registering`, asks one question by the ED's IO
+    (the name the medium showed, or the full name), registers with the confirmed name and no email asked;
+    two endings on a message of the person, no time limit; a message outside the registration's conversation
+    ends it by code and is given back; a message with no case is given back; a lost question cancels and
+    tells the ED; one case per person with every ED that asked. The old chat by name and email is removed;
+    `frontdesk_handoff` (Cloud's `register_human`) is as it was.
+  - **The IO skeleton:** hears the frontdesk's word on a message the router took there (given back: the
+    arrival waits in its channel and is brought again).
+- **What it does to what was there:** nothing until a capability declares the field. A capability's action
+  that does not declare it runs for a temporary person as before (the control's order `OT-22701`).
+- **Verified before:** part 1: GitHub CI green on `51504f2f` (rust-tests 5.2 min), fb-build 0 errors, 0
+  warnings, 0 failed tests (3,710 passed on `9b1a9f39`; `test` again on `51504f2f`, 805 s). Part 2: GitHub
+  CI green on `aa6ac5b2` (rust-tests 5.5 min, the two guards; `go-tests` green on `85be3184`), fb-build on
+  `aa6ac5b2` `go,clippy,testio,test`: 0 errors, 0 warnings, 0 failed tests (3,718 passed), 1,216 s.
+- **The control, on 0.1.227, with the gate's own tools** (02:03Z to 02:07Z): SY.wf-rules refuses a door with
+  the field (`json: unknown field "requires_registration"`); none of the new texts in the installed
+  binaries; the gate's ED Nora Imprenta born (`ed7g4nba7t`, `plain-ed` 7, `gate228@ed.fluxbee.ai`);
+  `print-shop` 1 (a door alone, `price` and `issue_order`) released by Archi and deployed into her; a contact
+  nobody saw orders and the order `OT-22701` is issued 15 s later to a `temporary` person.
+- **Build:** 01:55:01Z to 02:13:45Z, 18 min 44 s (0.1.227: 19 min 4 s); published 02:14Z in 10 s (the repo
+  dropped 0.1.218).
+- **A first deploy that installed nothing (02:14:27Z):** VMs 100 and 101 were snapshotted; the snapshot of
+  VM 102, whose disk was hung since 2026-12-22 20:26Z (B-30), never ended and took the ingress down. The
+  whole night is FINDINGS B-31 (the operator's unlock, the stuck server, their restart of fb-pve0012 at about
+  04:20Z, the review at 04:49Z, the half-made snapshot removed by them at about 05:03Z) and the command log
+  kept out of the repo. From it: `ops deploy` checks every machine's disk before its first snapshot, and a
+  run that stopped at its snapshots goes on when run again.
+- **The deploy:** `ops deploy 0.1.228 --snapshot pre-0-1-228 --drop pre-0-1-227`, 05:06:06Z to 05:09:13Z,
+  187 s in all (0.1.227: 174 s), after `ops disks` (four answers, 2.4 s to 2.8 s) and `ops health` (clean):
+  the snapshots 26.8 s (VMs 100 and 101 kept theirs of 02:14Z, taken on 0.1.227; 102 and 103 new), apt
+  install on the motherbee 81.0 s (52.3), the motherbee's admin on the version 18.0 s (26.3), the spokes
+  answering 11.0 s (8.4), `update_installation` answered in 20.1 s (partial), then: the motherbee on target
+  at +4.4 s, egress1 +21.9 s, ingress1 +26.3 s, worker1 +35.3 s (31.6). Core `898d53f166e38ac3`,
+  installation file v7.
+- **The slow phases, named:** apt install on the motherbee, 28.7 s more than in 0.1.227 (not looked into:
+  the servers had started 35 minutes before); worker1 again the last hive, 28.1 s by its own record, its
+  orchestrator restarting itself while its nodes relaunch (A-547, a second time). No other race in the
+  timeline (`ops timeline`, 05:06:00Z to 05:09:30Z).
+- **After it:** the four hives on 0.1.228 (`898d53f166e38ac3`), `failed=0` and no denial or drop on each at
+  the deploy's end and again after the gate (05:33Z); the edge's certificate and the web exposure as before.
+- **The standing EDs (9 PASS and their files):** before (05:05Z) their five nodes on 0.1.227; a mail sent to
+  each during the deploy (05:07:02Z, 05:07:05Z) answered once; after, the five on 0.1.228 with new
+  processes (05:08:09Z to 05:08:11Z), each mailbox `connected`; a new mail answered in 18.0 s by Pedro
+  Prueba and in 14.2 s by Laura Buzon; the PDF and the sheet asked of Pedro Prueba attached, in 18.0 s.
+- **The smoke (24 PASS, `r220_gate.py nodes stopped records`):** a throwaway node launched in 1.96 s,
+  retired in 1.41 s, purged in 1.42 s; the standing stopped node read while stopped in 2.14 s; the records
+  of Pedro Prueba, Laura Gate and Laura Sur as they were.
+- **The gate, 05:16Z to 05:33Z, tenant pruebas, by mail (`r228_gate.py`):**
+  - **The installed binaries hold the new texts** (`r228_texts.sh`, counted, never run) and both doors are
+    VALID for worker1's SY.wf-rules. `print-shop` 2 (`requires_registration` on `issue_order`) released by
+    Archi, offered by Cloud's door, Nora's deployment upgraded to it (`cd_upgrade`, active after 5.7 s).
+  - **Registered:** a contact nobody saw asks a price: answered in 15 s, the person `temporary`. He accepts:
+    the door refuses and tells the frontdesk, Nora's turn sends nothing, and ONE mail comes by Nora's
+    mailbox 15 s after the order, *"¿Quieres que te registremos con el nombre Bruno Diaz?"*; identity says
+    `registering`. He answers his name: worker1's router takes it to the frontdesk, which registers him
+    (`complete`, named) and tells Nora; her turn asks again and her mail carries the order `OT-22801`, 15 s
+    after his name. No last word of the frontdesk.
+  - **Declined:** a second contact orders, is asked (the IO waited 252 ms for identity's copy), says no and
+    asks something else: `not registered`, back to `temporary`, and Nora answers that message with no
+    order, 13 s after it.
+  - **A mail to another ED meanwhile:** a third contact orders, is asked, and writes a new mail to Laura
+    Buzon: the frontdesk ends the registration by code (`WroteElsewhere`), gives the mail back, Laura
+    Buzon's IO brings it again and she answers 15 s after it; identity says `temporary`; Nora is told and
+    runs no turn, and writes him nothing.
+  - **Cloud:** `register_human` registers a person in 1.0 s, `complete`.
+  - **The router's reads, worker1:** 13 reads, mean 182 µs, longest 293 µs; then 15 reads, mean 189 µs,
+    longest 259 µs (0.1.227: mean 188 µs).
+  - **Counts:** `check` 1, `shop2` 4, `registered` 18 and 1 FAIL, `declined` 14 and 1 FAIL, `elsewhere` 16,
+    `cloud` 1. The two FAILs are the tool's, each read in the journals and corrected: it wanted the IO's
+    line of a wait where no wait was needed (the copy already said `registering`), and exactly one "answer
+    is held" line where a turn writes two (the tool's and the runner's).
+- **Not proven live:** `PERSON_REQUIRED` (no person, an ED, a conversation that takes no answer), the lost
+  question, the frontdesk with no case, two EDs asking for one person. They are the tests'.
+- **What the gate found:** nothing new in the product. In the lab: A-547 again; B-32 (worker1's journal
+  flush at a server's start); the snapshot that never completed and its lock (B-31, HANDBOOK §12).
+- **Left in pruebas, to stay:** Nora Imprenta with `print-shop` 2 (version 1 stays released), the gate's
+  contacts (one `complete`, two `temporary`, the control's, Cloud's test person), their mails. On 8.x by
+  hand, by the operator as root on fb-pve0012: `qm unlock 102` twice and
+  `qm delsnapshot 102 pre-0-1-228 --force`; their restart of that server.
+- **Rollback:** the snapshots `pre-0-1-228` (each machine at 0.1.227), or `apt install fluxbee=0.1.227` and
+  the installation's update; a package whose door declares `requires_registration` is refused by 0.1.227's
+  SY.wf-rules, so `print-shop` 2 would have to go back to version 1 first.
 
 ## 0.1.227 — A-517's stage 1: the status `registering`, the router's rule for it, the IO skeleton's leave for the frontdesk
 

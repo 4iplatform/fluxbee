@@ -2226,8 +2226,8 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
   takes, checked as a request is. With the help come its `actions`: the definition's
   `request_actions`, each a name and an optional description (`{"name": "invoice_state",
   "description": "The state of an invoice, by its number."}`).
-- **An action for a registered person only** (docs/registration-by-capability-v1.md §5.4; written,
-  installed nowhere yet): an action with `requires_registration: true`, which the help shows. At
+- **An action for a registered person only** (docs/registration-by-capability-v1.md §5.4; live since
+  0.1.228): an action with `requires_registration: true`, which the help shows. At
   admission the door reads the status of the request's person in identity (`capability.go`,
   `checkRegistration`): `complete` or `partial` passes; `temporary` or `registering` is refused
   `REGISTRATION_REQUIRED` after a `registration_request` went to the frontdesk, or

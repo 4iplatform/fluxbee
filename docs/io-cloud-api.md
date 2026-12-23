@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.227** (2026-12-22). Read from the code,
+> Contract as of **fluxbee 0.1.228** (2026-12-23). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2578,6 +2578,24 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.228
+
+A person can now show `registering`: a capability's action may ask for a registered person. No order
+of yours changes.
+
+- **What starts it.** A capability's action can say it needs a registered person (in its door's
+  definition, `requires_registration: true` on the action). When an ED asks that action for a person
+  who is still `temporary`, the hive's frontdesk asks that person one question, by the ED's own
+  channel (their name), and registers them with the name they confirm.
+- **What you can read meanwhile** (`get_ilk`, `list_ilks`): `registration_status` is `registering`
+  from the question until the person answers. It ends as `complete`, with the person's name, or goes
+  back to `temporary` if they say no or write about something else. There is no time limit: a person
+  who never answers stays `registering`. Treat it as `temporary`.
+- **`register_human` is as it was.** It registers by command, with no question to the person, and takes
+  over a `temporary` or a `registering` person of that email the same way.
+- **Nothing changes for a capability that does not say it.** Its actions run for a temporary person as
+  before.
+
 ### 0.1.227
 
 One more value a person's `registration_status` can read, `registering`. No order of yours changes, and
@@ -3470,6 +3488,13 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.228:** on PROD, 2026-12-23 from 05:06Z (`lab/DEPLOYMENTS.md`, 0.1.228). In a test tenant, by mail: a
+person nobody knew asks a price and is answered while `temporary`; asks for an order whose action needs
+a registered person, gets one question, and reads `registering`; answers their name and reads `complete`
+with that name; a second person says no and reads `temporary` again; a third writes to another ED
+meanwhile and reads `temporary` again. `register_human` by your door registers a person in 1.0 s
+(`complete`). The statuses were read by the hive's own admin interface, not by `get_ilk`.
 
 **0.1.227:** on PROD, 2026-12-22 from 18:25Z (`lab/DEPLOYMENTS.md`, 0.1.227). The door's answers as before
 in the smoke and the standing EDs' runs (their nodes' statuses, their records). `registering` was shown by

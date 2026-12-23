@@ -1178,7 +1178,7 @@ never talks with people.
   to it is a `COMPILE_ERROR`, since it would start a turn whose answer comes back (a loop). Nor
   wait for one from it: the WF drops every message of a conscious but its request.
 - **An action for a registered person only:** add `"requires_registration": true` to the action in
-  `request_actions` (docs/registration-by-capability-v1.md; written, installed nowhere yet). Use it
+  `request_actions` (docs/registration-by-capability-v1.md; from 0.1.228). Use it
   for what needs the person identified, an order or a sale, and leave it off what a stranger may
   ask, a price.
   - The door checks the person of the conversation before the WF runs. A registered person

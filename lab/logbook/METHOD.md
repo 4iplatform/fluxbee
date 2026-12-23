@@ -72,6 +72,15 @@ mechanism is not improvised.
   (Noelia's VMs 270 and 271; VM 260 is not ours).
 - **In practice,** Claude Code's permission classifier can still stop an irreversible action (a
   deleted snapshot or VM). The agent then asks the operator, and never works around the block.
+- **How it acts there (agreed with the operator on 2026-12-23, after the night of FINDINGS B-31):**
+  the routine runs without asking step by step: the handbook's recipes and the lab tools as they are
+  (`ops`, `pve.py`, the gate tools). **The moment a step fails, hangs, is refused, or leaves a state
+  the process does not expect, the agent stops at once and talks:** one read of the state at most,
+  no second route, no retry, no `force`, no API call of its own making, no stopping of a running
+  task. No shortcut, and no access or command outside the normal process. A root command is given
+  only when the operator asks for it, each word explained; their no is final. The reason, theirs:
+  the responsibility is shared, and both must know what happened, so that a hardware or
+  configuration problem is seen and fixed, not covered.
 
 ---
 
