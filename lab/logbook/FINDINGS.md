@@ -1441,7 +1441,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     no progress (`no_answer`'s card names a thank-you and a message that is not its own). SY.cognition
     evaluates every turn with a person at the other end and, by the operator's decision of 2026-11-05,
     none between agents.
-  - **Put to the operator (waiting):** two stages. Stage 1: the data (the run, and who identity says is
+  - **DECIDED 2026-12-23 (the operator: *"si, vamos así, primero datos y directiva con el gate - solo un
+    comentario para tener en cuenta, el ED serian dos agentes integrados, ver si no hay qeu poner esto
+    como mecanismo natural en el skeleton de AI"*):** the two stages below. His comment, as I read it,
+    kept for stage 2: the judge would be a second agent inside the ED's own node, a mechanism of the AI
+    runtime that every AI node has, not a node of its own. It bears on stage 1 too: the data are born
+    where every AI node and every channel have them, not in the mail node.
+  - **Read for stage 1's first detail:** the model's 20 turns are SY.cognition's: its intake takes every
+    turn of a communication (a thread and its agent), whatever the channel and between agents too, with
+    the writer's kind and the time, and with no model call (`take_stream_batch`,
+    `COGNITION_RECENT_TURNS`). The mail node counts its own sends alone.
+  - **Stage 1, detail 1, put to the operator (waiting): where the run is counted.** (a) SY.cognition's
+    intake counts it for each communication and the package carries it; the AI runtime writes the line;
+    the mail node stops counting and `loop_bound` is deleted (my recommendation; the operator,
+    2026-10-30: *"cognitive debería resolver eso... no quisiera usar la memoria propia del SDK de IA"*);
+    (b) the AI runtime counts in its own memory; (c) the mail node as today, mail alone.
+  - **What was put before it:** two stages. Stage 1: the data (the run, and who identity says is
     at the other end: an ED or a person) and the directive in the ED's prompt; a gate in pruebas that
     tries to make loops (two EDs, an automatic contact with no marks, a fast person who must never be
     left unanswered) and measures where the model stops. Stage 2, a second agent that judges whether the
