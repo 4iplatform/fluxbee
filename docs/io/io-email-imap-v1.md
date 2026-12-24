@@ -316,8 +316,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   mails in seven minutes, the sixth lost). It is gone whole: the node counts nothing and keeps no
   mail for how many came before it.
   - How fast a conversation goes is a fact SY.cognition counts for every channel and the ED's
-    model reads, with what to make of it ([cognition](../reference/cognition.md), "The pace"): the
-    model decides, and no count in code cuts a conversation.
+    model reads, the fact alone since FINDINGS A-550 ([cognition](../reference/cognition.md), "The
+    pace"): the model decides, and no count in code cuts a conversation.
   - What code still keeps unanswered is what a mail says of itself: a machine's marks, a bounce, a
     copy.
 - **Who can be answered:** bounce and machine carry no `reply`, so nothing goes to them, not even

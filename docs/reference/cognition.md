@@ -402,11 +402,14 @@ turn goes to the worker's queue (`intake_turn`, `recent_turn_of`, `take_recent_t
   - It reaches further back than the last 20 turns: a run of 300 turns says 300.
   - **It is a fact, not a bound.** Nothing here or in any IO node stops a communication by a
     count. The AI runtime shows it to an ED's model from the agent's 5th answer in the run, with
-    whether who writes now is a person or another agent and what to make of it
-    (`pace_prompt_block` in ai.generic): the model decides whether the exchange moves forward, and
-    may leave what adds nothing unanswered (`no_answer`). It replaced the mail node's
-    `loop_bound` (5 answers in 10 minutes, a mail kept and never run), which cut a person who
-    wrote fast.
+    whether who writes now is a person or another agent (`exchange_prompt_block` in ai.generic):
+    the fact alone, in one paragraph with, between EDs, the count of their matter's messages
+    (FINDINGS A-550). What to do with it is said nowhere in that paragraph: the model decides
+    whether the exchange moves forward, may leave what adds nothing unanswered (`no_answer`,
+    whose card names the case), and a matter it cannot move goes up by its place in its
+    structure. (In 0.1.229 the line carried a rule of what to do; it left with A-550.) It
+    replaced the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run),
+    which cut a person who wrote fast.
 - **A communication not held** (new, after a restart, or let go from a full region, §7): the
   intake loads it from the file, or starts it new, and adds the turn (`held_or_loaded`). When the
   file cannot be read, the turn is kept out (`store_load_failures_total`): a new one would write

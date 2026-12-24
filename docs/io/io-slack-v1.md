@@ -142,8 +142,8 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
    - **Two EDs in one channel** (2026-12-14: *"lo unico que me preocupa ... es que se pueda tomar el workspace completo
      con dos EDs a la vez"*). Each reads what the other writes and notes it, and does not answer, like a copy in mail.
      A bot's messages, the same.
-     - There is no talk to stop there: the EDs of one legal entity talk inside Fluxbee, with a fuse of 20 messages per
-       root (§4).
+     - There is no talk to stop there: the EDs of one legal entity talk inside Fluxbee, where each ED's model reads
+       the count of its matter's messages (§4; a fuse of 20 until FINDINGS A-550).
      - What it costs: two EDs never converse in Slack, the platform's workspace (item 6) included.
      - Both may answer a question that names neither, in a thread where both are, as they may today with a mail to both.
    - **Used as it is:** `no_answer`; the notices `copy` and `machine`; a case kept for whoever asked, whose reply route
@@ -551,8 +551,9 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
   - No bound by a count (FINDINGS A-549, since 0.1.229): the mail node's `loop_bound` (5 answers to one address in one
     thread within 10 minutes) is gone. SY.cognition counts each conversation's pace on every channel, Slack's too, and
     the ED's model reads it from its 5th answer in a run and decides ([cognition](../reference/cognition.md) §3.4).
-  - The EDs of one legal entity talk inside Fluxbee, never through a channel, with a fuse of 20 messages per root
-    ([the ED's layer 3](../digital-executive-v1-layer-3.md), step 3). On channels of messages a problem passed goes one
+  - The EDs of one legal entity talk inside Fluxbee, never through a channel; each ED counts the messages of each
+    matter and its model reads the count, which bounds nothing (FINDINGS A-550; a fuse of 20 before it;
+    [the ED's layer 3](../digital-executive-v1-layer-3.md), step 3). On channels of messages a problem passed goes one
     to one, "never a group" (its §6).
   - A chat's message waits in the skeleton's window before the ED gets it: `io.consolidate_seconds`, 60 to 180 s, 60 by
     default, per writer and conversation (stage 2 §2, which names Slack).

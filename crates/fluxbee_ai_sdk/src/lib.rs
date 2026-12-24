@@ -37,9 +37,9 @@ pub mod write_first;
 pub use agent::Agent;
 pub use between_eds::{
     between_eds_of, between_eds_prompt_block, case_thread, conscious_of, copy_by_a_fellow_ed,
-    ed_of_conscious, internal_conversation, is_copy_notice, is_internal, pass_history,
-    says_between_eds, BetweenEds, BetweenEdsKind, BetweenEdsTurn, Pass, PassContact, PassTurn,
-    TurnCopies, BETWEEN_EDS_FUSE, BETWEEN_EDS_KEY, CASE_KEY, INTERNAL_CHANNEL,
+    ed_of_conscious, internal_conversation, is_copy_notice, is_internal, matter_count_fact,
+    pass_history, says_between_eds, BetweenEds, BetweenEdsKind, BetweenEdsTurn, Pass, PassContact,
+    PassTurn, TurnCopies, BETWEEN_EDS_KEY, CASE_KEY, INTERNAL_CHANNEL, MATTER_COUNT_SHOWN_FROM,
 };
 pub use capabilities::{
     capabilities_of, capabilities_prompt_block, capability_result_of,
@@ -53,10 +53,10 @@ pub use cases::{
     AlarmKept, AliasesRead, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation,
     CaseId, CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CaseParty, CasePeople,
     CasePerson, CaseRef, CaseReference, CaseRefusal, CaseRole, CaseStore, CaseStoreError,
-    CaseSummary, Cases, CasesSwept, ExpiredCase, NewCase, CASES_FILE_NAME, CASES_SHAPE,
-    CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME,
-    CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN,
-    CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+    CaseSummary, Cases, CasesSwept, ExpiredCase, MatterCount, NewCase, CASES_FILE_NAME,
+    CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX,
+    CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT,
+    CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
 };
 pub use cases_tools::{
     cancel_alarms, case_arrival, cases_turn_block, render_case, CaseCloseTool, CaseNoteTool,

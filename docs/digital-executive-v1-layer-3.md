@@ -60,7 +60,8 @@ rompen esos esquemas"*. The structure comes before more tools between EDs and IO
 7. **Between EDs of one legal entity, an internal path;** whatever touches people goes by IO; the model chooses the
    channel toward people. Members are EDs and humans, never agents: *"sin organigrama no hay porque ni como"*.
 8. **The cut of a loop between EDs is a recipe for the model,** with a fuse: *"si al modelo se le da la receta del
-   corte no veo porque no lo haga"*, then *"si, con fusible"*.
+   corte no veo porque no lo haga"*, then *"si, con fusible"*. (The fuse stopped cutting with FINDINGS A-550,
+   2026-12-24: its count is a fact the model reads, §7.)
 9. **Identity is the law of the structure:** *"identity es la fuente de verdad de este esquema rigido, la fuerza de
    esto vive en su estructura que debe estar bien armada y ser ley, no discutible"*. Whoever builds it builds it well.
 10. **Now governs:** *"el ahora gobierna la desicion"*. No versions; old ones are only a log.
@@ -103,7 +104,7 @@ Layer 3 is the only one with many sources and editors. §2 names each piece's.
 | The ED's rules of relation | Fluxbee | developers | layer 2: the native ED's package (§7) | the model |
 | The structure's fixed rules | Fluxbee | developers | identity's checks on every write (§5) | identity |
 | What the writer of a message is to the ED | computed | the software, each turn | nowhere: read from identity and the structure | the model |
-| Cases, passes, consults, the fuse's count | the ED's work | the ED and its node | the ED's `cases.db` | the ED |
+| Cases, passes, consults, each matter's count of messages between EDs | the ED's work | the ED and its node | the ED's `cases.db` | the ED |
 
 ---
 
@@ -264,7 +265,32 @@ email, eso lo sabe solo el modelo"*, one or more (a quote may go by two).
   bound that never trips in normal work (20, decided with §4's points), a send is refused with *"escalate to your
   boss"*, and the log keeps it. The internal path has no mail bound (5 answers in 10 minutes,
   `nodes/io/email/src/notice.rs`), and two models with no brake spend hundreds of turns in minutes.
-  (That mail bound is gone since 0.1.229, FINDINGS A-549; the fuse stays as decided here.)
+  (That mail bound is gone since 0.1.229, FINDINGS A-549.)
+- **The fuse stopped cutting (FINDINGS A-550, talked 2026-12-24).** The operator: *"funcionaría mejor algo así que
+  estamos haciendo ahora"*, then *"Si, vamos con a escalando si es necesario"*. Read in the code that day, it cut
+  on three paths and told the model on one alone: an answer run and not sent, and a message taken and never run,
+  left only a WARN. What it is now:
+  - **The count stays each ED's own,** per matter (a root), sent and taken together, with the time of the matter's
+    first message (`between_eds_count` in its `cases.db`, shape 4; the old `case_fuse` is dropped, nothing
+    migrated). It lives while the matter moves: 30 days with no message between EDs on it delete it. It bounds
+    nothing.
+  - **The model reads it as a fact,** from the matter's 6th message (`MATTER_COUNT_SHOWN_FROM`): *"8 messages
+    between EDs on this matter since 2026-12-22 14:05 UTC"*. In a turn born of another ED's message it is in ONE
+    paragraph with the conversation's pace and who writes, after the recent turns (`exchange_prompt_block`); in a
+    turn where the ED writes on its own (an alarm's, a person's), in the result of the cases tool that sent. *"no
+    quiero duplicar datos y tampoco complicar la lectura de los mensajes, tantas secciones en un mensaje pueden
+    complicar al agente"*.
+  - **The fact alone, no word of what to do:** *"una capa no se mete con la otra... nada de opiniones ni
+    comentarios en el mensaje"*. Stopping is `no_answer`'s card's; going on needs no text.
+  - **Someone in the structure closes every decision:** *"en una empresa no existe el, no resuelvo y tampoco
+    existe el no tengo a quien derivar... siempre hay un jefe, a no ser que llegues al maximo de la estructura y
+    el deberia tomar la desicion"*. Stopping an exchange does not close its matter: a matter still open that the
+    ED cannot move goes up to its boss, who decides, and an alarm to try again is no decision. The block of the
+    ED's place says it next to its boss's name; an ED with nobody filled above reads that it decides (it read
+    *"tell the person you cannot decide it"* before).
+  - **What stays as it was:** identity's `ED_WITHOUT_BOSS` (§5), so an ED never holds the top when the structure
+    is written (a human at the top is Cloud's to validate; lifting the rule waits for the operator's word);
+    vacant positions, walked past since step 2 (the boss is the nearest filled position above); the ED's package.
 
 ---
 

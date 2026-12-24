@@ -3,7 +3,8 @@
 //! `user` message, never through a channel. Each carries what it is (`meta.context.between_eds`) and
 //! the case it is for (`meta.context.case`); its thread is that case's (`thread:case:<ref>`), and its
 //! writer is the ED. The receiver takes one only from the conscious of an ED of its legal entity
-//! (the AI node's `screen`), and counts it, as the sender counts each it sends, against the fuse.
+//! (the AI node's `screen`), and counts it, as the sender counts each it sends: the count of a
+//! matter is a fact its model reads (`matter_count_fact`, FINDINGS A-550), and it bounds nothing.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -29,9 +30,9 @@ pub const CASE_KEY: &str = "case";
 /// The channel a case names a conversation with another ED by.
 pub const INTERNAL_CHANNEL: &str = "internal";
 
-/// The messages between EDs of one root an ED sends and takes, together, before the fuse refuses
-/// more (§7): a bound normal work never reaches.
-pub const BETWEEN_EDS_FUSE: u32 = 20;
+/// The messages between EDs of one matter (a root), sent and taken together, from which an ED's
+/// model reads their count (FINDINGS A-550): normal work ends below it. No count bounds a matter.
+pub const MATTER_COUNT_SHOWN_FROM: u32 = 6;
 
 /// The turns of a conversation a pass carries: the memory package's last ones, and the message
 /// answered.
@@ -352,6 +353,20 @@ fn cut(text: &str, max: usize) -> String {
     }
     let kept: String = text.chars().take(max).collect();
     format!("{kept}…")
+}
+
+/// A matter's count as the model reads it, from its `MATTER_COUNT_SHOWN_FROM`th message (FINDINGS
+/// A-550): how many messages between EDs went on it, and since when. A fact alone: what to make
+/// of it is the model's, by its tools' cards and its place in the structure.
+pub fn matter_count_fact(count: u32, since_ms: i64) -> Option<String> {
+    if count < MATTER_COUNT_SHOWN_FROM {
+        return None;
+    }
+    let since = DateTime::<Utc>::from_timestamp_millis(since_ms)
+        .map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string())?;
+    Some(format!(
+        "{count} messages between EDs on this matter since {since}"
+    ))
 }
 
 /// A turn's time as the block shows it: `2026-12-13 10:31 UTC`, or as it came.

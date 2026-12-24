@@ -41,9 +41,11 @@ pub const CASES_FILE_NAME: &str = "cases.db";
 /// can ignore: a file of a newer shape is read as it is, with a WARN, and its shape is never
 /// lowered. 2: the files and the message an alarm keeps (`case_alarm_files`,
 /// docs/digital-executive-v1-files.md §3). 3: who passed a case and whom it was passed to
-/// (`passed_by`, `passed_to`), and the fuse's counts (`case_fuse`), docs/digital-executive-v1-layer-3.md,
-/// step 3.
-pub const CASES_SHAPE: i64 = 3;
+/// (`passed_by`, `passed_to`), docs/digital-executive-v1-layer-3.md, step 3. 4: each matter's count
+/// of messages between EDs with the time of its first (`between_eds_count`, FINDINGS A-550), in
+/// place of shape 3's `case_fuse`, which is dropped with what it held: nothing is migrated, and an
+/// older reader makes its own table again, empty.
+pub const CASES_SHAPE: i64 = 4;
 
 /// The open cases an ED keeps (§2.5): past them no case opens (`too_many_cases`).
 pub const OPEN_CASES_MAX: usize = 200;
@@ -157,11 +159,13 @@ CREATE TABLE IF NOT EXISTS case_children (
     at_ms     INTEGER NOT NULL,
     PRIMARY KEY (case_id, child_ref)
 );
-CREATE TABLE IF NOT EXISTS case_fuse (
+CREATE TABLE IF NOT EXISTS between_eds_count (
     root        TEXT PRIMARY KEY,
     count       INTEGER NOT NULL,
+    since_ms    INTEGER NOT NULL,
     moved_at_ms INTEGER NOT NULL
 );
+DROP TABLE IF EXISTS case_fuse;
 "#;
 
 /// The columns shape 3 adds to `cases`, each a party as JSON (`CaseParty`): added to a file of an
@@ -184,6 +188,14 @@ const SUMMARIES_SELECT: &str = "SELECT id, what, opened_at_ms, moved_at_ms, for_
      AS next_due \
      FROM cases c)";
 const SUMMARIES_ORDER: &str = "ORDER BY next_due IS NULL, next_due, moved_at_ms DESC, id";
+
+/// The messages between EDs of one matter (a root), as an ED counts them: those it sent and took,
+/// and when the first went (FINDINGS A-550). A fact its model reads; it bounds nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatterCount {
+    pub count: u32,
+    pub since_ms: i64,
+}
 
 /// What a call that may be refused gives: the store's failure, or what was asked, or its refusal,
 /// with nothing written.
@@ -1149,31 +1161,47 @@ impl CaseStore {
         })
     }
 
-    /// How many messages between EDs of the root `root` this ED sent and took (§7's fuse).
-    pub fn fuse_count(&self, root: &CaseRef) -> Result<u32, CaseStoreError> {
+    /// The messages between EDs of the matter `root` this ED sent and took, and when the first
+    /// went (FINDINGS A-550): none yet is `None`.
+    pub fn matter_count(&self, root: &CaseRef) -> Result<Option<MatterCount>, CaseStoreError> {
         let conn = self.connection();
-        let count: Option<u32> = conn
+        Ok(conn
             .query_row(
-                "SELECT count FROM case_fuse WHERE root = ?1",
+                "SELECT count, since_ms FROM between_eds_count WHERE root = ?1",
                 params![root.as_str()],
-                |row| row.get(0),
+                |row| {
+                    Ok(MatterCount {
+                        count: row.get(0)?,
+                        since_ms: row.get(1)?,
+                    })
+                },
             )
-            .optional()?;
-        Ok(count.unwrap_or(0))
+            .optional()?)
     }
 
-    /// One more message between EDs of the root `root`, sent or taken: the count it makes.
-    pub fn fuse_add(&self, root: &CaseRef, now_ms: i64) -> Result<u32, CaseStoreError> {
+    /// One more message between EDs of the matter `root`, sent or taken: the count it makes, with
+    /// the time of the matter's first, which the first sets.
+    pub fn count_between_eds(
+        &self,
+        root: &CaseRef,
+        now_ms: i64,
+    ) -> Result<MatterCount, CaseStoreError> {
         self.write_all(|tx| {
             tx.execute(
-                "INSERT INTO case_fuse (root, count, moved_at_ms) VALUES (?1, 1, ?2) \
+                "INSERT INTO between_eds_count (root, count, since_ms, moved_at_ms) \
+                 VALUES (?1, 1, ?2, ?2) \
                  ON CONFLICT (root) DO UPDATE SET count = count + 1, moved_at_ms = ?2",
                 params![root.as_str(), now_ms],
             )?;
             Ok(tx.query_row(
-                "SELECT count FROM case_fuse WHERE root = ?1",
+                "SELECT count, since_ms FROM between_eds_count WHERE root = ?1",
                 params![root.as_str()],
-                |row| row.get(0),
+                |row| {
+                    Ok(MatterCount {
+                        count: row.get(0)?,
+                        since_ms: row.get(1)?,
+                    })
+                },
             )?)
         })
     }
@@ -1447,7 +1475,7 @@ impl CaseStore {
                 params![closed_since],
             )?;
             tx.execute(
-                "DELETE FROM case_fuse WHERE moved_at_ms <= ?1",
+                "DELETE FROM between_eds_count WHERE moved_at_ms <= ?1",
                 params![closed_since],
             )?;
             if deleted > 0 {
@@ -3777,10 +3805,11 @@ mod tests {
     }
 
     /// docs/digital-executive-v1-layer-3.md, step 3: a file of shape 2 takes the new columns as it
-    /// opens; a pass closes a case as passed, and one passed already takes only its line; the fuse
-    /// counts by root; a passed case is found by its contact and by its parent.
+    /// opens, and shape 3's `case_fuse` goes; a pass closes a case as passed, and one passed already
+    /// takes only its line; the messages between EDs are counted by root, with the time of the
+    /// first; a passed case is found by its contact and by its parent.
     #[test]
-    fn a_case_passed_closes_and_the_fuse_counts_by_root() {
+    fn a_case_passed_closes_and_a_matters_messages_are_counted_by_root() {
         let dir = temp_dir("passed");
         {
             fs::create_dir_all(&dir).expect("its directory");
@@ -3789,7 +3818,10 @@ mod tests {
                 "CREATE TABLE cases (id TEXT PRIMARY KEY, case_ref TEXT NOT NULL UNIQUE, \
                  parent TEXT, root TEXT NOT NULL, what TEXT NOT NULL, opened_at_ms INTEGER NOT \
                  NULL, moved_at_ms INTEGER NOT NULL, closed_at_ms INTEGER, closed_by TEXT, \
-                 outcome TEXT, cap_seen INTEGER NOT NULL DEFAULT 1);",
+                 outcome TEXT, cap_seen INTEGER NOT NULL DEFAULT 1); \
+                 CREATE TABLE case_fuse (root TEXT PRIMARY KEY, count INTEGER NOT NULL, \
+                 moved_at_ms INTEGER NOT NULL); \
+                 INSERT INTO case_fuse VALUES ('old-root', 19, 1);",
             )
             .expect("shape 2's cases");
             conn.pragma_update(None, "user_version", 2)
@@ -3876,12 +3908,24 @@ mod tests {
             .iter()
             .any(|entry| entry.conversation.thread_id == "thread-juan-again"
                 && entry.joined == CaseJoin::AskedIn));
-        // The fuse, by root.
-        assert_eq!(store.fuse_count(&parent).expect("store"), 0);
-        assert_eq!(store.fuse_add(&parent, 1_000).expect("store"), 1);
-        assert_eq!(store.fuse_add(&parent, 1_000).expect("store"), 2);
-        assert_eq!(store.fuse_count(&parent).expect("store"), 2);
-        assert_eq!(store.fuse_count(&reference).expect("store"), 0);
+        // The messages between EDs, by root: the first sets the matter's time, the next ones keep
+        // it. The old shape's table went with its counts.
+        assert_eq!(store.matter_count(&parent).expect("store"), None);
+        let first = store.count_between_eds(&parent, 1_000).expect("store");
+        assert_eq!((first.count, first.since_ms), (1, 1_000));
+        let second = store.count_between_eds(&parent, 5_000).expect("store");
+        assert_eq!((second.count, second.since_ms), (2, 1_000));
+        assert_eq!(store.matter_count(&parent).expect("store"), Some(second));
+        assert_eq!(store.matter_count(&reference).expect("store"), None);
+        let old_tables: i64 = store
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'case_fuse'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the tables");
+        assert_eq!(old_tables, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

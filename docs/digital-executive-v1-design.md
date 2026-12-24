@@ -707,8 +707,9 @@ ED–ED talk is out of the first stage, and EDs talk with people first. Before i
 something that stops such an exchange, a decision on Slack's filter, the per-IO naming of senders
 (§8.1), and the analysis between agents (§8.2).
 
-**Since then:** the EDs of one legal entity talk inside Fluxbee, with a fuse of 20 messages per root
-([layer 3](digital-executive-v1-layer-3.md) §7). In a Slack channel an ED reads what another one
+**Since then:** the EDs of one legal entity talk inside Fluxbee; each counts the messages of each
+matter and its model reads the count, which bounds nothing (FINDINGS A-550; a fuse of 20 messages per
+root before it; [layer 3](digital-executive-v1-layer-3.md) §7). In a Slack channel an ED reads what another one
 writes and does not answer it ([io-slack-v1](io/io-slack-v1.md) §2, item 9; decided 2026-12-15).
 
 ---

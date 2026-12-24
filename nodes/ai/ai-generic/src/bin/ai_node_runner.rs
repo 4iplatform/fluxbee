@@ -16,25 +16,26 @@ use fluxbee_ai_sdk::{
     capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
     copy_by_a_fellow_ed, create_function_calling_model, ed_of_conscious, extract_text,
     installation_file_path, is_copy_notice, is_infrastructure_message, is_vault_secret_changed,
-    note_infrastructure_message, registration_result_of, registration_result_prompt_block,
-    resolve_message_contract, resolve_model_input_from_payload_with_options, says_between_eds,
-    set_reply_evaluation, task_due_prompt_block, task_fire_of, AgentTool, AiAccount,
-    AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource,
-    AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
-    CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
-    CaseNoteTool, CaseOpenTool, CasePassTool, CasePeople, CaseReadTool, CaseTellTool,
-    CaseToolsProvider, CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline,
-    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
-    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
-    HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
-    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead,
-    OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal,
-    OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad,
-    RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool,
-    TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource, ThreadStateDeleteTool,
-    ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore, ThreadStateToolsProvider, ToolCard,
-    ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer, TurnCopies, TurnFiles, TurnOrigin,
-    UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    matter_count_fact, note_infrastructure_message, registration_result_of,
+    registration_result_prompt_block, resolve_message_contract,
+    resolve_model_input_from_payload_with_options, says_between_eds, set_reply_evaluation,
+    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
+    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AlarmKept,
+    AskCapabilityTool, BetweenEdsTurn, CapabilityConversation, CapabilityDirectory, CaseCloseTool,
+    CaseConversation, CaseId, CaseJoin, CaseJoining, CaseNoteTool, CaseOpenTool, CasePassTool,
+    CasePeople, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases,
+    ControlRequest, ExpiredCase, FilesDeadline, FunctionCallingConfig, FunctionCallingModel,
+    FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput,
+    FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore,
+    MatterCount, MenuContract, Message, MessageContract, ModelInputOptions, ModelSettings,
+    NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, OwnFile,
+    OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
+    OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
+    SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
+    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
+    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
+    TurnAnswer, TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, MESSAGE_FILES_MAX, MSG_PING,
+    MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -1095,12 +1096,18 @@ impl AiNode for GenericAiNode {
             msg.meta.memory_package.as_ref(),
             current_writer_ilk.as_deref(),
         );
-        // The conversation's pace, for a message this node may leave unanswered (`no_answer`): the
-        // model decides what a fast or long exchange is (FINDINGS A-549).
-        let pace_block = pace_prompt_block(
+        // How the exchange goes, for a message this node may leave unanswered (`no_answer`): its
+        // pace, and between EDs its matter's count. Facts alone: what a fast or long exchange is,
+        // and what to do with it, the model decides (FINDINGS A-549, A-550).
+        let pace_block = exchange_prompt_block(
             msg.meta.memory_package.as_ref(),
             current_writer_ilk.as_deref(),
             behavior_ctx.origin.between.is_some(),
+            behavior_ctx
+                .origin
+                .between
+                .as_ref()
+                .and_then(|turn| self.matter_of(turn)),
             chrono::Utc::now().timestamp_millis(),
             self.capabilities.is_some() && behavior_ctx.answer.may_be_left_out(),
         );
@@ -1127,8 +1134,8 @@ impl AiNode for GenericAiNode {
             .as_ref()
             .map(|turn| between_eds_prompt_block(turn, self.own_case_of(turn).as_ref()));
         // What the model reads before the message: a confirmed ED's MEMORY.md with its cases, a
-        // notice's block, the ED's place, its capabilities, the memory block and the conversation's
-        // pace, the message's trace, the WF's block, a capability's result or a registration's,
+        // notice's block, the ED's place, its capabilities, the memory block and how the exchange
+        // goes, the message's trace, the WF's block, a capability's result or a registration's,
         // then who sent the message, named as the recent turns name a speaker, with what they are
         // to the ED.
         let prompt_blocks = [
@@ -1271,12 +1278,9 @@ impl AiNode for GenericAiNode {
                 (ai_final_output_error_payload(&err), None)
             }
         };
-        // An answer to another ED counts against its matter's fuse, and past it is not sent
-        // (docs/digital-executive-v1-layer-3.md §7).
+        // An answer to another ED counts in its matter, which bounds nothing (FINDINGS A-550).
         if let Some(turn) = &behavior_ctx.origin.between {
-            if !self.fuse_takes(turn, "an answer to another ED") {
-                return Ok(None);
-            }
+            self.counts_between_eds(turn, "an answer to another ED");
         }
         let mut reply = build_reply_message_runtime_src(&msg, payload);
         if let Some(evaluation) = evaluation {
@@ -1293,7 +1297,7 @@ impl AiNode for GenericAiNode {
     }
 
     /// A message between EDs is taken only from the conscious of another ED of this ED's legal
-    /// entity, sent as that ED, within the fuse of its matter; the copy of a mail another ED of the
+    /// entity, sent as that ED, and counted in its matter; the copy of a mail another ED of the
     /// legal entity wrote runs no turn; a copy from the contact of a case passed to this ED is its
     /// message (docs/digital-executive-v1-layer-3.md, step 3's build).
     async fn screen(&self, msg: Message) -> Option<Message> {
@@ -1377,9 +1381,7 @@ impl GenericAiNode {
         else {
             return dropped("its ED holds no position in this ED's legal entity");
         };
-        if !self.fuse_takes(&turn, "a message from another ED") {
-            return None;
-        }
+        self.counts_between_eds(&turn, "a message from another ED");
         message_writer::set_writer(
             &mut msg.meta,
             Writer::new(Some(turn.from_ed.as_str()), Some(name.as_str())),
@@ -1387,47 +1389,35 @@ impl GenericAiNode {
         Some(msg)
     }
 
-    /// Whether one more message between EDs of `turn`'s matter goes, sent or taken, which then
-    /// counts (docs/digital-executive-v1-layer-3.md §7): past the fuse it is a WARN that names the
-    /// root, and it does not go. A node with no cases, or a store that cannot be read, takes it.
-    fn fuse_takes(&self, turn: &BetweenEdsTurn, what: &str) -> bool {
+    /// One more message between EDs of `turn`'s matter, sent or taken: this ED counts it
+    /// (FINDINGS A-550). The count bounds nothing: the model reads it, a fact, before another
+    /// ED's message (`exchange_prompt_block`). A node with no cases counts nothing; a store that
+    /// does not count is a WARN, and the message goes.
+    fn counts_between_eds(&self, turn: &BetweenEdsTurn, what: &str) {
         let Some(store) = self.cases.as_ref().and_then(|cases| cases.store().ok()) else {
-            return true;
+            return;
         };
         let root = &turn.case.root;
-        match store.fuse_count(root) {
-            Ok(count) if count >= BETWEEN_EDS_FUSE => {
-                tracing::warn!(
-                    node_name = %self.node_name,
-                    case_root = %root,
-                    count,
-                    fuse = BETWEEN_EDS_FUSE,
-                    what,
-                    "the fuse: a message between EDs does not go, past the bound of its matter"
-                );
-                false
-            }
-            Ok(_) => {
-                if let Err(err) = store.fuse_add(root, chrono::Utc::now().timestamp_millis()) {
-                    tracing::warn!(
-                        node_name = %self.node_name,
-                        case_root = %root,
-                        error = %err,
-                        "a message between EDs goes, and the fuse did not count it"
-                    );
-                }
-                true
-            }
-            Err(err) => {
-                tracing::warn!(
-                    node_name = %self.node_name,
-                    case_root = %root,
-                    error = %err,
-                    "the fuse could not be read: the message between EDs goes"
-                );
-                true
-            }
+        if let Err(err) = store.count_between_eds(root, chrono::Utc::now().timestamp_millis()) {
+            tracing::warn!(
+                node_name = %self.node_name,
+                case_root = %root,
+                error = %err,
+                what,
+                "a message between EDs goes, and its matter did not count it"
+            );
         }
+    }
+
+    /// The messages between EDs of `turn`'s matter, as this ED counts them: none when it keeps
+    /// no cases, or its store is not read.
+    fn matter_of(&self, turn: &BetweenEdsTurn) -> Option<MatterCount> {
+        self.cases
+            .as_ref()
+            .and_then(|cases| cases.store().ok())?
+            .matter_count(&turn.case.root)
+            .ok()
+            .flatten()
     }
 
     /// Whether `msg` is the copy of a mail another ED of this ED's legal entity wrote
@@ -8634,27 +8624,65 @@ fn render_memory_package_prompt_block(
 /// A-549). From there on the model reads a fact: no count bounds a conversation.
 const PACE_SHOWN_FROM_ANSWERS: u32 = 5;
 
-/// A conversation's pace as the model reads it, after its recent turns (FINDINGS A-549): how many
-/// messages in a row and for how long, how many of them are its own answers, and whether who
-/// writes now is a person or another agent, with what to make of it. The fact is SY.cognition's
-/// (`MemoryPackage::pace`), which counts every turn on every channel; the judgement is the
-/// model's. Only for a message the model may leave unanswered (`may_leave_unanswered`: an ED's
-/// conscious answering a person or another ED), from its `PACE_SHOWN_FROM_ANSWERS`th answer in the
-/// run, and while the run goes on: a pace whose last turn is older than the pause that ends one is
-/// over. Who writes now is another agent between EDs (`between_eds`), or when the recent turns
-/// name their kind so; anyone else is a person as far as identity knows, a machine with no mark
-/// among them.
-fn pace_prompt_block(
+/// How an exchange goes, as the model reads it after its recent turns, in one paragraph (FINDINGS
+/// A-549, A-550): between EDs the count of their matter's messages with the time of its first
+/// (`matter`, this ED's own count, from `MATTER_COUNT_SHOWN_FROM`), the conversation's pace
+/// (`pace_fact`), and whether who writes now is a person or another agent. Facts alone, and no
+/// word of what to do: stopping is `no_answer`'s card's, and a matter that does not move goes up
+/// by the ED's place in its structure. Only for a message the model may leave unanswered
+/// (`may_leave_unanswered`: an ED's conscious answering a person or another ED), and only when
+/// one of the two facts is to be shown. Who writes now is another agent between EDs
+/// (`between_eds`), or when the recent turns name their kind so; anyone else is a person as far as
+/// identity knows, a machine with no mark among them.
+fn exchange_prompt_block(
     package: Option<&MemoryPackage>,
     current_writer_ilk: Option<&str>,
     between_eds: bool,
+    matter: Option<MatterCount>,
     now_ms: i64,
     may_leave_unanswered: bool,
 ) -> Option<String> {
     if !may_leave_unanswered {
         return None;
     }
-    let package = package?;
+    let facts: Vec<String> = [
+        matter.and_then(|matter| matter_count_fact(matter.count, matter.since_ms)),
+        package.and_then(|package| pace_fact(package, now_ms)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if facts.is_empty() {
+        return None;
+    }
+    let writes_as_an_agent = current_writer_ilk.is_some_and(|ilk| {
+        package.is_some_and(|package| {
+            package.turns.iter().rev().any(|turn| {
+                turn.direction == MemoryTurnDirection::In
+                    && turn.writer.as_ref().is_some_and(|writer| {
+                        writer.kind.as_deref() == Some("agent")
+                            && writer
+                                .ilk
+                                .as_deref()
+                                .is_some_and(|held| held.trim().eq_ignore_ascii_case(ilk.trim()))
+                    })
+            })
+        })
+    });
+    let who = if between_eds || writes_as_an_agent {
+        "Who writes to you now is another agent, not a person."
+    } else {
+        "Who writes to you now is a person, as far as the system knows."
+    };
+    Some(format!("This exchange so far: {}. {who}", facts.join("; ")))
+}
+
+/// A conversation's pace as the model reads it: how many messages in a row and for how long, and
+/// how many of them are its own answers. The fact is SY.cognition's (`MemoryPackage::pace`), which
+/// counts every turn on every channel. From the agent's `PACE_SHOWN_FROM_ANSWERS`th answer in the
+/// run, and while the run goes on: a pace whose last turn is older than the pause that ends one is
+/// over.
+fn pace_fact(package: &MemoryPackage, now_ms: i64) -> Option<String> {
     let pace = package.pace.as_ref()?;
     if pace.answers < PACE_SHOWN_FROM_ANSWERS {
         return None;
@@ -8670,36 +8698,9 @@ fn pace_prompt_block(
         return None;
     }
     let minutes = (now_ms.saturating_sub(since).max(0).saturating_add(59_999) / 60_000).max(1);
-    let writes_as_an_agent = current_writer_ilk.is_some_and(|ilk| {
-        package.turns.iter().rev().any(|turn| {
-            turn.direction == MemoryTurnDirection::In
-                && turn.writer.as_ref().is_some_and(|writer| {
-                    writer.kind.as_deref() == Some("agent")
-                        && writer
-                            .ilk
-                            .as_deref()
-                            .is_some_and(|held| held.trim().eq_ignore_ascii_case(ilk.trim()))
-                })
-        })
-    });
-    let (who, rule) = if between_eds || writes_as_an_agent {
-        (
-            "Who writes to you now is another agent, not a person.",
-            "Two agents that answer each other can go on without end. Answer only what moves the \
-             matter forward, and leave what adds nothing unanswered (`no_answer`).",
-        )
-    } else {
-        (
-            "Who writes to you now is a person, as far as the system knows.",
-            "A person working with you may write this fast: go on as usual. If the messages \
-             repeat themselves or the exchange makes no progress, say once what you need to go \
-             on, and after that leave what adds nothing unanswered (`no_answer`).",
-        )
-    };
     Some(format!(
-        "This conversation's pace: {} messages in a row before this one, in the last {minutes} \
-         minutes, with no pause of {} minutes between them; {} of them are your answers. \
-         {who}\n{rule}",
+        "{} messages in a row before this one, in the last {minutes} minutes, with no pause of {} \
+         minutes between them, {} of them your answers",
         pace.turns,
         MEMORY_PACE_PAUSE_SECS / 60,
         pace.answers,
@@ -11241,34 +11242,40 @@ mod tests {
     }
 
     /// From its fifth answer in a run, an agent that may leave a message unanswered reads the
-    /// conversation's pace and what to make of it: a person may write fast, and an exchange that
-    /// makes no progress gets one line and then no answer. Nothing is cut by the count (FINDINGS
-    /// A-549).
+    /// conversation's pace and who writes: the fact alone, with no word of what to do (FINDINGS
+    /// A-549, A-550). Nothing is cut by the count.
     #[test]
-    fn the_pace_is_shown_from_the_fifth_answer_with_what_to_make_of_it() {
+    fn the_pace_is_shown_from_the_fifth_answer_as_a_fact_alone() {
         let now = epoch_ms("2026-12-23T18:46:04.000Z");
         let package = paced_package(11, 5, "person");
-        let block = pace_prompt_block(Some(&package), Some("ilk:writer"), false, now, true)
-            .expect("a pace");
+        let block =
+            exchange_prompt_block(Some(&package), Some("ilk:writer"), false, None, now, true)
+                .expect("a pace");
         assert_eq!(
             block,
-            "This conversation's pace: 11 messages in a row before this one, in the last 8 \
-             minutes, with no pause of 10 minutes between them; 5 of them are your answers. Who \
-             writes to you now is a person, as far as the system knows.\nA person working with \
-             you may write this fast: go on as usual. If the messages repeat themselves or the \
-             exchange makes no progress, say once what you need to go on, and after that leave \
-             what adds nothing unanswered (`no_answer`)."
+            "This exchange so far: 11 messages in a row before this one, in the last 8 minutes, \
+             with no pause of 10 minutes between them, 5 of them your answers. Who writes to you \
+             now is a person, as far as the system knows."
         );
 
         // Four answers: no line yet.
         let four = paced_package(9, 4, "person");
-        assert!(pace_prompt_block(Some(&four), Some("ilk:writer"), false, now, true).is_none());
+        assert!(
+            exchange_prompt_block(Some(&four), Some("ilk:writer"), false, None, now, true)
+                .is_none()
+        );
         // A message that must be answered, or a node with no `no_answer`: no line.
-        assert!(pace_prompt_block(Some(&package), Some("ilk:writer"), false, now, false).is_none());
+        assert!(
+            exchange_prompt_block(Some(&package), Some("ilk:writer"), false, None, now, false)
+                .is_none()
+        );
         // No pace in the package, or no package.
         let none = sample_memory_package();
-        assert!(pace_prompt_block(Some(&none), Some("ilk:writer"), false, now, true).is_none());
-        assert!(pace_prompt_block(None, Some("ilk:writer"), false, now, true).is_none());
+        assert!(
+            exchange_prompt_block(Some(&none), Some("ilk:writer"), false, None, now, true)
+                .is_none()
+        );
+        assert!(exchange_prompt_block(None, Some("ilk:writer"), false, None, now, true).is_none());
     }
 
     /// A run whose last turn is older than the pause that ends one is over: the message that
@@ -11278,41 +11285,73 @@ mod tests {
         let package = paced_package(40, 20, "person");
         let just_before = epoch_ms("2026-12-23T18:55:39.000Z");
         let at_the_pause = epoch_ms("2026-12-23T18:55:40.000Z");
-        assert!(
-            pace_prompt_block(Some(&package), Some("ilk:writer"), false, just_before, true)
-                .is_some()
-        );
-        assert!(pace_prompt_block(
-            Some(&package),
-            Some("ilk:writer"),
-            false,
-            at_the_pause,
-            true
-        )
-        .is_none());
+        let shown =
+            |now| exchange_prompt_block(Some(&package), Some("ilk:writer"), false, None, now, true);
+        assert!(shown(just_before).is_some());
+        assert!(shown(at_the_pause).is_none());
     }
 
     /// Another agent at the other end, by the recent turns' kind of who writes now or between
-    /// EDs, reads as one: two agents can go on without end, and what adds nothing is left
-    /// unanswered.
+    /// EDs, reads as one.
     #[test]
-    fn the_pace_says_when_who_writes_now_is_another_agent() {
+    fn the_exchange_says_when_who_writes_now_is_another_agent() {
         let now = epoch_ms("2026-12-23T18:46:04.000Z");
         let by_kind = paced_package(14, 7, "agent");
-        let block = pace_prompt_block(Some(&by_kind), Some("ILK:WRITER"), false, now, true)
-            .expect("a pace");
+        let shown = |writer, between| {
+            exchange_prompt_block(Some(&by_kind), Some(writer), between, None, now, true)
+                .expect("a pace")
+        };
+        let block = shown("ILK:WRITER", false);
         assert!(block.contains("14 messages in a row before this one, in the last 8 minutes"));
-        assert!(block.contains("7 of them are your answers"));
-        assert!(block.contains("Who writes to you now is another agent, not a person."));
-        assert!(block.contains("Two agents that answer each other can go on without end."));
+        assert!(block.contains("7 of them your answers"));
+        assert!(block.ends_with("Who writes to you now is another agent, not a person."));
 
         // Another writer than the agent the turns name: a person, unless it is between EDs.
-        let other =
-            pace_prompt_block(Some(&by_kind), Some("ilk:other"), false, now, true).expect("a pace");
-        assert!(other.contains("is a person, as far as the system knows"));
-        let between =
-            pace_prompt_block(Some(&by_kind), Some("ilk:other"), true, now, true).expect("a pace");
-        assert!(between.contains("is another agent, not a person"));
+        assert!(shown("ilk:other", false).contains("is a person, as far as the system knows"));
+        assert!(shown("ilk:other", true).contains("is another agent, not a person"));
+    }
+
+    /// Between EDs the matter's count is read in the same paragraph, from its sixth message, with
+    /// the time of its first: alone when no run shows a pace (an exchange an alarm takes up
+    /// again), before the pace when one does. One place, and the fact alone (FINDINGS A-550).
+    #[test]
+    fn between_eds_the_matters_count_is_read_with_the_pace_in_one_place() {
+        let now = epoch_ms("2026-12-23T18:46:04.000Z");
+        let since_ms = epoch_ms("2026-12-22T14:05:00.000Z");
+        let matter = |count| Some(MatterCount { count, since_ms });
+        let quiet = sample_memory_package();
+
+        // Five messages on the matter and no pace: nothing is shown.
+        assert!(
+            exchange_prompt_block(Some(&quiet), Some("ilk:ed"), true, matter(5), now, true)
+                .is_none()
+        );
+        // The sixth, with no pace: the count alone.
+        assert_eq!(
+            exchange_prompt_block(Some(&quiet), Some("ilk:ed"), true, matter(6), now, true)
+                .as_deref(),
+            Some(
+                "This exchange so far: 6 messages between EDs on this matter since 2026-12-22 \
+                 14:05 UTC. Who writes to you now is another agent, not a person."
+            )
+        );
+        // With a pace: the count, then the pace, then who writes.
+        let paced = paced_package(12, 6, "agent");
+        assert_eq!(
+            exchange_prompt_block(Some(&paced), Some("ilk:ed"), true, matter(25), now, true)
+                .as_deref(),
+            Some(
+                "This exchange so far: 25 messages between EDs on this matter since 2026-12-22 \
+                 14:05 UTC; 12 messages in a row before this one, in the last 8 minutes, with no \
+                 pause of 10 minutes between them, 6 of them your answers. Who writes to you now \
+                 is another agent, not a person."
+            )
+        );
+        // A message that must be answered reads none of it.
+        assert!(
+            exchange_prompt_block(Some(&paced), Some("ilk:ed"), true, matter(25), now, false)
+                .is_none()
+        );
     }
 
     /// The memory block keeps its lines and ends with the communication's last turns, oldest

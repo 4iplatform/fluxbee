@@ -493,10 +493,11 @@ impl OrgChart {
                         self.person_at(filled)
                     ),
                     Some((named, None)) => format!(
-                        "Beyond them, {} approves, and nobody fills it or a position above.",
+                        "Beyond them, {} approves, and nobody fills it or a position above: \
+                         you decide.",
                         self.positions[named].name
                     ),
-                    None => "Nobody is above to approve beyond them.".to_string(),
+                    None => "Nobody is above to approve beyond them: you decide.".to_string(),
                 };
                 lines.push(format!("  Your limits: {limits}. {beyond}"));
             }
@@ -507,10 +508,19 @@ impl OrgChart {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // Someone in the structure closes every decision (FINDINGS A-550): a matter the ED cannot
+        // move goes up to its boss, and whoever has nobody above decides.
         if place.bosses.is_empty() {
-            lines.push("Your boss: nobody fills a position above yours.".to_string());
+            lines.push(format!(
+                "Your boss: nobody fills a position above yours. What reaches you, you decide. \
+                 {STOPPING_CLOSES_NOTHING}"
+            ));
         } else {
-            lines.push(format!("Your boss: {}.", people(&place.bosses)));
+            lines.push(format!(
+                "Your boss: {}. A matter of yours that you cannot move forward goes up to your \
+                 boss, who decides (case_write by their name). {STOPPING_CLOSES_NOTHING}",
+                people(&place.bosses)
+            ));
         }
         if !place.chain.is_empty() {
             lines.push(format!("Above in your chain: {}.", people(&place.chain)));
@@ -531,7 +541,8 @@ impl OrgChart {
 
     /// Who approves beyond the limits of a capability's responsibilities, for the ED `ed`
     /// (docs/digital-executive-v1-layer-3.md §14, step 4's decided (1)): its boss, named as its
-    /// place names them; nobody when it holds no position, or nobody fills one above it.
+    /// place names them; the ED itself when nobody fills a position above it (FINDINGS A-550:
+    /// someone in the structure closes every decision); nobody when it holds no position.
     pub fn beyond_capability_limits(&self, ed: &str) -> String {
         let place = self.place(ed);
         if place.held.is_empty() {
@@ -540,9 +551,7 @@ impl OrgChart {
                 .to_string();
         }
         if place.bosses.is_empty() {
-            return "nobody fills a position above yours to approve: tell the person you cannot \
-                    decide it."
-                .to_string();
+            return "nobody fills a position above yours to approve: you decide.".to_string();
         }
         let bosses = place
             .bosses
@@ -741,6 +750,10 @@ impl OrgChart {
         answer
     }
 }
+
+/// What an ED reads next to its boss, whoever that is (FINDINGS A-550): leaving an exchange
+/// unanswered ends the exchange, never the matter it was about.
+const STOPPING_CLOSES_NOTHING: &str = "Stopping an exchange does not close a matter.";
 
 /// `lines`, joined, within `PLACE_PROMPT_MAX_BYTES`: the lines past it are left out, with one that
 /// says so.
@@ -1293,8 +1306,20 @@ pub(crate) mod tests {
         // Marta is the boss of Diego, Carlos and the assistant whose boss position is vacant.
         let marta = chart.place_block(MARTA);
         assert!(
-            marta.contains("Your boss: nobody fills a position above yours."),
+            marta.contains(
+                "Your boss: nobody fills a position above yours. What reaches you, you decide. \
+                 Stopping an exchange does not close a matter."
+            ),
             "{marta}"
+        );
+        // Past the vacant position, the matter the assistant cannot move goes up to Marta.
+        assert!(
+            block.contains(
+                "Your boss: Marta Ruiz (Dirección). A matter of yours that you cannot move \
+                 forward goes up to your boss, who decides (case_write by their name). Stopping \
+                 an exchange does not close a matter."
+            ),
+            "{block}"
         );
         assert!(marta.contains(
             "You are the boss of: Temporal (Asistente de administración), Carlos Medina (Compras), Diego Paz (Ventas)."
@@ -1302,7 +1327,8 @@ pub(crate) mod tests {
     }
 
     /// Step 4: beyond a capability's limits the ED's boss approves, named as its place names them;
-    /// nobody when it holds no position or nobody fills one above it.
+    /// with nobody filled above it the ED decides (FINDINGS A-550); nobody when it holds no
+    /// position.
     #[test]
     fn beyond_a_capabilitys_limits_the_boss_approves() {
         let chart = chart();
@@ -1311,9 +1337,10 @@ pub(crate) mod tests {
             "your boss approves: Diego Paz (Ventas). Ask them (case_write by their name), and tell \
              the person it is being decided."
         );
-        assert!(chart
-            .beyond_capability_limits(MARTA)
-            .starts_with("nobody fills a position above yours to approve"));
+        assert_eq!(
+            chart.beyond_capability_limits(MARTA),
+            "nobody fills a position above yours to approve: you decide."
+        );
         assert!(chart
             .beyond_capability_limits(PEDRO)
             .starts_with("nobody is above you to approve, since you hold no position"));

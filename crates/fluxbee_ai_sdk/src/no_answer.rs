@@ -176,7 +176,7 @@ impl AgentTool for NoAnswerTool {
                 "When it needs no answer from you: a thank-you or an acknowledgement that \
                 closes the matter, a message that asks for no answer, one that others got too and \
                 is theirs to deal with, or one more message of an exchange that repeats itself or \
-                makes no progress, when the conversation's pace is shown to you. Do and note \
+                makes no progress, when how the exchange goes is shown to you. Do and note \
                 first what it leaves for you. Never write that you are not answering: what you \
                 write is sent."
                     .to_string(),

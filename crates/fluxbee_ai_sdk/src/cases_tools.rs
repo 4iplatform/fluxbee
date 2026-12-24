@@ -24,7 +24,7 @@
 //!   answer; one of the message it answers; one its alarm kept.
 //! - **Between the EDs of one legal entity** (docs/digital-executive-v1-layer-3.md, step 3):
 //!   `case_write` and `case_tell` to an ED of it go by the internal path, a message between EDs
-//!   (`crate::between_eds`), counted against the fuse; `case_pass` passes a case's problem to its
+//!   (`crate::between_eds`), counted in its matter; `case_pass` passes a case's problem to its
 //!   owner in the structure, an ED or a person, with its history.
 
 use std::sync::Arc;
@@ -38,8 +38,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::between_eds::{
-    case_thread, conscious_of, internal_conversation, is_internal, pass_history, BetweenEds,
-    BetweenEdsKind, Pass, PassContact, TurnCopies, BETWEEN_EDS_FUSE, PASS_LOG_LINES,
+    case_thread, conscious_of, internal_conversation, is_internal, matter_count_fact, pass_history,
+    BetweenEds, BetweenEdsKind, Pass, PassContact, TurnCopies, PASS_LOG_LINES,
 };
 use crate::capabilities::CapabilityConversation;
 use crate::cases::{
@@ -152,7 +152,6 @@ const NOT_A_MEMBER: &str = "not_a_member";
 const TO_ITSELF: &str = "to_itself";
 const PASSED_BY: &str = "passed_by";
 const NO_CONTACT: &str = "no_contact";
-const FUSE: &str = "fuse";
 
 const PASS_SUMMARY: &str = "Pass a case's problem to its owner in your legal entity, who takes \
     over its contact.";
@@ -177,8 +176,6 @@ const TO_ITSELF_MEANING: &str = "`to` is you: the case is yours already.";
 const PASSED_BY_MEANING: &str = "`to` passed this case to you: never send it back. Solve it, pass \
     it to its owner, or escalate to your boss.";
 const NO_CONTACT_MEANING: &str = "The case is for no one but you: there is no contact to pass.";
-const FUSE_MEANING: &str = "Too many messages between EDs went on this matter: nothing was sent. \
-    Escalate to your boss.";
 
 /// When a message gets the tools: as the tasks.
 const CASES_PRESENT_WHEN: &str = "the agent's config names the person it speaks as \
@@ -1417,43 +1414,12 @@ impl CaseAccess {
         ))
     }
 
-    /// Whether one more message between EDs of `root` may go (§7's fuse), or `tool`'s `fuse`, with a
-    /// WARN that names the root.
-    fn fuse_allows(
-        &self,
-        tool: &str,
-        store: &CaseStore,
-        root: &CaseRef,
-    ) -> std::result::Result<(), Value> {
-        let count = store
-            .fuse_count(root)
-            .map_err(|err| store_error(tool, &err))?;
-        if count < BETWEEN_EDS_FUSE {
-            return Ok(());
-        }
-        tracing::warn!(
-            node_name = %self.node_name(),
-            op = tool,
-            case_root = %root,
-            count,
-            fuse = BETWEEN_EDS_FUSE,
-            "the fuse: a message between EDs refused, past the bound of its root"
-        );
-        Err(tool_error(
-            tool,
-            FUSE,
-            &format!(
-                "{count} messages between EDs went on this matter already, the most that go: \
-                 nothing was sent. Escalate to your boss: tell them what is stuck."
-            ),
-            false,
-        ))
-    }
-
     /// Sends `text` now to another ED of the legal entity, in `conversation` (an internal one), as
     /// a message between EDs: what it is (`between`), the case it is for (`case`), with the message
-    /// it forwards folded into its text and files, and its files; then counts it against the fuse.
-    /// Or the tool's `not_sent`.
+    /// it forwards folded into its text and files, and its files; then counts it in its matter,
+    /// which bounds nothing (FINDINGS A-550). It gives the matter's count as the model reads it
+    /// (`matter_count_fact`) for the tool's result, when the turn was not born of another ED's
+    /// message: that turn reads it before its message, once. Or the tool's `not_sent`.
     #[allow(clippy::too_many_arguments)]
     async fn send_to_ed(
         &self,
@@ -1465,7 +1431,7 @@ impl CaseAccess {
         files: &NamedFiles,
         between: &BetweenEds,
         case: &CaseReference,
-    ) -> std::result::Result<String, Value> {
+    ) -> std::result::Result<Option<String>, Value> {
         let not_sent = |err: &AiSdkError, retryable: bool| {
             tool_error(
                 tool,
@@ -1489,21 +1455,24 @@ impl CaseAccess {
         let payload =
             build_text_response_with_options(&text, blobs, &TextResponseOptions::default())
                 .map_err(|err| not_sent(&err, false))?;
-        let sent = self
-            .outbox
+        self.outbox
             .send_between_eds(conversation, payload, between, case)
             .await
             .map_err(|err| not_sent(&err, true))?;
         self.files.took(files);
-        if let Err(err) = store.fuse_add(&case.root, Utc::now().timestamp_millis()) {
-            tracing::warn!(
-                node_name = %self.node_name(),
-                op = tool,
-                case_root = %case.root,
-                error = %err,
-                "a message between EDs went, and the fuse did not count it"
-            );
-        }
+        let counted = match store.count_between_eds(&case.root, Utc::now().timestamp_millis()) {
+            Ok(counted) => Some(counted),
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name(),
+                    op = tool,
+                    case_root = %case.root,
+                    error = %err,
+                    "a message between EDs went, and its matter did not count it"
+                );
+                None
+            }
+        };
         tracing::info!(
             node_name = %self.node_name(),
             op = tool,
@@ -1511,9 +1480,12 @@ impl CaseAccess {
             to_node = %conversation.io_node,
             thread_id = %conversation.thread_id,
             case_root = %case.root,
+            count = ?counted.map(|counted| counted.count),
             "a message between EDs went, by the internal path"
         );
-        Ok(sent)
+        Ok(counted
+            .filter(|_| self.origin.between.is_none())
+            .and_then(|counted| matter_count_fact(counted.count, counted.since_ms)))
     }
 
     /// The message went, `sent` says where, and the case did not record it, for `why`: an ERROR, and
@@ -1575,6 +1547,15 @@ fn forward_payload(payload: &Value) -> Result<Value> {
             )
         }
         _ => Ok(payload.clone()),
+    }
+}
+
+/// A tool's `sent` with its matter's count after it (`matter_count_fact`), for a turn that reads
+/// it nowhere else: the fact alone (FINDINGS A-550).
+fn with_matter(sent: String, matter: Option<&str>) -> String {
+    match matter {
+        Some(fact) => format!("{sent} So far: {fact}."),
+        None => sent,
     }
 }
 
@@ -2223,9 +2204,6 @@ impl AgentTool for CaseWriteTool {
                     Ok(conversation) => conversation,
                     Err(error) => return Ok(refused(error)),
                 };
-                if let Err(error) = access.fuse_allows(tool, &store, &drawn.root) {
-                    return Ok(refused(error));
-                }
                 conversation
             }
             (WriteTarget::Mail { mailbox, recipient }, _) => {
@@ -2274,15 +2252,15 @@ impl AgentTool for CaseWriteTool {
                     )
                     .await
             }
-            None => {
-                access
-                    .send(tool, &conversation, &text, forwarding.as_ref(), &files)
-                    .await
-            }
+            None => access
+                .send(tool, &conversation, &text, forwarding.as_ref(), &files)
+                .await
+                .map(|_| None),
         };
-        if let Err(error) = went {
-            return Ok(refused(error));
-        }
+        let matter = match went {
+            Ok(matter) => matter,
+            Err(error) => return Ok(refused(error)),
+        };
         // The case records it, in one write: the case named, or the one it opens with it.
         let channel = channel_of(&conversation).to_string();
         let with = sent_part(forwarding.as_ref(), &files);
@@ -2335,8 +2313,10 @@ impl AgentTool for CaseWriteTool {
                 })
             }
         };
-        let sent =
-            format!("Your message to {label} went, in a new conversation of the case{with}.");
+        let sent = with_matter(
+            format!("Your message to {label} went, in a new conversation of the case{with}."),
+            matter.as_deref(),
+        );
         let written = match recorded {
             Ok(Ok(written)) => written,
             Ok(Err(refusal)) => {
@@ -2670,36 +2650,36 @@ impl AgentTool for CaseTellTool {
                 CaseRole::For => BetweenEdsKind::Answer,
                 CaseRole::Asked => BetweenEdsKind::Consult,
             };
-            match access.fuse_allows(tool, &store, &reference.root) {
-                Ok(()) => {
-                    access
-                        .send_to_ed(
-                            tool,
-                            &store,
-                            conversation,
-                            &text,
-                            forwarding.as_ref(),
-                            &files,
-                            &BetweenEds::of(kind),
-                            &reference,
-                        )
-                        .await
-                }
-                Err(error) => Err(error),
-            }
+            access
+                .send_to_ed(
+                    tool,
+                    &store,
+                    conversation,
+                    &text,
+                    forwarding.as_ref(),
+                    &files,
+                    &BetweenEds::of(kind),
+                    &reference,
+                )
+                .await
         } else {
             access
                 .send(tool, conversation, &text, forwarding.as_ref(), &files)
                 .await
+                .map(|_| None)
         };
-        if let Err(error) = went {
-            return Ok(refused(error));
-        }
+        let matter = match went {
+            Ok(matter) => matter,
+            Err(error) => return Ok(refused(error)),
+        };
         let channel = channel_of(conversation);
         let forwarded = sent_part(forwarding.as_ref(), &files);
-        let sent = format!(
-            "Your message to {} went, in their conversation ({channel}){forwarded}.",
-            person.label
+        let sent = with_matter(
+            format!(
+                "Your message to {} went, in their conversation ({channel}){forwarded}.",
+                person.label
+            ),
+            matter.as_deref(),
         );
         let line = format!(
             "You wrote to {}, in their conversation ({channel}){forwarded}.",
@@ -3031,7 +3011,6 @@ impl AgentTool for CasePassTool {
                 ToolErrorCode::new(SEVERAL_PEOPLE, PASS_SEVERAL_MEANING),
                 ToolErrorCode::new(TO_ITSELF, TO_ITSELF_MEANING),
                 ToolErrorCode::new(PASSED_BY, PASSED_BY_MEANING),
-                ToolErrorCode::new(FUSE, FUSE_MEANING),
                 ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
@@ -3296,14 +3275,11 @@ impl AgentTool for CasePassTool {
                 Ok(conversation) => conversation,
                 Err(error) => return Ok(refused(error)),
             };
-            if let Err(error) = access.fuse_allows(tool, &store, &case.root) {
-                return Ok(refused(error));
-            }
             let between = BetweenEds {
                 kind: BetweenEdsKind::Pass,
                 pass: Some(pass),
             };
-            if let Err(error) = access
+            let matter = match access
                 .send_to_ed(
                     tool,
                     &store,
@@ -3316,11 +3292,15 @@ impl AgentTool for CasePassTool {
                 )
                 .await
             {
-                return Ok(refused(error));
-            }
-            let sent = format!(
-                "The case went to {label}, by the internal path, with its log and its \
-                 conversation{with}."
+                Ok(matter) => matter,
+                Err(error) => return Ok(refused(error)),
+            };
+            let sent = with_matter(
+                format!(
+                    "The case went to {label}, by the internal path, with its log and its \
+                     conversation{with}."
+                ),
+                matter.as_deref(),
             );
             (conversation, sent)
         } else {
@@ -4842,8 +4822,9 @@ mod tests {
     /// of the legal entity, by the internal path, with its contact, its log and the message
     /// answered; the case closes as passed, and what goes to its contact in the turn goes with the
     /// new owner in copy. Its contact's next message goes on the same way. `case_write` consults an
-    /// ED by the same path. Never back to whoever passed it, to itself, to someone outside the
-    /// legal entity, or past the fuse.
+    /// ED by the same path. Never back to whoever passed it, to itself, or to someone outside the
+    /// legal entity. No count bounds a matter (FINDINGS A-550): past what the fuse refused a pass
+    /// goes, and its result says the matter's count, which this turn reads nowhere else.
     #[tokio::test]
     async fn case_pass_hands_a_case_to_its_owner_by_the_internal_path() {
         use crate::org_chart::tests::{papeles_source, LAURA, LAURA_NODE, TEMPORAL};
@@ -4912,7 +4893,13 @@ mod tests {
             access.copies.of_thread(&conversation().thread_id),
             vec![LAURA.to_string()]
         );
-        assert_eq!(store.fuse_count(&case.root).unwrap(), 1);
+        assert_eq!(
+            store
+                .matter_count(&case.root)
+                .unwrap()
+                .map(|matter| matter.count),
+            Some(1)
+        );
 
         // Its contact's next message goes on to the new owner.
         let again = call(
@@ -5005,18 +4992,6 @@ mod tests {
         .await;
         assert_eq!(back["error_code"], PASSED_BY, "{back}");
 
-        // Nor past the fuse of its matter.
-        let root = store.case(&open, 1).unwrap().unwrap().root;
-        for _ in 0..BETWEEN_EDS_FUSE {
-            store.fuse_add(&root, T0).unwrap();
-        }
-        let fused = call(
-            &pass,
-            json!({"case": open.as_str(), "to": "Laura Sur", "why": "x"}),
-        )
-        .await;
-        assert_eq!(fused["error_code"], FUSE, "{fused}");
-
         // Nor by an ED that holds no position in it: the other ED would not take it. Its case_write
         // to Laura Sur is no message between EDs either.
         let (mut unplaced, _) = tools_of(&sy_timer, Some(ED), mail_origin());
@@ -5046,6 +5021,27 @@ mod tests {
         .await;
         assert_eq!(none["error_code"], NO_LEGAL_ENTITY, "{none}");
         assert!(sent.try_recv().is_err());
+
+        // No count bounds a matter: with 24 messages between EDs on it, past what the fuse
+        // refused, the pass goes, and its result says the count.
+        let root = store.case(&open, 1).unwrap().unwrap().root;
+        for _ in 0..24 {
+            store.count_between_eds(&root, T0).unwrap();
+        }
+        let goes = call(
+            &pass,
+            json!({"case": open.as_str(), "to": "Laura Sur", "why": "x"}),
+        )
+        .await;
+        assert_eq!(goes["status"], "ok", "{goes}");
+        assert!(
+            goes["sent"]
+                .as_str()
+                .unwrap()
+                .contains("So far: 25 messages between EDs on this matter since 20"),
+            "{goes}"
+        );
+        assert!(sent.try_recv().is_ok());
     }
 
     /// FINDINGS A-497: a pass made in its contact's conversation forwards the message answered

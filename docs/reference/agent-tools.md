@@ -1911,7 +1911,7 @@ Output:
 
 Leave this message unanswered: nothing is sent to anyone.
 
-- **When to use:** When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, one that others got too and is theirs to deal with, or one more message of an exchange that repeats itself or makes no progress, when the conversation's pace is shown to you. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.
+- **When to use:** When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, one that others got too and is theirs to deal with, or one more message of an exchange that repeats itself or makes no progress, when how the exchange goes is shown to you. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious
 - **Limits:**
   - Written to you alone about something that is not yours to deal with: do not call it, say so in one line.
@@ -2761,7 +2761,6 @@ Pass a case's problem to its owner in your legal entity, who takes over its cont
   - `several_people`: Several members are `to`: write the full name.
   - `to_itself`: `to` is you: the case is yours already.
   - `passed_by`: `to` passed this case to you: never send it back. Solve it, pass it to its owner, or escalate to your boss.
-  - `fuse`: Too many messages between EDs went on this matter: nothing was sent. Escalate to your boss.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
