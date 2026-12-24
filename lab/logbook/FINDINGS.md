@@ -1464,6 +1464,40 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - **Read for detail 3:** the mail node reads new mail by IDLE, so a round takes seconds (15 to 30 s
     seen today); the gate's contacts answer in a thread already (`send(..., reply_to=)`); no step that
     makes one test ED write to another is left among the gate tools.
+  - **The control on 0.1.228 (2026-12-24 00:02:52Z to 00:10:11Z, `scratchpad/gate-tools/a549_gate.py
+    control`, tenant pruebas, 2 PASS):** a contact nobody saw wrote eight different requests a minute
+    apart to Pedro Prueba in one thread. The first five were answered in 15 to 17 s each; the sixth,
+    seventh and eighth (00:08:06Z, 00:09:08Z, 00:10:10Z) were kept by `loop_bound`, neither run nor
+    answered, one INFO line each. That is the "before". (A first try at 23:52Z sent nothing: the Mac's
+    VPN was down; the operator brought it back.)
+  - **Stage 1 as built (branch `coa/a549-pace`, 2026-12-24; not installed):**
+    - **The fact.** `MemoryPackage.pace` (`MemoryPace {since, last, turns, answers}`; the package's
+      version goes 5 → 6; Go SDK too). SY.cognition's intake counts it as it takes each turn
+      (`count_into_pace`): a communication's turns in a row with less than 10 minutes between one and
+      the next (`MEMORY_PACE_PAUSE_SECS`), on every channel and between agents, with no model call. A
+      turn after a longer pause starts at 1; a duplicate is not counted twice; a turn its agent refused
+      leaves it (`discount_from_pace`). The intake owns it, as it owns the last turns.
+    - **The directive.** ai.generic's `pace_prompt_block`, right after the recent conversation: only
+      for a message the model may leave unanswered (an ED's conscious, its answer going to who wrote),
+      from the agent's 5th answer in the run (`PACE_SHOWN_FROM_ANSWERS`), while the run goes on. It
+      says how many messages in a row before this one and in how many minutes, how many are the ED's
+      answers, whether who writes now is a person ("as far as the system knows") or another agent
+      (between EDs, or the recent turns' writer kind), and what to make of it. A person: go on as
+      usual; if the messages repeat or nothing moves, say once what is needed, then leave what adds
+      nothing unanswered. An agent: answer only what moves the matter forward. `no_answer`'s card names
+      the case.
+    - **The bound is gone whole.** io-email's `Loops`, `LoopBound`, `LOOP_ANSWERS`, `LOOP_MINUTES` and
+      the `loop_bound` notice are deleted, with the IMAP node's count on its sends. No count in code
+      cuts a conversation by mail. The AI runtime keeps its rule: a notice of a kind it does not know
+      is kept and not run.
+    - **Not touched, and to say to the operator:** the fuse between EDs of one legal entity on the
+      internal path (20 messages per root, `BETWEEN_EDS_FUSE`, layer 3 §7, decided *"si, con fusible"*).
+      It refuses the send to the model with *"escalate to your boss"*; it is a count in code, so
+      whether *"sin limites rigidos"* reaches it is the operator's call.
+    - **Docs:** cognition's reference (§3.4 "The pace", §7), io-email-imap-v1 §8, and the docs that
+      named the bound.
+    - **The gate's tool** (`a549_gate.py`): `person`, `repeat`, `clarify`, `birth` (its own ED, Tania
+      Acuerdo) and `eds`, as decided below.
   - **Stage 1, detail 3, DECIDED 2026-12-23 (the operator: *"si, vamos con ese gate, avanza"*):** the
     gate below. **The talk of A-549 is closed; stage 1 goes to the build:** the control on 0.1.228
     first, then the code on a branch with its CI; the install is asked apart.
