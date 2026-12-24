@@ -1396,7 +1396,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `Goes::ToThePerson`). The card says it already: "Never write that you are not answering: what you write is
   sent." The model did not call the tool in that turn; in a later turn of the same run (Marta's decision a
   second time, the tool's fault) it did (`the agent leaves the message unanswered`, 20:17:18Z or 20:17:27Z).
-- **Size:** three times of three in this gate, each in Tania's turn on a decision of Marta that ends in "No hace falta que me contesten" (scenario B's two runs and D: 20:17Z, 20:25Z, 20:33Z). Laura Gate, told the same in B's two runs, sent Marta nothing after it. No data went where it should not: the mail's reader is the
+- **Size:** four times in this gate: three of three in Tania's turn on a decision of Marta that ends in "No hace falta que me contesten" (scenario B's two runs and D: 20:17Z, 20:25Z, 20:33Z), and once in Laura Gate's (scenario C, 21:27Z); in B's two runs Laura Gate, told the same, had sent Marta nothing after it. No data went where it should not: the mail's reader is the
   person the turn answers. To talk if it repeats: the card's sentence is the only place that says it today.
 
 ### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
