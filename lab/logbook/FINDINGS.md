@@ -1384,6 +1384,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
+
+- **Seen 2026-12-24 20:17Z, 0.1.230's gate (scenario B, first run), tenant pruebas.** The script, as Marta,
+  answered Tania's question with a decision that ends in "No hace falta que me contesten". Tania did what
+  the decision said (wrote to Laura Gate, mailed her contact) and closed her turn with a summary of it, which
+  begins "Marta ya decidio, y avise a Laura y a Hernan Pausa. A Marta no le respondo, como pidio." That text
+  was mailed to Marta: a mail to her that speaks of her in the third person and says it is not an answer.
+- **In the code:** a turn born of a person's message through an IO answers that person with the turn's text
+  unless `no_answer` was called (`crates/fluxbee_ai_sdk/src/no_answer.rs`, `TurnAnswer::of_turn`:
+  `Goes::ToThePerson`). The card says it already: "Never write that you are not answering: what you write is
+  sent." The model did not call the tool in that turn; in a later turn of the same run (Marta's decision a
+  second time, the tool's fault) it did (`the agent leaves the message unanswered`, 20:17:18Z or 20:17:27Z).
+- **Size:** once in this gate's turns so far. No data went where it should not: the mail's reader is the
+  person the turn answers. To talk if it repeats: the card's sentence is the only place that says it today.
+
 ### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
