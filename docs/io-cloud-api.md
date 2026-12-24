@@ -3512,6 +3512,12 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.230:** on PROD, 2026-12-24 from 18:46Z (`lab/DEPLOYMENTS.md`, 0.1.230). In a test tenant: two EDs
+of one legal entity exchanged 24 messages on one matter, and the 21st and the 23rd went. A matter neither
+could move went up to their boss 75 to 124 s after it started, in four runs, in one of them over a vacant
+position (`set_position` of a vacant position accepted in 1.4 s); on the boss's answer each ED told the
+other and its contact within a minute.
+
 **0.1.229:** on PROD, 2026-12-24 from 01:10Z (`lab/DEPLOYMENTS.md`, 0.1.229). An ED's birth by your
 door (`cd_deploy`) accepted in 0.97 s, the ED active 7.4 s after the order with its system mailbox. In a
 test tenant, by mail: a person who writes eight requests a minute apart is answered eight times.

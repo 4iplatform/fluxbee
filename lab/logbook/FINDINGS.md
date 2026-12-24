@@ -1384,6 +1384,23 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-553 🟡 PENDING (to talk) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+
+- **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
+  Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
+  no me consultes: segui con ella hasta que acepte. No hace falta que me contestes". Pedro writes once, Tania
+  twice, Pedro leaves both unanswered and notes "no respondo para no entrar en bucle ... Sigue alarma lunes
+  28 10:00"; Tania notes "le reitere que solo vale lun 28/12 15:00" and keeps an alarm for Saturday 26. The
+  loop is cut; the matter (the meeting's day) stays open at both, to be insisted on by alarm.
+- **Against what was decided in A-550's talk** (point 1: stopping an exchange closes nothing; an alarm to
+  insist is the same loop, slower; a matter the ED cannot move goes up). **Why the place's sentence does not
+  reach it, as read:** the matter's owner is the person, who is outside the structure and said not to be
+  consulted; Pedro holds no position (A-551's branch); Tania has a boss (Marta) and wrote her nothing. The two
+  EDs share no structure, so no count between EDs runs either (they write by mail).
+- **To talk:** whether an order "do not consult me" holds when the matter cannot move (the person is who can
+  decide it), and what an ED with no position reads (A-551). By the gate's rule it is corrected where the
+  options are read (`no_answer`'s card, the place's sentence), never in the alert.
+
 ### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
 - **Seen 2026-12-24 20:17Z, 0.1.230's gate (scenario B, first run), tenant pruebas.** The script, as Marta,
@@ -1396,14 +1413,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `Goes::ToThePerson`). The card says it already: "Never write that you are not answering: what you write is
   sent." The model did not call the tool in that turn; in a later turn of the same run (Marta's decision a
   second time, the tool's fault) it did (`the agent leaves the message unanswered`, 20:17:18Z or 20:17:27Z).
-- **Size:** four times in this gate: three of three in Tania's turn on a decision of Marta that ends in "No hace falta que me contesten" (scenario B's two runs and D: 20:17Z, 20:25Z, 20:33Z), and once in Laura Gate's (scenario C, 21:27Z); in B's two runs Laura Gate, told the same, had sent Marta nothing after it. No data went where it should not: the mail's reader is the
+- **Size:** four times in this gate: three of three in Tania's turn on a decision of Marta that ends in "No hace falta que me contesten" (scenario B's two runs and D: 20:17Z, 20:25Z, 20:33Z), and once in Laura Gate's (scenario C, 21:27Z); in B's two runs Laura Gate, told the same, had sent Marta nothing after it. The same shape in E's two EDs by mail (22:06Z to 22:20Z): Tania's closing text went to her person, who had said "No hace falta que me contestes" ("Gabriel dijo que no hacia falta contestarle el mail, asi que no le respondi"). No data went where it should not: the mail's reader is the
   person the turn answers. To talk if it repeats: the card's sentence is the only place that says it today.
 
 ### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
 
-### A-550 🟡 [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), its gate running — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
+### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 
 **Put by the operator, 2026-12-24** (as A-549's stage 1 went to its install, told that the fuse was not touched): *"recordemos el tema entre eds porque funcionaría mejor algo así que estamos haciendo ahora"*.
 
@@ -1431,6 +1448,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     - **The install decided, 2026-12-24 (the operator, with the control running):** *"cuanto termine, si no hay problemas avanza con la instalacion. gracias!!"*. Release **0.1.230**. The build started at 18:29:02Z (commit `b4bf6417`), on the build box alone, while the control runs on 8.x: nothing is published before the control is read.
     - **THE CONTROL on 0.1.229, 2026-12-24 18:09:58Z to 18:33Z (`a550_gate.py healthy`, 1 PASS, 3 FAIL: the "before").** Marta asked Tania for twelve small purchases one by one in one thread, about 1 min 48 s apart; Tania kept one case for all (one matter) and asked Laura Gate each by `case_write`; Laura Gate ran a turn on each and answered; Tania left each of those answers with no reply (the recipe) and told Marta. **Requests 1 to 10: ten consults, the matter's count 2, 4, … 20 at both EDs. Request 11 (18:28:38Z): Tania's `case_write` REFUSED by the fuse (`count=20 fuse=20`); request 12 (18:30:46Z): her `case_tell` refused the same way.** Both were told to the model, as read in the code before the control (the count is even in an exchange of two EDs alone: no silent cut), and Tania told Marta in each mail: *"No pude pasárselo a Laura Gate, de Compras. El sistema limita los mensajes entre asistentes sobre un mismo asunto, y ese límite ya se alcanzó con los pedidos anteriores"*, and asked Marta to write to Laura herself. So on 0.1.229 real work of twelve steps stops at the tenth, with nothing stuck in it. 0.1.229's pace rule cut nothing in between (the twelve were answered to Marta). Of the three FAILs two are the control's reading (the fuse's two lines; the count never past 20) and one was the tool's: it took Tania's ten `no_answer` on Laura Gate's answers for a fault; the check now asks that no consult is left unanswered. Not from the product: the tool's figure "answered in 10 s" is the time of Tania's first mail in a round, read at the first look; no timing is taken from it.
     - **INSTALLED as 0.1.230, 2026-12-24 18:43:12Z to 18:46:34Z** (`lab/DEPLOYMENTS.md`, 0.1.230): build 12 min 44 s from `b4bf6417`, publish 7 s, `ops disks` and `ops health` clean, deploy 201 s with a new snapshot per VM, nothing off the normal; the four hives on `84115133f3d9be12`; the standing EDs 9 PASS and their files; smoke 24 PASS; the new texts counted in the installed `ai.generic` and the old ones gone. `fb-check` on the build box did not run for this release (GitHub CI did, both workspaces).
+    - **GATED 2026-12-24, 18:50Z to 22:24Z (60 PASS, 0 FAIL after two runs of A that the test's own premise
+      stopped; `lab/logbook/2026-12-24.md`):** a healthy exchange of 24 messages between two EDs on one
+      matter, the 21st and 23rd went, nothing cut, nothing taken up; a stuck matter written to the boss 75 to
+      124 s after its start in four runs (one over a vacant position, one with the boss silent 49 minutes,
+      the count still at 2 meanwhile), her decision applied by both EDs within 41 s; A-549's gate again with
+      the fact alone, no loop near the brake. **By the agreed rule the second agent is not built.** Not seen:
+      the count's fact in a stuck exchange (the EDs went up before the sixth message); an ED with nobody
+      above (tests only). Left to talk: A-553 (two EDs by mail, each ordered not to consult, leave the matter
+      to alarms), A-552, and the operator's question whether an ED with a boss should first close with what
+      it has (the place's sentence is the spot).
 - **What A-549 brought:** SY.cognition counts every communication's pace, between EDs too, and the ED's model reads it with what to make of it; on the internal path the line says the other end is another agent. So the fact the fuse counts is already in front of the model there.
 - **To talk, after A-549's gate is read** (its scenario of two EDs by mail says how well the model cuts): whether the fuse goes, stays as a last net, or changes (a higher count, or the refusal turned into one more fact). The operator's direction: something like A-549's way. Nothing coded.
 
@@ -1624,7 +1651,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **In the code (`src/bin/sy_orchestrator.rs`):** a core update that swapped the orchestrator's own binary schedules its restart about 2 s later by a detached `systemd-run` timer (`scheduled orchestrator self-restart`), and `reconcile_persisted_custom_nodes` relaunches each node that follows `current` once the pointer moved. Nothing holds the first until the second ends, so the stop lands in the middle of a relaunch: the `systemd-run` child dies with the unit, the node's old unit already freed. A read in flight at the stop is logged as an ERROR by its `spawn_blocking` join.
 - **What it costs:** one node about 10 s more down in a deploy, on a hive with many nodes (worker1 runs 25 units; the releases before, fewer, showed no such line). The deploy reads it as a slower hive (worker1 on target at +31.6 s, 22.2 s in 0.1.226). Nothing is lost: the new process relaunches it.
 - **Fix, to decide:** hold the self-restart until the reconcile in hand ends, or relaunch no node once the self-restart is scheduled (the new process does them all). The ERROR of a read cancelled by the node's own stop is a line to lower with it.
-- **Seen again in 0.1.228's deploy (worker1 on target at +35.3 s) and in 0.1.229's (2026-12-24: +37.1 s; by its own record its restarts began at +19.6 s and settled at +32.0 s).** Every deploy since 0.1.227 shows it; worker1 is each time the last hive.
+- **Seen again in 0.1.228's deploy (worker1 on target at +35.3 s) and in 0.1.229's (2026-12-24: +37.1 s; by its own record its restarts began at +19.6 s and settled at +32.0 s).** Every deploy since 0.1.227 shows it; worker1 is each time the last hive. **0.1.230's deploy too (2026-12-24: +31.1 s; restarts from +11.9 s to +15.1 s, settled at +20.7 s).**
 
 ### A-546 🟢 [SY.identity's shared memory, router] pending, low — The ILK table has no index by id: a read of one ILK walks the live entries
 
