@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.229** (2026-12-24). Read from the code,
+> Contract as of **fluxbee 0.1.230** (2026-12-24). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2577,6 +2577,20 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.230
+
+No order of yours changes, and nothing you read changes shape. No ED needs an order either: the
+change is in the runtime every ED runs, and its package is the same.
+
+- **What an ED does differently with another ED.** Between the EDs of one legal entity, the messages
+  on one matter were cut at 20. That cut is gone: every message goes and every message runs. Each ED's
+  model reads how many messages went between EDs on the matter, and since when, and decides what to
+  do. A matter an ED cannot move forward goes up to its boss, the nearest filled position above its
+  own, who decides.
+- **An ED with nobody above it.** `ED_WITHOUT_BOSS` (§5) refuses, as before, a write that leaves an ED
+  with no filled position above. An ED that ends up there anyway, because the person above was
+  removed later, now decides what reaches it; it no longer tells a person that it cannot decide.
 
 ### 0.1.229
 
