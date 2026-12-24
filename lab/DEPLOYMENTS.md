@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate: GATE-STATUS | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
 | **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
 | **0.1.228** | 2026-12-23 | `1a2365d2` | motherbee + spokes (core): A-517's stage 2, the circuit: a capability's action may say `requires_registration`; its door (the WF engine) checks the conversation's person at admission, tells the frontdesk (`registration_request`) and refuses `REGISTRATION_REQUIRED`, or `PERSON_REQUIRED` where nobody can be asked; the ED's runtime holds that turn's answer and runs the frontdesk's `registration_result` as a turn in the person's conversation; SY.frontdesk.gov asks one question by the ED's own mailbox, registers with the confirmed name, ends registered or not, one case per person with the EDs that asked; the IO skeleton hears the frontdesk's word. The old chat by name and email removed. No stored data converts; the Cloud contract gains the section's lines | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files; the gate's three paths by mail (registered, declined, a mail to another ED), `register_human` as before. First attempt stopped at VM 102's snapshot (B-31), nothing installed then | snapshots `pre-0-1-228` (100, 101: 02:14Z; 102, 103: 05:06Z, each on 0.1.227), or `apt install fluxbee=0.1.227` + the installation's update |
 | **0.1.227** | 2026-12-22 | `4fd9b76c` | motherbee + spokes (core): A-517's stage 1, the status and the rule: SY.identity's status `registering` and its two messages (`ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION`, the frontdesk's alone); the system policy's case and the router asking it for a message an IO node sends that names its node (one ILK read in place, a line on its reads every ten minutes); the IO skeleton sending for the frontdesk, known by its fixed name, only an answer to a person it is registering. Riding: the notice's dispatch line that claims no outcome (A-544). Nothing shows before stage 2: nobody is `registering`. No package changes, nothing stored converts; the Cloud contract gains one line | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files, the six IOs of pruebas' EDs `connected` on the new skeleton; the installed binaries hold the new texts (none on 0.1.226); a node that is not the frontdesk is refused both messages by their own answers; the router's reads on worker1: 21 in ten minutes, mean 188 µs, longest 462 µs. NOT seen live, by what stage 1 is: the divert, identity's two writes, the IO's leave and its wait. Found: a hive's orchestrator restarts itself in a core update while it relaunches its nodes, and the one in hand stays down until the new process reaches it (A-547, low; Laura Sur's conscious, about 10 s) | the snapshots `pre-0-1-227` (each machine at 0.1.226, on fb-pve0012) |
@@ -239,6 +240,73 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.230 — A-550: the fuse between EDs stops cutting; a matter's count is a fact the model reads, and the structure's rule is in the ED's place
+
+- **Date:** 2026-12-24 (2026-12-24 18:43Z; 15:43 ART) · **Previous version:** 0.1.229 · **Commit:** `b4bf6417`
+  (the code is `67dd4fc2` and `995429a3`, branch `coa/a550-count-as-fact`, joined by fast-forward; notes
+  commits on it).
+- **Scope:** motherbee and the three spokes (core). The AI SDK (`cases.rs`, `cases_tools.rs`, `between_eds.rs`,
+  `org_chart.rs`, `no_answer.rs`) and `ai.generic` (every AI node). No package changes; no order of Cloud's
+  changes; identity untouched (`ED_WITHOUT_BOSS` stays).
+- **Why:** FINDINGS A-550. The fuse was a count in code that cut an exchange between two EDs at 20 messages of
+  one matter, in silence on two of its three paths. The operator's decisions, one point at a time
+  (2026-12-24): it stops cutting and its count is a fact the model reads from the matter's 6th message, with
+  the date of its first; one place with the pace, no new block, no duplicated data; *"alguien en la estructura
+  cierra la desicion … una capa no se mete con la otra... nada de opiniones ni comentarios en el mensaje"*:
+  the alert carries the fact alone, and the rule of going up is one sentence in the block of the ED's place;
+  identity's rule stays; the count is the matter's total. Their word on this install, with the control
+  running: *"cuanto termine, si no hay problemas avanza con la instalacion"*.
+- **What changed:**
+  - **The cases tools** (`case_write`, `case_tell`, `case_pass`) send to another ED past any count; the error
+    `fuse` is gone. On a turn not born of another ED's message their result says the matter's count ("So far:
+    N messages between EDs on this matter since <date>.").
+  - **ai.generic:** an answer to another ED goes and an arrival from one runs, whatever the count; the
+    paragraph after the recent turns is "This exchange so far: <the matter's count>; <the pace>. Who writes to
+    you now is …", the facts that apply and no word of what to do (0.1.229's rule left the pace's line).
+  - **An ED's place:** next to its boss, "A matter of yours that you cannot move forward goes up to your
+    boss, who decides (case_write by their name). Stopping an exchange does not close a matter."; with nobody
+    filled above, "What reaches you, you decide."
+  - **The cases file** is shape 4: `between_eds_count` (root, count, the first message's time, the last's),
+    made new; `case_fuse` dropped with its counts. Nothing migrated.
+- **What it does to what was there:** every matter's count starts again at its next message between EDs. An
+  ED that holds no position still reads "you cannot decide it" (FINDINGS A-551, to talk).
+- **Verified before:** GitHub CI green on `995429a3` (rust-tests 6.0 min: fmt, clippy with warnings denied
+  and the tests of both workspaces; the two guards). `fb-check` on the build box did not run for this
+  release.
+- **The control, on 0.1.229** (18:09:58Z to 18:33Z, `a550_gate.py healthy`): Marta asks Tania Acuerdo for
+  twelve small purchases one by one; each is a consult to Laura Gate by the internal path. Ten went (the
+  matter's count 20 at both EDs); the eleventh's `case_write` and the twelfth's `case_tell` were refused by
+  the fuse, and Tania told Marta the system limits the messages between assistants on one matter.
+- **Build:** 18:29:02Z to 18:41:46Z, 12 min 44 s (0.1.229: 18 min 17 s); published 18:42Z in 7 s (the repo
+  dropped 0.1.220, `dist/` dropped 0.1.229's .deb).
+- **The deploy:** `ops deploy 0.1.230 --snapshot pre-0-1-230 --drop pre-0-1-229`, 18:43:12Z to 18:46:34Z,
+  201 s in all (0.1.229: 199 s), after `ops disks` (four answers, 2.3 s to 3.4 s) and `ops health` (clean
+  since the motherbee's start at 18:01Z): the snapshots 42.3 s (the four VMs new, each `pre-0-1-229` dropped),
+  apt install on the motherbee 75.6 s (55.3), the motherbee's admin on the version 25.2 s (26.5), the spokes
+  answering 10.1 s (10.6), `update_installation` answered in 10.1 s (partial, `upd-1798137947507`), then:
+  the motherbee on target at +4.3 s, ingress1 and egress1 +22.2 s, worker1 +31.1 s (37.1). Core
+  `84115133f3d9be12`.
+- **The slow phases, named:** apt install on the motherbee, 20.3 s more than in 0.1.229 (why is not
+  read; the machine had been started 42 minutes before, after B-30's stop); worker1 again the last hive (20.7 s by its own
+  record, restarts from +11.9 s to +15.1 s): A-547, a fourth time. Nothing off the normal in the run: no
+  refusal, no hang, no retry.
+- **After it:** the four hives on 0.1.230 (`84115133f3d9be12`), `failed=0` and no denial or drop on each at
+  the deploy's end; the edge's certificate and the web exposure as before. Each VM's one snapshot is
+  `pre-0-1-230`.
+- **The standing EDs (9 PASS and their files):** before (18:42Z) their five nodes on 0.1.229; a mail sent to
+  each during the deploy (18:44:17Z) answered once; after, the five on 0.1.230 with new processes (18:46:07Z
+  to 18:46:10Z), each mailbox `connected`; a new mail answered in 7.1 s by Pedro Prueba and in 14.3 s by
+  Laura Buzon; the PDF and the sheet asked of Pedro Prueba attached.
+- **The smoke (24 PASS, 0 FAIL, `r220_gate.py nodes stopped records`),** 18:49Z.
+- **The installed binaries** (`a550_texts.sh`, counted on worker1 at 18:50Z, never run): "This exchange so
+  far", "messages between EDs on this matter since", "Stopping an exchange does not close a matter" and
+  "What reaches you, you decide", one line each in `ai.generic` 0.1.230; "This conversation's pace" and the
+  fuse's "past the bound of its", no line.
+- **The gate (`a550_gate.py`, then `a549_gate.py`, tenant pruebas, from 18:50Z):** GATE-RESULT
+- **Rollback:** the snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` and
+  the installation's update. Nothing stored converts either way: 0.1.229 reads a cases file of shape 4 as it
+  is and makes its own `case_fuse` again, empty.
 
 ## 0.1.229 — A-549's stage 1: the conversation's pace is a fact the model reads, and the mail node's loop bound is gone
 
