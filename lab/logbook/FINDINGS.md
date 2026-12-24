@@ -1384,6 +1384,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-550 🟡 [ai.generic, between EDs] to talk — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
+
+**Put by the operator, 2026-12-24** (as A-549's stage 1 went to its install, told that the fuse was not touched): *"recordemos el tema entre eds porque funcionaría mejor algo así que estamos haciendo ahora"*.
+
+- **What is there (read in the code):** between EDs of one legal entity, on the internal path, each ED counts the messages of each root in its `cases.db` (`case_fuse`); past 20 (`BETWEEN_EDS_FUSE`, crates/fluxbee_ai_sdk/src/between_eds.rs) a send is refused to the model with *"Too many messages between EDs went on this matter: nothing was sent. Escalate to your boss."* (`FUSE_MEANING`, cases_tools.rs). Decided in layer 3 (docs/digital-executive-v1-layer-3.md §7; the operator: *"si al modelo se le da la receta del corte no veo porque no lo haga"*, then *"si, con fusible"*).
+- **What A-549 brought:** SY.cognition counts every communication's pace, between EDs too, and the ED's model reads it with what to make of it; on the internal path the line says the other end is another agent. So the fact the fuse counts is already in front of the model there.
+- **To talk, after A-549's gate is read** (its scenario of two EDs by mail says how well the model cuts): whether the fuse goes, stays as a last net, or changes (a higher count, or the refusal turned into one more fact). The operator's direction: something like A-549's way. Nothing coded.
+
 ### A-549 🟡 [io.email.imap, the loop bound] to talk — A person who writes fast is cut by the loop bound: their mail is kept, never run, and nobody is told
 
 **Seen live on 0.1.228, 2026-12-23 18:39Z to 18:46Z, in the operator's own test** (their question: an ED was asked for a quote to present as a web page, and nothing came). An ED of their test tenant (`ed7lu5girs`), by its system mailbox, one thread, one person writing every minute or so:
@@ -1470,7 +1478,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     seventh and eighth (00:08:06Z, 00:09:08Z, 00:10:10Z) were kept by `loop_bound`, neither run nor
     answered, one INFO line each. That is the "before". (A first try at 23:52Z sent nothing: the Mac's
     VPN was down; the operator brought it back.)
-  - **Stage 1 as built (branch `coa/a549-pace`, 2026-12-24; not installed):**
+  - **The install decided 2026-12-24 (the operator: *"Si, y recordemos el tema entre eds porque
+    funcionaría mejor algo así que estamos haciendo ahora"*):** stage 1 goes to 8.x as release 0.1.229,
+    with its gate. GitHub CI green on `dfad8c28` (rust-tests 5.2 min, go-tests, the two guards).
+  - **Stage 1 as built (branch `coa/a549-pace`, 2026-12-24):**
     - **The fact.** `MemoryPackage.pace` (`MemoryPace {since, last, turns, answers}`; the package's
       version goes 5 → 6; Go SDK too). SY.cognition's intake counts it as it takes each turn
       (`count_into_pace`): a communication's turns in a row with less than 10 minutes between one and
@@ -1490,10 +1501,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
       the `loop_bound` notice are deleted, with the IMAP node's count on its sends. No count in code
       cuts a conversation by mail. The AI runtime keeps its rule: a notice of a kind it does not know
       is kept and not run.
-    - **Not touched, and to say to the operator:** the fuse between EDs of one legal entity on the
-      internal path (20 messages per root, `BETWEEN_EDS_FUSE`, layer 3 §7, decided *"si, con fusible"*).
-      It refuses the send to the model with *"escalate to your boss"*; it is a count in code, so
-      whether *"sin limites rigidos"* reaches it is the operator's call.
+    - **Not touched:** the fuse between EDs of one legal entity on the internal path (20 messages per
+      root, `BETWEEN_EDS_FUSE`, layer 3 §7, decided *"si, con fusible"*). Said to the operator; their
+      answer made it A-550 (to talk after this gate).
     - **Docs:** cognition's reference (§3.4 "The pace", §7), io-email-imap-v1 §8, and the docs that
       named the bound.
     - **The gate's tool** (`a549_gate.py`): `person`, `repeat`, `clarify`, `birth` (its own ED, Tania
