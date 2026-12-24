@@ -1286,7 +1286,9 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **Spam and machines:** the IO reads the inbox only, and the server's filter sends spam to Junk.
     A mail with a machine's mark (`Auto-Submitted`, `Precedence: bulk|junk|list`, `List-Id`, an
     empty sender) reaches the ED marked, and the ED never answers it; a bounce of the ED's own mail
-    tells the ED that its mail did not arrive. The loop bound covers machines that mark nothing.
+    tells the ED that its mail did not arrive. The loop bound covers machines that mark nothing
+    (until 0.1.228; it is gone since 0.1.229, FINDINGS A-549: the ED's model reads the conversation's
+    pace and decides).
 - **Waiting:** the operator's calls on the renewal and on a copy that does not answer.
 
 ## 50. Notes, 2026-11-28 (later): a copy gives context, the ED's own memory, and the OAuth login in the vault
@@ -1454,7 +1456,8 @@ Options (b), a label over several agents, and (c), one node that does everything
 
 - **The copies (the operator):** the ED only notes. A mail it was only copied on, a machine's mail
   and a bounce run its model, so it notes what matters, and what it writes as an answer goes to no
-  one. A mail past the loop bound never runs it, and answering a copy waits until it is seen in use.
+  one. A mail past the loop bound never runs it (until 0.1.228; the bound is gone, FINDINGS
+  A-549), and answering a copy waits until it is seen in use.
   For a confirmed ED's conscious this replaces stage 4's §4, where a notice is neither run nor
   answered.
 - **One release (the operator):** the memory and the copies, both in the AI SDK and ai.generic, with

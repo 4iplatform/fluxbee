@@ -12012,6 +12012,7 @@ mod tests {
                 feelings: Vec::new(),
                 news: Vec::new(),
                 turns: Vec::new(),
+                pace: None,
                 truncated: None,
             });
             serde_json::to_vec(&msg).unwrap()
@@ -12428,6 +12429,7 @@ mod tests {
             feelings: Vec::new(),
             news: Vec::new(),
             turns,
+            pace: None,
             truncated: None,
         };
         let mut writer =
@@ -12515,6 +12517,7 @@ mod tests {
             feelings: Vec::new(),
             news: Vec::new(),
             turns: Vec::new(),
+            pace: None,
             truncated: None,
         };
         let entry = |thread: &str, node: &str, label: &str| crate::shm::MemoryShmThreadEntry {
@@ -16322,6 +16325,7 @@ mod tests {
             feelings: Vec::new(),
             news: Vec::new(),
             turns: Vec::new(),
+            pace: None,
             truncated: None,
         };
         let fresh_package = fluxbee_sdk::protocol::MemoryPackage {
@@ -16339,6 +16343,7 @@ mod tests {
             feelings: Vec::new(),
             news: Vec::new(),
             turns: Vec::new(),
+            pace: None,
             truncated: None,
         };
 

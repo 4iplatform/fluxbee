@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
-use io_email::{Addr, Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams, ReplyParams};
+use io_email::{Addr, Answer, Built, Ed, Forwarded, Mail, NewMail, NewParams, ReplyParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
@@ -54,8 +54,6 @@ pub(crate) struct Inner {
     listen: Mutex<Option<Listen>>,
     /// Which conversation each mail is in (docs/io/io-email-threads-v1.md).
     pub index: Index,
-    /// The answers sent, for `loop_bound` (§8).
-    pub loops: Mutex<Loops>,
     /// The server refused the login, on IMAP or SMTP: nothing logs in again in this instance,
     /// which waits for a new credential (A-441).
     refused: Mutex<Option<String>>,
@@ -102,7 +100,6 @@ impl Channel for Mailbox {
                 trust,
                 listen: Mutex::new(None),
                 index: Index::open(dir),
-                loops: Mutex::new(Loops::new()),
                 refused: Mutex::new(None),
                 halt,
                 smtp_checked: AtomicBool::new(false),
@@ -255,7 +252,6 @@ impl Inner {
         }
         match sent {
             Ok(refused) => {
-                lock(&self.loops).answered(&key, &out.reply.address, std::time::Instant::now());
                 self.tell_refused(&key, &built, refused);
                 self.keep_copy(side, built.raw);
                 Sent::Done(Some(built.message_id))

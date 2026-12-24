@@ -137,6 +137,12 @@ impl TurnAnswer {
             .clone()
     }
 
+    /// Whether the model may leave this turn's message unanswered (`no_answer`): its answer goes
+    /// to whoever wrote, a person or another ED, and no one else waits for it.
+    pub fn may_be_left_out(&self) -> bool {
+        self.goes == Goes::ToThePerson
+    }
+
     /// Whether the turn can end with nothing to send.
     pub fn may_be_none(&self) -> bool {
         self.goes == Goes::Nowhere || self.left_out().is_some() || self.held_for_registration()
@@ -168,9 +174,11 @@ impl AgentTool for NoAnswerTool {
             summary: "Leave this message unanswered: nothing is sent to anyone.".to_string(),
             when_to_use:
                 "When it needs no answer from you: a thank-you or an acknowledgement that \
-                closes the matter, a message that asks for no answer, or one that others got too \
-                and is theirs to deal with. Do and note first what it leaves for you. Never write \
-                that you are not answering: what you write is sent."
+                closes the matter, a message that asks for no answer, one that others got too and \
+                is theirs to deal with, or one more message of an exchange that repeats itself or \
+                makes no progress, when the conversation's pace is shown to you. Do and note \
+                first what it leaves for you. Never write that you are not answering: what you \
+                write is sent."
                     .to_string(),
             limits: [
                 "Written to you alone about something that is not yours to deal with: do not call \

@@ -461,7 +461,7 @@ SY.identity does not hold (not told apart).
       "thread_id": "…",
       "agent_ilk": "ilk:<uuid>",
       "agent_node": "AI.sales@worker1",
-      "package": { "package_version": 5, "thread_id": "…" }
+      "package": { "package_version": 6, "thread_id": "…" }
     }
   ]
 }

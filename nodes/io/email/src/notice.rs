@@ -1,34 +1,25 @@
 //! The notices (§8): a mail the ED keeps and does not answer, in the shapes ai.generic reads
 //! (`notice_prompt_block`): `{"kind": …, "detail": {…}}`, serialized.
 
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
-
 use serde::Serialize;
 
 use crate::address::is_ed;
 use crate::ids::is_own;
 use crate::read::{Mail, Report};
 
-/// The answers to one address in one thread that bound a loop (§8).
-pub const LOOP_ANSWERS: usize = 5;
-
-/// Within this many minutes.
-pub const LOOP_MINUTES: u64 = 10;
-
 /// The bytes a bounce's recipients may take, so the notice fits the skeleton's 8 KiB of an IO's
 /// own data with room to spare. The AI names 10 and counts the rest.
 const BOUNCE_RECIPIENTS_MAX_BYTES: usize = 6 * 1024;
 
 /// A mail the ED keeps and does not answer, one per mail, the first that applies of bounce,
-/// machine, copy and loop_bound (§8).
+/// machine and copy (§8). No count makes a mail a notice: how fast a conversation goes is a fact
+/// SY.cognition counts and the ED's model reads (FINDINGS A-549).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum Notice {
     Bounce(Bounce),
     Machine(Machine),
     Copy(Copied),
-    LoopBound(LoopBound),
 }
 
 /// A mail that did not reach someone.
@@ -84,14 +75,6 @@ pub enum Place {
     BccOrList,
 }
 
-/// One more mail of an address the ED answered 5 times in the thread within 10 minutes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LoopBound {
-    pub address: String,
-    pub answers: usize,
-    pub minutes: u64,
-}
-
 impl Notice {
     /// A delivery report's bounce, its recipients cut so the notice fits.
     pub fn bounce(report: &Report) -> Self {
@@ -122,8 +105,7 @@ impl Notice {
     }
 
     /// Whether the mail it marks may still be answered: a copy keeps its reply, so a task the ED
-    /// sets from it can write in the thread later; a bounce, a machine's mail and a loop's do not
-    /// (§8).
+    /// sets from it can write in the thread later; a bounce and a machine's mail do not (§8).
     pub fn answerable(&self) -> bool {
         matches!(self, Self::Copy(_))
     }
@@ -131,7 +113,7 @@ impl Notice {
 
 impl Mail {
     /// Its notice, the first that applies of bounce, machine and copy (§8); none for a mail the ED
-    /// answers. `loop_bound`, the last, is [`Loops::bound`]'s, asked when this answers none.
+    /// answers.
     pub fn notice(&self, ed: &str) -> Option<Notice> {
         if let Some(report) = &self.report {
             return Some(Notice::bounce(report));
@@ -186,83 +168,9 @@ impl Mail {
     }
 }
 
-/// The ED's answers of the last 10 minutes, by thread and the address answered, in memory (§8):
-/// 5 in 10 minutes is abnormal in mail and normal in a chat, so the bound is the mail's.
-#[derive(Debug, Default)]
-pub struct Loops {
-    answers: HashMap<(String, String), Vec<Instant>>,
-}
-
-impl Loops {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// An answer sent (the skeleton's `Sent::Done`) in `thread` to `address`, the reply's.
-    pub fn answered(&mut self, thread: &str, address: &str, now: Instant) {
-        self.forget(now);
-        self.answers
-            .entry((thread.to_string(), address.trim().to_lowercase()))
-            .or_default()
-            .push(now);
-    }
-
-    /// `loop_bound` for a mail in `thread` whose answer goes to `address` (its reply address), when
-    /// the ED answered that address there 5 times within the last 10 minutes.
-    pub fn bound(&mut self, thread: &str, address: &str, now: Instant) -> Option<Notice> {
-        self.forget(now);
-        let address = address.trim().to_lowercase();
-        let answers = self
-            .answers
-            .get(&(thread.to_string(), address.clone()))
-            .map_or(0, Vec::len);
-        (answers >= LOOP_ANSWERS).then_some(Notice::LoopBound(LoopBound {
-            address,
-            answers,
-            minutes: LOOP_MINUTES,
-        }))
-    }
-
-    fn forget(&mut self, now: Instant) {
-        let window = Duration::from_secs(LOOP_MINUTES * 60);
-        self.answers.retain(|_, times| {
-            times.retain(|time| now.saturating_duration_since(*time) < window);
-            !times.is_empty()
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_loop_bound_comes_at_the_sixth_mail_within_ten_minutes() {
-        let mut loops = Loops::new();
-        let start = Instant::now();
-        for n in 0..4 {
-            loops.answered("t1", "Bot@X.example", start + Duration::from_secs(n * 60));
-        }
-        let at = start + Duration::from_secs(300);
-        assert_eq!(loops.bound("t1", "bot@x.example", at), None);
-        loops.answered("t1", "bot@x.example", at);
-        assert_eq!(
-            loops.bound("t1", "bot@x.example", at),
-            Some(Notice::LoopBound(LoopBound {
-                address: "bot@x.example".to_string(),
-                answers: 5,
-                minutes: 10,
-            }))
-        );
-        // Another thread or another address is its own count.
-        assert_eq!(loops.bound("t2", "bot@x.example", at), None);
-        assert_eq!(loops.bound("t1", "ana@x.example", at), None);
-        // Ten minutes after the first answer, it has 4 again.
-        assert_eq!(
-            loops.bound("t1", "bot@x.example", start + Duration::from_secs(600)),
-            None
-        );
-    }
 
     #[test]
     fn a_bounces_recipients_are_cut_to_fit() {

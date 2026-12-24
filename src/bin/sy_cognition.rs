@@ -24,10 +24,10 @@ use fluxbee_sdk::message_trace;
 use fluxbee_sdk::message_writer::{self, IlkFacts};
 use fluxbee_sdk::payload::TextV1Payload;
 use fluxbee_sdk::protocol::{
-    is_system_kind, Destination, FeelingSummary, MemoryContextSummary, MemoryPackage,
+    is_system_kind, Destination, FeelingSummary, MemoryContextSummary, MemoryPace, MemoryPackage,
     MemoryPackageTruncated, MemoryReasonSummary, MemorySummary, MemoryTurn, MemoryTurnChoice,
     MemoryTurnDirection, MemoryTurnParty, Message, Meta, NewsSummary, Routing,
-    VaultSecretChangedPayload, VaultSecretInterest, MEMORY_PACKAGE_VERSION,
+    VaultSecretChangedPayload, VaultSecretInterest, MEMORY_PACE_PAUSE_SECS, MEMORY_PACKAGE_VERSION,
     MSG_VAULT_SECRET_CHANGED, SYSTEM_KIND,
 };
 use fluxbee_sdk::stream::{
@@ -513,6 +513,9 @@ struct ThreadCognitionState {
     turns: Vec<HeldTurn>,
     /// The keys of its last turns (`turn_key`), so one message copied twice is one turn.
     turn_keys: Vec<String>,
+    /// Its pace (`count_into_pace`): its turns in a row with no pause between them, which reach
+    /// further back than its last turns. The intake's.
+    pace: Option<MemoryPace>,
 }
 
 /// A turn as its communication holds it (docs/reference/cognition.md §3.4): the turn its package
@@ -2169,6 +2172,7 @@ fn hold_recent_turns(
         held.src_ilk = recent.src_ilk;
         held.dst_ilk = recent.dst_ilk;
         held.ich = recent.ich;
+        count_into_pace(&mut held.pace, &recent.turn);
         push_recent_turn(
             &mut held.turns,
             HeldTurn {
@@ -2314,6 +2318,7 @@ fn refuse_turn(held: &mut ThreadCognitionState, request: &str) -> Option<Refused
     if !dropped.key.is_empty() {
         held.turn_keys.retain(|key| *key != dropped.key);
     }
+    discount_from_pace(&mut held.pace, &dropped.turn);
     Some(RefusedTurn::Dropped { requests })
 }
 
@@ -2392,6 +2397,68 @@ fn relayed_too(turns: &mut [HeldTurn], relay: &RecentTurn) -> bool {
         to_via,
     });
     true
+}
+
+/// Counts a turn the intake holds into its communication's pace (FINDINGS A-549): its turns in a
+/// row with less than `MEMORY_PACE_PAUSE_SECS` between one and the next. A turn that comes after a
+/// longer pause starts the count again. It is a fact for the agent, which reads it with its last
+/// turns and decides what to make of it: nothing here stops a communication.
+fn count_into_pace(pace: &mut Option<MemoryPace>, turn: &MemoryTurn) {
+    let Some(at) = parse_rfc3339_epoch_ms(&turn.ts) else {
+        return;
+    };
+    let answers = u32::from(turn.direction == MemoryTurnDirection::Out);
+    let pause_ms = i64::try_from(MEMORY_PACE_PAUSE_SECS.saturating_mul(1_000)).unwrap_or(i64::MAX);
+    let goes_on = pace.as_ref().is_some_and(|held| {
+        parse_rfc3339_epoch_ms(&held.last).is_some_and(|last| at.saturating_sub(last) < pause_ms)
+    });
+    if !goes_on {
+        *pace = Some(MemoryPace {
+            since: turn.ts.clone(),
+            last: turn.ts.clone(),
+            turns: 1,
+            answers,
+        });
+        return;
+    }
+    let Some(held) = pace.as_mut() else {
+        return;
+    };
+    held.turns = held.turns.saturating_add(1);
+    held.answers = held.answers.saturating_add(answers);
+    // Two routers' clocks, or a batch sent late, can bring a turn before the last one taken.
+    if parse_rfc3339_epoch_ms(&held.last).is_some_and(|last| at > last) {
+        held.last = turn.ts.clone();
+    }
+    if parse_rfc3339_epoch_ms(&held.since).is_some_and(|since| at < since) {
+        held.since = turn.ts.clone();
+    }
+}
+
+/// Takes a turn its agent refused out of its communication's pace, as it leaves its last turns
+/// (`refuse_turn`), when the run that counted it is the one still held.
+fn discount_from_pace(pace: &mut Option<MemoryPace>, dropped: &MemoryTurn) {
+    let Some(held) = pace.as_mut() else {
+        return;
+    };
+    let counted = match (
+        parse_rfc3339_epoch_ms(&dropped.ts),
+        parse_rfc3339_epoch_ms(&held.since),
+    ) {
+        (Some(at), Some(since)) => at >= since,
+        _ => false,
+    };
+    if !counted {
+        return;
+    }
+    held.turns = held.turns.saturating_sub(1);
+    if dropped.direction == MemoryTurnDirection::Out {
+        held.answers = held.answers.saturating_sub(1);
+    }
+    let none_left = held.turns == 0;
+    if none_left {
+        *pace = None;
+    }
 }
 
 /// Adds a turn to a communication's last turns, in the order they were taken, unless they hold it
@@ -2481,6 +2548,7 @@ fn write_back_turn(
         updated.src_ilk = held.src_ilk.take();
         updated.dst_ilk = held.dst_ilk.take();
         updated.ich = held.ich.take();
+        updated.pace = held.pace.take();
     }
     threads.insert(key.clone(), updated);
 }
@@ -4399,6 +4467,7 @@ fn build_memory_package_for_thread(
             .iter()
             .map(|held| held.turn.clone())
             .collect(),
+        pace: thread_state.pace.clone(),
         truncated: if dropped_contexts == 0
             && dropped_reasons == 0
             && dropped_memories == 0
@@ -10103,6 +10172,130 @@ mod tests {
         assert!(
             recent_turn_of(&no_text, TEST_AGENT_NODE, TEST_AGENT, 0, TEST_TS, no_facts).is_none()
         );
+    }
+
+    /// A communication's pace counts its turns in a row, the agent's answers among them, reaches
+    /// past its last 20 turns, and starts again after a pause (FINDINGS A-549). Its package
+    /// carries it.
+    #[test]
+    fn a_pace_counts_the_turns_in_a_row_and_starts_again_after_a_pause() {
+        let store = test_store();
+        let mut threads = HashMap::new();
+        let mut recent = Vec::new();
+        for n in 0..30u64 {
+            let said = if n % 2 == 0 {
+                person_says(&format!("question {n}"))
+            } else {
+                agent_says(&format!("answer {n}"))
+            };
+            recent.push(taken(&said, TEST_TS + n * 20_000));
+        }
+        let first = recent[0].turn.ts.clone();
+        let last = recent[29].turn.ts.clone();
+        hold(&mut threads, &store, recent);
+        let held = &threads[&key(TEST_THREAD)];
+        assert_eq!(held.turns.len(), COGNITION_RECENT_TURNS);
+        assert_eq!(
+            held.pace,
+            Some(MemoryPace {
+                since: first,
+                last,
+                turns: 30,
+                answers: 15,
+            })
+        );
+        let package = build_memory_package_for_thread(TEST_THREAD, held, (Vec::new(), 0));
+        assert_eq!(package.pace, held.pace);
+
+        // Less than the pause after the last turn: the run goes on.
+        let pause_ms = MEMORY_PACE_PAUSE_SECS * 1_000;
+        let within = taken(
+            &person_says("one more"),
+            TEST_TS + 29 * 20_000 + pause_ms - 1,
+        );
+        hold(&mut threads, &store, vec![within]);
+        let pace = threads[&key(TEST_THREAD)].pace.clone().expect("a pace");
+        assert_eq!((pace.turns, pace.answers), (31, 15));
+
+        // A pause after it: the next turn starts the count again.
+        let later = taken(
+            &person_says("the next morning"),
+            TEST_TS + 29 * 20_000 + 2 * pause_ms,
+        );
+        let at = later.turn.ts.clone();
+        hold(&mut threads, &store, vec![later]);
+        assert_eq!(
+            threads[&key(TEST_THREAD)].pace,
+            Some(MemoryPace {
+                since: at.clone(),
+                last: at,
+                turns: 1,
+                answers: 0,
+            })
+        );
+    }
+
+    /// One message held twice is one turn of the pace, and a turn its agent refused leaves it.
+    #[test]
+    fn a_pace_counts_a_turn_once_and_not_one_its_agent_refused() {
+        let store = test_store();
+        let mut threads = HashMap::new();
+        let question = person_says("Is my invoice ready?");
+        hold(
+            &mut threads,
+            &store,
+            vec![taken(&question, TEST_TS), taken(&question, TEST_TS)],
+        );
+        let pace = threads[&key(TEST_THREAD)].pace.clone().expect("a pace");
+        assert_eq!((pace.turns, pace.answers), (1, 0));
+
+        let other = person_says("And my receipt?");
+        hold(&mut threads, &store, vec![taken(&other, TEST_TS + 5_000)]);
+        let touched = hold_recent_turns(
+            &mut threads,
+            &store,
+            &mut Takes::default(),
+            &mut Refusals::default(),
+            vec![Intake::Refusal(Refusal {
+                key: key(TEST_THREAD),
+                request: request_of(&other),
+                trace_id: other.routing.trace_id.clone(),
+            })],
+            &mut StoreLoads::default(),
+            &mut IntakeTally::default(),
+        );
+        assert_eq!(touched, [key(TEST_THREAD)]);
+        let pace = threads[&key(TEST_THREAD)].pace.clone().expect("a pace");
+        assert_eq!((pace.turns, pace.answers), (1, 0));
+    }
+
+    /// The worker's copy of a communication goes back with the pace the intake counted meanwhile.
+    #[test]
+    fn the_workers_copy_keeps_the_pace_the_intake_counted() {
+        let store = test_store();
+        let mut threads = HashMap::new();
+        hold(
+            &mut threads,
+            &store,
+            vec![taken(&person_says("hello"), TEST_TS)],
+        );
+        let worker = threads[&key(TEST_THREAD)].clone();
+        hold(
+            &mut threads,
+            &store,
+            vec![taken(
+                &agent_says("hello, how can I help?"),
+                TEST_TS + 4_000,
+            )],
+        );
+        write_back_turn(
+            &mut threads,
+            &key(TEST_THREAD),
+            worker,
+            &Refusals::default(),
+        );
+        let pace = threads[&key(TEST_THREAD)].pace.clone().expect("a pace");
+        assert_eq!((pace.turns, pace.answers), (2, 1));
     }
 
     /// Text of more bytes a character keeps fewer turns: they stay under the bytes a package may

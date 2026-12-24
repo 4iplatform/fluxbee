@@ -291,6 +291,7 @@ What every mail node shares, whatever carries the mail (docs/io/io-node-scheme-v
   (`multipart/report`) is a bounce.
 - **The loop bound:** after 5 answers to one address in one thread within 10 minutes, that
   address's next mails in the thread reach the ED as a notice. It counts in memory only.
+  (It is gone since 0.1.229, FINDINGS A-549.)
 - **A reply built:** recipients, threading headers, subject, the previous mail quoted below, and
   text plus HTML made from the ED's markdown.
 
@@ -335,8 +336,8 @@ A text/v1 message from the IO to its `dst_node`, with `meta.thread_id`, `src_ilk
 }
 ```
 
-`notice` is `{"kind": "copy" | "machine" | "bounce" | "loop_bound", "detail": …}` for a mail the
-ED is not to answer (§4).
+`notice` is `{"kind": "copy" | "machine" | "bounce", "detail": …}` for a mail the ED is not to
+answer (§4). Until 0.1.228 there was a fourth kind, `loop_bound` (gone since 0.1.229, FINDINGS A-549).
 
 ### 3.5 The reply
 
@@ -353,8 +354,8 @@ It then sends the mail and keeps its copy in Sent.
 
 ## 4. The AI side (4B)
 
-A message with `meta.context.io.notice` (an object whose `kind` is `copy`, `machine`, `bounce` or
-`loop_bound`, with an optional `detail`) is delivered, kept by cognition (the router's copy at
+A message with `meta.context.io.notice` (an object whose `kind` is `copy`, `machine` or `bounce`,
+with an optional `detail`) is delivered, kept by cognition (the router's copy at
 delivery), and never answered. This lives in the AI SDK's runtime, checked after a tap's copy and
 before a capability result's screening, for every AI node and every IO. The runtime logs each
 notice with its kind.
@@ -364,7 +365,8 @@ notice with its kind.
   ([the ED's memory](digital-executive-v1-memory.md) §7, since that release): the turn takes a
   worker or waits in the queue like any turn (with the queue full it is dropped, never answered
   `ai_runtime_busy`), its blocks say which notice it is, and the runtime drops its answer.
-- **A `loop_bound` never runs the model,** nor does a kind the runtime does not know.
+- **A kind the runtime does not know never runs the model.** Until 0.1.228 `loop_bound` was
+  kept the same way; no IO node sends it now (FINDINGS A-549).
 - **Every other node, and a conscious whose ED is not confirmed yet,** runs none of them: no model
   is spent, and the agent finds them in its thread's history when someone later asks it there.
 
@@ -516,6 +518,7 @@ notice with its kind.
 4. **An ED takes no channel in a tenant's scope** (§1.2): an IO that does not work for it is
    refused.
 5. **The loop bound's numbers** (§3.2): 5 answers to one address in one thread within 10 minutes.
+   (The bound is gone since 0.1.229, FINDINGS A-549.)
 6. **Office files** (Word, Excel) are not among text/v1's types today, so an attachment of theirs
    is named as skipped. Widening the types is a change of its own. (Since 0.1.191 it is the agent
    that is told, and the rest of the mail is answered: FINDINGS A-451. Since 0.1.217 a Word

@@ -187,8 +187,8 @@ was missed meanwhile (§2.4).
   as today. The ids of the mail it returns count as the nearest it names.
   The mailbox's read takes headers alone, and a report's name no mail: in an index built again it
   is a conversation of its own, which changes nothing, as no one answers it.
-- **`loop_bound`'s count and the notice of a recipient refused at the send** (v1 §10) take the
-  conversation's key from the index. The root a send computes today (the first of the answered
+- **The notice of a recipient refused at the send** (v1 §10) takes the conversation's key from
+  the index (so did `loop_bound`'s count, gone since 0.1.229, FINDINGS A-549). The root a send computes today (the first of the answered
   mail's chain) would be another once §3.1 places a mail by an id it names.
 
 ### 3.3 The history's cut

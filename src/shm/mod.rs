@@ -4412,6 +4412,7 @@ mod tests {
                         weight: 8.0,
                     }],
                     turns: Vec::new(),
+                    pace: None,
                     truncated: Some(MemoryPackageTruncated {
                         applied: false,
                         dropped_contexts: 0,
@@ -4483,6 +4484,7 @@ mod tests {
                     feelings: Vec::new(),
                     news: Vec::new(),
                     turns: Vec::new(),
+                    pace: None,
                     truncated: None,
                 },
             }],

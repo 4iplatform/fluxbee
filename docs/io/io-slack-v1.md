@@ -548,8 +548,9 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
     to answer".
   - A `copy`: the ED's turn runs and notes what matters, and nothing it writes is sent. Another ED's answer to someone
     else comes as one (`ed_answer`, nodes/io/email/src/notice.rs). A machine's mail is noted the same way (`machine`).
-  - The bound: after 5 answers to one address in one thread within 10 minutes, its next mails are kept and no model runs
-    (`loop_bound`). It is counted in io-email and not in the skeleton, since that pace is normal in a chat.
+  - No bound by a count (FINDINGS A-549, since 0.1.229): the mail node's `loop_bound` (5 answers to one address in one
+    thread within 10 minutes) is gone. SY.cognition counts each conversation's pace on every channel, Slack's too, and
+    the ED's model reads it from its 5th answer in a run and decides ([cognition](../reference/cognition.md) §3.4).
   - The EDs of one legal entity talk inside Fluxbee, never through a channel, with a fuse of 20 messages per root
     ([the ED's layer 3](../digital-executive-v1-layer-3.md), step 3). On channels of messages a problem passed goes one
     to one, "never a group" (its §6).

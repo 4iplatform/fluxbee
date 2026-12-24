@@ -20,7 +20,8 @@ channel's need enters the skeleton only as a rule said without that channel's te
 ## 1. What stays out of the skeleton
 
 - **"Not for the ED" is the email IO's alone.** A copy, a machine's mail and the loop bound come from
-  a mail's headers, so io.imap decides them, from its config with defaults, in its own talk. *"me
+  a mail's headers, so io.imap decides them, from its config with defaults, in its own talk (the loop
+  bound is gone since 0.1.229, FINDINGS A-549). *"me
   parece que es solo del nodo email"*. Nothing is dropped by default: an IO that drops a promotion
   takes away the ED's chance to judge it, *"tal vez sea útil, tal vez no"*.
   - WhatsApp and Instagram are one person with the ED's number: everything that comes is for the

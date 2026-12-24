@@ -118,7 +118,8 @@ name>/` (`NODE_FILES_ROOT`, `src/bin/sy_orchestrator.rs:203`; `node_instance_dir
     send (FINDINGS A-380);
   - `machine`: the machine's marks (`Auto-Submitted`, `Precedence`, `List-Id`…);
   - `copy`: the ED's place, `Cc`, `Bcc` or a list;
-  - `loop_bound`: past 5 answers to one address in one thread within 10 minutes.
+  - `loop_bound`: past 5 answers to one address in one thread within 10 minutes (gone since 0.1.229, FINDINGS A-549: no
+    count keeps a mail).
 - **What the runtime does with it today:** `kept_notice` (`crates/fluxbee_ai_sdk/src/runtime.rs:1682`)
   takes it to no lane (`Lanes::take`, `:947`). Cognition keeps it, since the router copied it as it
   delivered it, but no model runs and nothing answers it (stage 4 §4).
@@ -362,7 +363,9 @@ waits until it is seen in use (notes §53).
 | `bounce`: a mail of the ED's that did not arrive | kept, not run | runs, nothing sent |
 | `loop_bound`: past 5 answers in 10 minutes | kept, not run | kept, not run |
 
-- **The loop bound never runs it:** the bound is there to stop a loop.
+- **The loop bound never ran it:** the bound was there to stop a loop. It is gone since 0.1.229, FINDINGS A-549:
+  no IO node marks a mail by a count, and a conversation's pace is a fact the ED's model reads
+  ([cognition](reference/cognition.md) §3.4).
 - **Nor does a copy of a mail another ED of the ED's legal entity wrote** (decided 2026-12-22, FINDINGS
   A-530; [layer 3](digital-executive-v1-layer-3.md), step 3's build): the conscious's screen drops
   it before its turn, with an INFO line, and it stays in its conversation's history.
@@ -453,7 +456,7 @@ waits until it is seen in use (notes §53).
   - a mail with the ED in `Cc`: its model runs (the turn in the log, its tokens in `llm_usage`), what
     it notes is in `CONFIG_GET`, and no mail goes out (io.imap's log and the Sent folder);
   - a machine's mail and a bounce: the same;
-  - past the loop bound: no model run;
+  - past the loop bound: no model run (until 0.1.228; the bound is gone since 0.1.229, FINDINGS A-549);
   - a notice sent to `AI.pruebas@worker1`, no ED's conscious: no model run.
 - **A restart of the conscious:** the files kept, and the next turn shows `MEMORY.md`.
 - **An agent that is no ED's conscious** (`AI.pruebas@worker1`): no tools, no block, its

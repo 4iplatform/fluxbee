@@ -4,7 +4,7 @@
 //! no IDLE.
 
 use std::future::pending;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_channel::Receiver;
 use async_imap::types::UnsolicitedResponse;
@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use crate::arrival::{self, Place};
 use crate::imap::{self, step, Inbox, Session};
 use crate::index::{Entry, Found};
-use crate::mailbox::{lock, Inner};
+use crate::mailbox::Inner;
 
 /// IDLE's renewal (RFC 2177 asks for one within 29 minutes).
 const IDLE_RENEWAL: Duration = Duration::from_secs(10 * 60);
@@ -160,10 +160,7 @@ async fn round(
                     key: entry.root,
                     remembered: mail.carries_own(ed),
                 });
-                let arrival = {
-                    let mut loops = lock(&inner.loops);
-                    arrival::arrival(mail, ed, &id, &place, &found, &mut loops, Instant::now())
-                };
+                let arrival = arrival::arrival(mail, ed, &id, &place, &found);
                 match io.arrived(arrival).await {
                     Ok(()) => inner.index.taken(&id),
                     Err(refusal) if refusal.lasting => {

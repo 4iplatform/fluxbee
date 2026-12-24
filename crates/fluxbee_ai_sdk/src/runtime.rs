@@ -117,8 +117,7 @@ const FRONTDESK_HANDOFF: &str = "frontdesk_handoff";
 
 /// The notices that run the model of a conscious whose ED identity confirms, with nothing sent
 /// (docs/digital-executive-v1-memory.md §7): a mail the ED was only copied on, a machine's mail and
-/// a bounce, so the ED notes what matters. Any other kind, `loop_bound` among them, is kept and
-/// never run (`kept_notice`).
+/// a bounce, so the ED notes what matters. Any other kind is kept and never run (`kept_notice`).
 const NOTICES_THAT_RUN: [&str; 3] = [COPY_NOTICE, "machine", "bounce"];
 
 /// The kind of the notice of a mail the ED was only copied on.
@@ -2760,17 +2759,17 @@ pub(crate) fn running_notice_kind(msg: &Message) -> Option<String> {
 
 /// Whether `msg` is a notice the agent keeps and does not run, a `user` message an IO node marks
 /// as one its agent is not to answer (docs/digital-executive-v1-stage-4.md §3.4, §4):
-/// `meta.context.io.notice` is an object whose `kind` is a non-empty string (`copy`, `machine`,
-/// `bounce` or `loop_bound`, a mail the ED was only copied on, a machine's, a bounce, or one past
-/// the loop bound; any other kind counts too), with an optional `detail`.
+/// `meta.context.io.notice` is an object whose `kind` is a non-empty string (`copy`, `machine` or
+/// `bounce`: a mail the ED was only copied on, a machine's, a bounce; any other kind counts too),
+/// with an optional `detail`. No IO node marks a message by how many came before it: a
+/// conversation's pace is a fact the model reads (FINDINGS A-549).
 ///
 /// - **Kept** (true): every notice on a node whose ED identity does not confirm now
-///   (`ed_confirmed`), any other node among them, and on a confirmed ED's conscious a `loop_bound`
-///   (the bound is there to stop a loop) or a kind the runtime does not know. The router copied
-///   it to cognition as it delivered it, as it does every turn with a thread, so it is in its
-///   thread's history when someone asks the agent there later; the dispatch loop takes it to no
-///   lane, so no handler runs, no model is called, and nothing answers it, not even
-///   `ai_runtime_busy`. An INFO line names its kind and its thread.
+///   (`ed_confirmed`), any other node among them, and on a confirmed ED's conscious a kind the
+///   runtime does not know. The router copied it to cognition as it delivered it, as it does every
+///   turn with a thread, so it is in its thread's history when someone asks the agent there later;
+///   the dispatch loop takes it to no lane, so no handler runs, no model is called, and nothing
+///   answers it, not even `ai_runtime_busy`. An INFO line names its kind and its thread.
 /// - **Handed on** (false): a copy, a machine's mail or a bounce on a conscious whose ED identity
 ///   confirms (`NOTICES_THAT_RUN`, docs/digital-executive-v1-memory.md §7). It goes to a worker,
 ///   where the node's screen decides (`AiNode::screen`, in `process_one`): an LLM turn, so the ED
@@ -4992,10 +4991,6 @@ mod tests {
                 "bounce",
                 json!({"kind": "bounce", "detail": "550 mailbox unavailable"}),
             ),
-            (
-                "loop-bound",
-                json!({"kind": "loop_bound", "detail": {"answers": 5, "window_s": 600}}),
-            ),
             ("a-kind-of-later", json!({"kind": "auto_reply"})),
         ] {
             runtime.send(notice_turn(id, notice)).await;
@@ -5179,16 +5174,12 @@ mod tests {
         assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
     }
 
-    /// §7: the loop bound never runs the model, nor does a kind the runtime does not know, even on a
-    /// confirmed ED's conscious.
+    /// §7: a kind the runtime does not know never runs the model, even on a confirmed ED's
+    /// conscious.
     #[tokio::test(start_paused = true)]
-    async fn a_loop_bound_or_an_unknown_kind_is_kept_on_a_confirmed_ed() {
+    async fn an_unknown_kind_is_kept_on_a_confirmed_ed() {
         let mut runtime = confirmed_ed(RuntimeConfig::default());
         for (id, notice) in [
-            (
-                "loop-bound",
-                json!({"kind": "loop_bound", "detail": {"address": "bot@x.example", "answers": 5, "minutes": 10}}),
-            ),
             ("a-kind-of-later", json!({"kind": "auto_reply"})),
             ("another-case", json!({"kind": "Copy"})),
         ] {
@@ -5284,8 +5275,8 @@ mod tests {
     #[test]
     fn what_is_a_notice() {
         for ed_confirmed in [false, true] {
-            // Whatever the node, the loop bound and a kind the runtime does not know are kept.
-            for kind in ["loop_bound", "auto_reply", "Copy"] {
+            // Whatever the node, a kind the runtime does not know is kept.
+            for kind in ["auto_reply", "Copy"] {
                 assert!(
                     kept_notice(&notice_turn("kept", json!({"kind": kind})), ed_confirmed),
                     "{kind}"
@@ -5335,7 +5326,7 @@ mod tests {
             Some("bounce")
         );
         assert_eq!(
-            running_notice_kind(&notice_turn("bound", json!({"kind": "loop_bound"}))),
+            running_notice_kind(&notice_turn("unknown", json!({"kind": "auto_reply"}))),
             None
         );
         assert_eq!(running_notice_kind(&turn("plain")), None);

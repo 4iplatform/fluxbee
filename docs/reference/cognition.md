@@ -390,14 +390,31 @@ turn goes to the worker's queue (`intake_turn`, `recent_turn_of`, `take_recent_t
   text goes inline up to the frame (FINDINGS A-264's call, as before 0.1.141): with a long one the
   router cuts the package's oldest turns, or drops the package, to fit (§7). A turn the
   communication holds already (a batch sent again) is not added.
+- **The pace** (FINDINGS A-549, since 0.1.229; `count_into_pace`, `MemoryPace`): each
+  communication's turns in a row with less than 10 minutes between one and the next
+  (`MEMORY_PACE_PAUSE_SECS`), counted as the intake takes each turn, on every channel and between
+  agents too, with no model call.
+  - It keeps four values: `since` and `last` (the run's first and last turn, RFC 3339), `turns`
+    (how many, whoever wrote them) and `answers` (how many of them the agent wrote).
+  - A turn that comes 10 minutes or more after the last one starts the count again, at 1. A turn
+    the communication holds already is not counted twice, and one its agent refused leaves the
+    count as it leaves the last turns (`discount_from_pace`).
+  - It reaches further back than the last 20 turns: a run of 300 turns says 300.
+  - **It is a fact, not a bound.** Nothing here or in any IO node stops a communication by a
+    count. The AI runtime shows it to an ED's model from the agent's 5th answer in the run, with
+    whether who writes now is a person or another agent and what to make of it
+    (`pace_prompt_block` in ai.generic): the model decides whether the exchange moves forward, and
+    may leave what adds nothing unanswered (`no_answer`). It replaced the mail node's
+    `loop_bound` (5 answers in 10 minutes, a mail kept and never run), which cut a person who
+    wrote fast.
 - **A communication not held** (new, after a restart, or let go from a full region, §7): the
   intake loads it from the file, or starts it new, and adds the turn (`held_or_loaded`). When the
   file cannot be read, the turn is kept out (`store_load_failures_total`): a new one would write
   over what the file keeps. An agent's new one takes the thread's communication with no agent
   (`take_conversation`, counted in `conversations_taken_total`); when that one's row cannot be
   read, it takes nothing and starts new.
-- **Who writes what:** the intake owns the last turns and the last turn's ILKs and channel; the
-  worker owns the rest. Both change the held state and write it out in `sync_held_state`: each
+- **Who writes what:** the intake owns the last turns, the pace and the last turn's ILKs and
+  channel; the worker owns the rest. Both change the held state and write it out in `sync_held_state`: each
   communication changed is written whole to the file, then the region is rewritten, under the
   region's lock and then the state's, so neither loses the other's writes. The worker derives on a
   copy and writes it back merging the intake's turns (step 10 above).
@@ -682,7 +699,7 @@ intake batch, after every worker turn and at start (`sync_held_state`):
 **The package** (`build_memory_package_for_thread`; `MemoryPackage` in
 `crates/fluxbee_sdk/src/protocol.rs`):
 
-- `package_version` 5 (`MEMORY_PACKAGE_VERSION`) and the `thread_id`.
+- `package_version` 6 (`MEMORY_PACKAGE_VERSION`; 6 added `pace`) and the `thread_id`.
 - The dominant context and reason: the open ones with the highest weight.
 - Up to 6 open contexts and 6 open reasons, by weight.
 - Up to 6 memories by weight.
@@ -696,6 +713,8 @@ intake batch, after every worker turn and at start (`sync_held_state`):
   written. A package written before one faded shows it with its age.
 - `turns`: the last turns, oldest first, as §3.4 keeps them (`MemoryTurn`); left out when there
   are none. The message the package rides on is not among them.
+- `pace`: the communication's pace as §3.4 counts it (`MemoryPace`: `since`, `last`, `turns`,
+  `answers`); left out when no turn was counted. The message the package rides on is not in it.
 - `truncated` counts the labels, memories, feelings and news left out, when any were.
 - There is no byte budget and no summary cut beyond those counts; the turns are bounded at intake
   (48 KiB).

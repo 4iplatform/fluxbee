@@ -275,7 +275,7 @@ decided:
 They come in the shapes ai.generic reads (`notice_prompt_block`,
 nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 
-- **One per mail, the first that applies:** bounce, machine, copy, loop_bound.
+- **One per mail, the first that applies:** bounce, machine, copy.
 - **bounce:** a `multipart/report` of type `delivery-status`.
   - Its data: `{failed_recipients, action, status}` from the report. The list is cut so the notice
     fits the skeleton's 8 KiB: the AI names 10 and counts the rest, and the report's own text names
@@ -310,17 +310,22 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
       later ones answer its own (§11; FINDINGS A-474).
   - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
     to answer ventas@, ventas@ is an ED's address.
-- **loop_bound:** after 5 answers to one address in one thread within 10 minutes, that address's
-  next mails in the thread.
-  - It is counted in memory on the node's own sends (`Sent::Done`), by thread and the address
-    answered.
-  - It lives in `io-email`, not the skeleton: 5 in 10 minutes is abnormal in mail and normal in a
-    chat.
-- **Who can be answered:** bounce, machine and loop_bound carry no `reply`, so nothing goes to
-  them, not even the skeleton's notice. A copy keeps its own, so a task the ED sets from it can
-  write in the thread later.
+- **No notice by a count (FINDINGS A-549, 2026-12-23).** Until 0.1.228 a fourth notice,
+  `loop_bound`, kept the mails of an address the ED had answered 5 times in one thread within 10
+  minutes: counted here, never run, nobody told. It cut a person who wrote fast (a demo: seven
+  mails in seven minutes, the sixth lost). It is gone whole: the node counts nothing and keeps no
+  mail for how many came before it.
+  - How fast a conversation goes is a fact SY.cognition counts for every channel and the ED's
+    model reads, with what to make of it ([cognition](../reference/cognition.md), "The pace"): the
+    model decides, and no count in code cuts a conversation.
+  - What code still keeps unanswered is what a mail says of itself: a machine's marks, a bounce, a
+    copy.
+- **Who can be answered:** bounce and machine carry no `reply`, so nothing goes to them, not even
+  the skeleton's notice. A copy keeps its own, so a task the ED sets from it can write in the
+  thread later.
 - **The AI side as it is:** on a confirmed ED, a bounce, a machine's mail and a copy run the model,
-  which notes what matters and sends nothing; a loop_bound is kept and never run.
+  which notes what matters and sends nothing; a kind the runtime does not know is kept and never
+  run.
 
 ## 9. The answer (B5.1)
 

@@ -264,6 +264,7 @@ email, eso lo sabe solo el modelo"*, one or more (a quote may go by two).
   bound that never trips in normal work (20, decided with §4's points), a send is refused with *"escalate to your
   boss"*, and the log keeps it. The internal path has no mail bound (5 answers in 10 minutes,
   `nodes/io/email/src/notice.rs`), and two models with no brake spend hundreds of turns in minutes.
+  (That mail bound is gone since 0.1.229, FINDINGS A-549; the fuse stays as decided here.)
 
 ---
 

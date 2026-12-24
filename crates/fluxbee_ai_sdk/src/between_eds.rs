@@ -584,7 +584,7 @@ mod tests {
         }
         for context in [
             json!({"io": {"notice": {"kind": "bounce"}}}),
-            json!({"io": {"notice": {"kind": "loop_bound"}}}),
+            json!({"io": {"notice": {"kind": "machine"}}}),
             json!({"io": {"notice": null}}),
             json!({"io": {}}),
         ] {

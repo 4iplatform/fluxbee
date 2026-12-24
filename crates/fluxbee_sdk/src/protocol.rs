@@ -99,8 +99,13 @@ fn is_zero_u32(value: &u32) -> bool {
 
 /// The `MemoryPackage` SY.cognition writes: 3 added `turns` (2026-10-30), 4 made `episodes` a
 /// person's feelings (2026-11-05), 5 named them `feelings` and added `news`, the episodes of the
-/// communication's people (2026-11-06).
-pub const MEMORY_PACKAGE_VERSION: u32 = 5;
+/// communication's people (2026-11-06), 6 added `pace` (2026-12-23).
+pub const MEMORY_PACKAGE_VERSION: u32 = 6;
+
+/// The pause that ends a communication's pace (`MemoryPace`): turns with less than this between
+/// one and the next are one run. SY.cognition counts with it, and an agent reads a pace whose last
+/// turn is older than this as over.
+pub const MEMORY_PACE_PAUSE_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryPackage {
@@ -128,8 +133,27 @@ pub struct MemoryPackage {
     /// The message the package rides on is not among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<MemoryTurn>,
+    /// How fast the communication goes now, and for how long (FINDINGS A-549): a fact for its
+    /// agent, which decides what to make of it. Nothing cuts a communication by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<MemoryPace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<MemoryPackageTruncated>,
+}
+
+/// A communication's pace: its turns in a row with no pause of `MEMORY_PACE_PAUSE_SECS` between one
+/// and the next, as SY.cognition counted them when it took each. A communication's last 20 turns
+/// say how it goes; this says how long it has gone so, past those 20.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryPace {
+    /// When the run's first turn was taken (RFC 3339, UTC).
+    pub since: String,
+    /// When its last turn was taken.
+    pub last: String,
+    /// Its turns: what its agent received and sent.
+    pub turns: u32,
+    /// Those its agent sent.
+    pub answers: u32,
 }
 
 /// One turn of a communication: a message its agent received (`in`) or sent (`out`). A relay, what

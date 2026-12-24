@@ -41,6 +41,7 @@ fn sample_message() -> Message {
                 feelings: vec![],
                 news: vec![],
                 turns: Vec::new(),
+                pace: None,
                 truncated: None,
             }),
             action: None,

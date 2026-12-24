@@ -272,7 +272,8 @@ io.email.imap changes in nothing.
 
 1. **To another ED: allowed.** Juan: *"Escribile a Pedro, el ED de compras"*. By name, among the EDs
    of its tenant; by address, any ED. Mail already allows it: an ED answers another ED's first mail
-   as anyone's, and the loop bound (5 answers in 10 minutes) stays. *"si, un ED puede contactar a
+   as anyone's, and the loop bound (5 answers in 10 minutes) stays (it is gone since 0.1.229, FINDINGS A-549:
+   the model reads the conversation's pace and decides). *"si, un ED puede contactar a
    otro ED, despues veremos si entran en loop"*: whether two EDs loop is watched later.
 2. **A file: not in v1, written down as pending** (FINDINGS A-473). Juan: *"Mandale a Ana este
    PDF"*. A task keeps text alone, so the file would need a place to wait; the ED says it cannot send

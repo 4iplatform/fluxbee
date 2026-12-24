@@ -1911,7 +1911,7 @@ Output:
 
 Leave this message unanswered: nothing is sent to anyone.
 
-- **When to use:** When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, or one that others got too and is theirs to deal with. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.
+- **When to use:** When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, one that others got too and is theirs to deal with, or one more message of an exchange that repeats itself or makes no progress, when the conversation's pace is shown to you. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious
 - **Limits:**
   - Written to you alone about something that is not yours to deal with: do not call it, say so in one line.

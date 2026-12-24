@@ -127,7 +127,18 @@ type MemoryPackage struct {
 	Feelings        []FeelingSummary        `json:"feelings,omitempty"`
 	News            []NewsSummary           `json:"news,omitempty"`
 	Turns           []MemoryTurn            `json:"turns,omitempty"`
+	Pace            *MemoryPace             `json:"pace,omitempty"`
 	Truncated       *MemoryPackageTruncated `json:"truncated,omitempty"`
+}
+
+// MemoryPace is a communication's pace, as its memory package carries it (FINDINGS A-549): its turns
+// in a row with no pause of ten minutes between one and the next, counted by SY.cognition. Since and
+// Last are when its first and last turns were taken; Answers, those of Turns its agent sent.
+type MemoryPace struct {
+	Since   string `json:"since"`
+	Last    string `json:"last"`
+	Turns   uint32 `json:"turns"`
+	Answers uint32 `json:"answers"`
 }
 
 // MemoryTurn is one turn of a communication, as its memory package carries it: a message its agent
