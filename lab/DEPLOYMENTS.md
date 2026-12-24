@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
 | **0.1.228** | 2026-12-23 | `1a2365d2` | motherbee + spokes (core): A-517's stage 2, the circuit: a capability's action may say `requires_registration`; its door (the WF engine) checks the conversation's person at admission, tells the frontdesk (`registration_request`) and refuses `REGISTRATION_REQUIRED`, or `PERSON_REQUIRED` where nobody can be asked; the ED's runtime holds that turn's answer and runs the frontdesk's `registration_result` as a turn in the person's conversation; SY.frontdesk.gov asks one question by the ED's own mailbox, registers with the confirmed name, ends registered or not, one case per person with the EDs that asked; the IO skeleton hears the frontdesk's word. The old chat by name and email removed. No stored data converts; the Cloud contract gains the section's lines | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files; the gate's three paths by mail (registered, declined, a mail to another ED), `register_human` as before. First attempt stopped at VM 102's snapshot (B-31), nothing installed then | snapshots `pre-0-1-228` (100, 101: 02:14Z; 102, 103: 05:06Z, each on 0.1.227), or `apt install fluxbee=0.1.227` + the installation's update |
 | **0.1.227** | 2026-12-22 | `4fd9b76c` | motherbee + spokes (core): A-517's stage 1, the status and the rule: SY.identity's status `registering` and its two messages (`ILK_BEGIN_REGISTRATION`, `ILK_CANCEL_REGISTRATION`, the frontdesk's alone); the system policy's case and the router asking it for a message an IO node sends that names its node (one ILK read in place, a line on its reads every ten minutes); the IO skeleton sending for the frontdesk, known by its fixed name, only an answer to a person it is registering. Riding: the notice's dispatch line that claims no outcome (A-544). Nothing shows before stage 2: nobody is `registering`. No package changes, nothing stored converts; the Cloud contract gains one line | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files, the six IOs of pruebas' EDs `connected` on the new skeleton; the installed binaries hold the new texts (none on 0.1.226); a node that is not the frontdesk is refused both messages by their own answers; the router's reads on worker1: 21 in ten minutes, mean 188 µs, longest 462 µs. NOT seen live, by what stage 1 is: the divert, identity's two writes, the IO's leave and its wait. Found: a hive's orchestrator restarts itself in a core update while it relaunches its nodes, and the one in hand stays down until the new process reaches it (A-547, low; Laura Sur's conscious, about 10 s) | the snapshots `pre-0-1-227` (each machine at 0.1.226, on fb-pve0012) |
 | **0.1.226** | 2026-12-22 | `931e91b9` | motherbee + spokes (core), the AI runtime alone: a copy of a mail another ED of the same legal entity wrote runs no turn at the ED that gets it and stays in its thread's history (A-530 way 1); `case_write` is refused, nothing sent, when the case named already talks by mail with that person (`in_conversation`, `this_conversation`; A-530 way 3); riding: Archi's handbook says two tries in a row (A-542's count). No package changes, nothing stored converts, the Cloud contract untouched | ✅ live, health clean on the four hives; the gate's 13 checks (10 PASS at its first reading and 3 FAIL of the tool's, then both runs' journals read again with the tool corrected: 4 PASS), the smoke's 24, the standing EDs' 9 and their files: a real pass from Laura Gate to Laura Sur, the introduction's copy kept with no turn, one case and one mail to the contact, her answer's copy kept at Laura Gate. The control on 0.1.225 with the same steps: both copies ran a turn, two cases, two mails to the contact. `case_write`'s refusal is the unit tests' (not seen live). Found: the dispatch line that says a notice runs before its node decides (A-544, low; it gave the gate's first reading 3 FAIL, the tool's); a test case's daily alarm that ends in a WARN of a lost promise (A-545, low) | the snapshots `pre-0-1-226` (each machine at 0.1.225, on fb-pve0012) |
@@ -238,6 +239,79 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.229 — A-549's stage 1: the conversation's pace is a fact the model reads, and the mail node's loop bound is gone
+
+- **Date:** 2026-12-23 (2026-12-24 01:07Z; 2026-12-23 22:07 ART) · **Previous version:** 0.1.228 · **Commit:**
+  `cfc73bf3` (the code is `dfad8c28`, branch `coa/a549-pace`, joined by fast-forward; two notes commits on it).
+- **Scope:** motherbee and the three spokes (core). SY.cognition, the SDK's memory package (Rust and Go), the AI
+  SDK and `ai.generic` (every AI node), io.email and io.email.imap. No package changes, nothing stored converts
+  (a communication held before reads no pace until its next turn).
+- **Why:** FINDINGS A-549. In the operator's live test of 2026-12-23 a person who wrote seven mails in seven
+  minutes lost the sixth to the mail node's loop bound: kept, never run, nobody told. Their decisions in the
+  talk: the model decides with the fact, *"sin limites rigidos"*; data and directive first, with a gate; a
+  second agent only if the gate shows it is needed; SY.cognition counts; the directive comes with the fact.
+  Their word on this install: *"Si, y recordemos el tema entre eds porque funcionaría mejor algo así que
+  estamos haciendo ahora"* (the fuse between EDs is A-550, to talk).
+- **What changed:**
+  - **SY.cognition** counts each communication's pace as its intake takes each turn: the turns in a row with
+    less than 10 minutes between one and the next, how many of them are the agent's, since when and the last.
+    The memory package carries it (`pace`, package version 6).
+  - **ai.generic** shows it to an ED's conscious after the recent conversation, from its 5th answer in the run,
+    for a message it may leave unanswered: the count, whether who writes now is a person ("as far as the system
+    knows") or another agent, and what to make of it. `no_answer`'s card names the case.
+  - **io.email, io.email.imap:** `Loops`, `LoopBound` and the `loop_bound` notice deleted, with the count on
+    the node's sends. No count in code cuts a conversation by mail.
+- **What it does to what was there:** a mail that the bound kept now runs as any other. The fuse between EDs
+  of one legal entity on the internal path (20 per root) is as it was.
+- **Verified before:** GitHub CI green on `dfad8c28` (rust-tests 5.2 min, go-tests 1.7 min, the two guards);
+  fb-build `clippy,test,testio,go` on `dfad8c28`: 0 errors, 0 warnings, 0 failed tests (3,722 passed), 2,130 s.
+- **The control, on 0.1.228** (00:02:52Z to 00:10:11Z, `a549_gate.py control`): eight different requests a
+  minute apart to Pedro Prueba in one thread; five answered in 15 to 17 s, the sixth, seventh and eighth kept
+  by `loop_bound`, neither run nor answered.
+- **Build:** 00:47:32Z to 01:05:49Z, 18 min 17 s (0.1.228: 18 min 44 s); published 01:06Z in 8 s (the repo
+  dropped 0.1.219, `dist/` dropped 0.1.228's .deb).
+- **The deploy:** `ops deploy 0.1.229 --snapshot pre-0-1-229 --drop pre-0-1-228`, 01:07:24Z to 01:10:43Z, 199 s
+  in all (0.1.228: 187 s), after `ops disks` (four answers, 2.4 s to 3.2 s) and `ops health` (clean): the
+  snapshots 48.5 s (the four VMs new, each `pre-0-1-228` dropped), apt install on the motherbee 55.3 s (81.0),
+  the motherbee's admin on the version 26.5 s (18.0), the spokes answering 10.6 s (11.0),
+  `update_installation` answered in 17.6 s (partial, `upd-1798074585565`), then: the motherbee on target at
+  +4.6 s, ingress1 +18.9 s, egress1 +23.3 s, worker1 +37.1 s (35.3). Core `0f1a1a218210c809`, installation
+  file v7.
+- **The slow phases, named:** the snapshots, 21.7 s more than in 0.1.228 because all four VMs took a new one
+  (two did then); worker1 again the last hive (32.0 s by its own record), its orchestrator restarting itself
+  while its nodes relaunch (A-547, a third time). Nothing off the normal in the run.
+- **After it:** the four hives on 0.1.229 (`0f1a1a218210c809`), `failed=0` and no denial or drop on each at the
+  deploy's end; the edge's certificate and the web exposure as before. Each VM's one snapshot is
+  `pre-0-1-229`.
+- **The standing EDs (9 PASS and their files):** before (01:06Z) their five nodes on 0.1.228; a mail sent to
+  each during the deploy (01:08:26Z) answered once; after, the five on 0.1.229 with new processes (01:09:53Z
+  to 01:10:06Z), each mailbox `connected`; a new mail answered in 18.8 s by Pedro Prueba and in 15.0 s by
+  Laura Buzon; the PDF and the sheet asked of Pedro Prueba attached.
+- **The smoke (24 PASS, 0 FAIL, `r220_gate.py nodes stopped records`),** 01:13Z.
+- **The installed binaries** (`a549_texts.sh`, counted on worker1, never run): the pace's text and the card's
+  new words in `ai.generic` 0.1.229; no `loop_bound` in `io-email-imap` nor in `sy-cognition`.
+- **The gate of loops (`a549_gate.py`, tenant pruebas, 01:14Z to 02:11Z; 38 PASS, 0 FAIL):**
+  - a fast person, the control's eight requests a minute apart: **8 of 8 answered** in 8 to 17 s (0.1.228
+    kept the last three), none left unanswered, none told that the ED cannot go on;
+  - a machine that repeats one text, three runs: answered twice, the third mail left unanswered, each run
+    (before the pace is shown: the model's own judgement);
+  - a machine that asks one more clarification each time, three runs: answered 6, 6 and 7 times, then left
+    unanswered ("…ya respondida: no hay dato hasta que Laura Sur conteste. Nada nuevo que agregar.");
+  - two EDs given what cannot be agreed (Pedro Prueba and the gate's own ED, Tania Acuerdo `ed556uqqse`,
+    born through Cloud's door in 7.4 s), three runs: the exchange ended by itself at 5, 2 and 2 mails each
+    way; the brake (15 rounds) never near.
+- **Read by the rule agreed:** no loop still answered at the brake, no person left unanswered: stage 1 is
+  enough, stage 2 (a second agent) is not called for by this gate. Not proven: only the clarify runs ran
+  with the pace in the prompt (the others were cut earlier by the model's judgement), no log line says the
+  pace was shown, and both EDs keep an alarm to take the matter up again the next day, which a pace never
+  sees (FINDINGS A-549, for the talk of A-550).
+- **After the gate (02:12Z):** the four hives on 0.1.229, `failed=0`, no denial or drop since the deploy.
+- **Left in pruebas:** Tania Acuerdo (gate549@ed.fluxbee.ai) with her nodes running, the gate's contacts,
+  cases and alarms of the two EDs. fb-build cleaned at the close.
+- **Rollback:** the snapshots `pre-0-1-229` (each machine at 0.1.228), or `apt install fluxbee=0.1.228` and
+  the installation's update. Nothing stored converts either way: no reader refuses a memory package by
+  its version, and 0.1.228 reads one of version 6 without its `pace`.
 
 ## 0.1.228 — A-517's stage 2: a capability's action asks for a registered person, and the frontdesk registers them by the ED's own channel
 

@@ -1392,7 +1392,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **What A-549 brought:** SY.cognition counts every communication's pace, between EDs too, and the ED's model reads it with what to make of it; on the internal path the line says the other end is another agent. So the fact the fuse counts is already in front of the model there.
 - **To talk, after A-549's gate is read** (its scenario of two EDs by mail says how well the model cuts): whether the fuse goes, stays as a last net, or changes (a higher count, or the refusal turned into one more fact). The operator's direction: something like A-549's way. Nothing coded.
 
-### A-549 🟡 [io.email.imap, the loop bound] to talk — A person who writes fast is cut by the loop bound: their mail is kept, never run, and nobody is told
+### A-549 ✅ LIVE 0.1.229 (stage 1, 2026-12-24; stage 2 not called for by its gate) [SY.cognition, the AI runtime, io.email.imap] — A person who writes fast is cut by the loop bound: their mail is kept, never run, and nobody is told
 
 **Seen live on 0.1.228, 2026-12-23 18:39Z to 18:46Z, in the operator's own test** (their question: an ED was asked for a quote to present as a web page, and nothing came). An ED of their test tenant (`ed7lu5girs`), by its system mailbox, one thread, one person writing every minute or so:
 
@@ -1539,6 +1539,32 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     left unanswered) and measures where the model stops. Stage 2, a second agent that judges whether the
     exchange makes progress, asked only when the data pass a mark and whose verdict is one more fact for
     the ED: only if the gate shows stage 1 is not enough.
+- **LIVE in 0.1.229 (2026-12-24 01:10Z) and gated** (`lab/DEPLOYMENTS.md`, `lab/logbook/2026-12-24.md`;
+  `scratchpad/gate-tools/a549_gate.py`, tenant pruebas, 38 PASS, 0 FAIL):
+  - **the fast person:** the control's eight requests a minute apart, 8 of 8 answered (8 to 17 s); the
+    three that 0.1.228 kept are answered; none left unanswered, none told that the ED cannot go on;
+  - **a machine that repeats one text (x3):** answered twice, the third mail left unanswered, each run;
+  - **a machine that asks one more clarification each time (x3):** answered 6, 6 and 7 times, then left
+    unanswered ("…ya respondida: no hay dato hasta que Laura Sur conteste. Nada nuevo que agregar.");
+  - **two EDs given what cannot be agreed (x3, Pedro Prueba and the gate's ED Tania Acuerdo
+    `ed556uqqse`):** ended by itself at 5, 2 and 2 mails each way ("…repite lo mismo…; el intercambio no
+    avanza…").
+  - **By the rule agreed** (a loop still answered at the brake of 15 rounds → stage 2; a person left
+    unanswered → the directive's text): no run came near the brake and the person was always answered.
+    **Stage 1 is enough by this gate; stage 2 (the second agent in the AI runtime) is not built.** It
+    stays written here as the way to go if a loop is ever seen to go on.
+  - **What the gate does not prove:** the cuts of `repeat` and of the two EDs came before a fifth answer,
+    so before the pace is shown: the model's own judgement with `no_answer` (its reasons use the card's
+    words, "makes no progress"). Only the clarify runs ran with the pace in the prompt, and their cut
+    came one or two mails after it starts to show; no log line says the pace was shown (the code's rule
+    and the installed text say it). `repeat` and the loops have no control on 0.1.228.
+  - **Seen, for the talk of A-550:** in the runs between EDs both keep the matter alive by their own
+    alarm or case ("Se retoma con la alarma"; to its person: "Si no tengo respuesta, le vuelvo a escribir
+    mañana a las 10:00"). An exchange taken up once a day by an alarm never shows a pace: a run ends at a
+    pause of 10 minutes (`MEMORY_PACE_PAUSE_SECS`, verified in the code). Each firing is again the
+    model's judgement, and nothing counts them. Those alarms stay in pruebas (Pedro Prueba's and Tania
+    Acuerdo's) and can be read when they fire.
+
 ### A-548 🟢 [SY.frontdesk.gov] pending, low — Its immediate memory is code no path runs
 
 **Found 2026-12-22 writing A-517's stage 2, part 1; read in `nodes/gov/ai-frontdesk-gov/src/bin/ai_node_runner.rs`.**
@@ -1556,6 +1582,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **In the code (`src/bin/sy_orchestrator.rs`):** a core update that swapped the orchestrator's own binary schedules its restart about 2 s later by a detached `systemd-run` timer (`scheduled orchestrator self-restart`), and `reconcile_persisted_custom_nodes` relaunches each node that follows `current` once the pointer moved. Nothing holds the first until the second ends, so the stop lands in the middle of a relaunch: the `systemd-run` child dies with the unit, the node's old unit already freed. A read in flight at the stop is logged as an ERROR by its `spawn_blocking` join.
 - **What it costs:** one node about 10 s more down in a deploy, on a hive with many nodes (worker1 runs 25 units; the releases before, fewer, showed no such line). The deploy reads it as a slower hive (worker1 on target at +31.6 s, 22.2 s in 0.1.226). Nothing is lost: the new process relaunches it.
 - **Fix, to decide:** hold the self-restart until the reconcile in hand ends, or relaunch no node once the self-restart is scheduled (the new process does them all). The ERROR of a read cancelled by the node's own stop is a line to lower with it.
+- **Seen again in 0.1.228's deploy (worker1 on target at +35.3 s) and in 0.1.229's (2026-12-24: +37.1 s; by its own record its restarts began at +19.6 s and settled at +32.0 s).** Every deploy since 0.1.227 shows it; worker1 is each time the last hive.
 
 ### A-546 🟢 [SY.identity's shared memory, router] pending, low — The ILK table has no index by id: a read of one ILK walks the live entries
 

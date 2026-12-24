@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.228** (2026-12-23). Read from the code,
+> Contract as of **fluxbee 0.1.229** (2026-12-24). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2578,6 +2578,15 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.229
+
+No order of yours changes, and nothing you read changes shape.
+
+- **What an ED does differently.** An ED's mail node no longer keeps, without running it, the sixth
+  mail one address sends in one thread within ten minutes: every message runs. The ED's model reads
+  the conversation's pace and decides; it may leave unanswered a message of an exchange that only
+  repeats itself.
+
 ### 0.1.228
 
 A person can now show `registering`: a capability's action may ask for a registered person. No order
@@ -3488,6 +3497,10 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.229:** on PROD, 2026-12-24 from 01:10Z (`lab/DEPLOYMENTS.md`, 0.1.229). An ED's birth by your
+door (`cd_deploy`) accepted in 0.97 s, the ED active 7.4 s after the order with its system mailbox. In a
+test tenant, by mail: a person who writes eight requests a minute apart is answered eight times.
 
 **0.1.228:** on PROD, 2026-12-23 from 05:06Z (`lab/DEPLOYMENTS.md`, 0.1.228). In a test tenant, by mail: a
 person nobody knew asks a price and is answered while `temporary`; asks for an order whose action needs
