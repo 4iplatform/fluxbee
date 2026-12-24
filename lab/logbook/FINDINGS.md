@@ -15283,7 +15283,9 @@ router reviews.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
-**Seen four times in four days, the same way.**
+**Seen five times in five days, the same way.**
+
+- **2026-12-24, the motherbee a third time (VM 100, on fb-pve0012), seen 17:28Z:** in A-550's work a read-only gate step through Cloud's door (`le_gate.py look`: `list_ilks`, `get_legal_entity`) came back at 17:28:14Z with `ADMIN_UNAVAILABLE` (*"timeout waiting response … target=SY.admin@motherbee … timeout_ms=20000"*). The one read of the state, `ops disks`, 17:28:50Z to 17:29:27Z: *"motherbee vm100 DISK DOES NOT ANSWER: a line written in its guest was not on disk after 25 s (28.0 s)"*; worker1 3.3 s, ingress1 2.5 s, egress1 2.4 s. Both servers read online at 17:27:54Z. Everything had answered at 06:18Z (the routine reads after 0.1.229's close); when it stopped in between is not read. By the agreement of 2026-12-23 (METHOD §2) nothing more was run: no second read, no stop, no start, no snapshot. Told to the operator at once, with the question of who stops and starts it. For that word: `pve.py stop <id>` asks the guest to shut down (`shutdown`), which a guest that cannot write may not finish; the two earlier times the motherbee came back by the hard stop (`pve.py stop 100 --force`, Proxmox's `stop`) and a start on the same server. No snapshot was taken this time, so B-31's lock is not expected.
 
 - **2026-12-22 20:26Z, the ingress (VM 102, on fb-pve0012), found 2026-12-23 02:25Z:** its `scsi0` idle for 21,513 s at 02:25:12Z, no request completed in 12 s more, VMs 100, 101 and 103 writing. Nobody saw it for six hours: the ingress went on serving from memory (Cloud's door answered), `ops health` was not run in between, and nothing in the hive says a machine stopped writing (way 2 below). Found by 0.1.228's deploy, whose snapshot of it never ended and took it down (B-31). Since 2026-12-23 `ops deploy` and `ops disks` ask each machine's disk before a snapshot; that is no watch.
 
