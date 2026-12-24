@@ -2199,12 +2199,10 @@ impl AgentTool for CaseWriteTool {
         });
         let conversation = match (&target, &drawn) {
             (WriteTarget::Ed { member, .. }, Some(drawn)) => {
-                let conversation = match access.ed_conversation(tool, &member.ilk, &drawn.reference)
-                {
+                match access.ed_conversation(tool, &member.ilk, &drawn.reference) {
                     Ok(conversation) => conversation,
                     Err(error) => return Ok(refused(error)),
-                };
-                conversation
+                }
             }
             (WriteTarget::Mail { mailbox, recipient }, _) => {
                 match open_conversation(access.timers.router(), mailbox, recipient).await {
