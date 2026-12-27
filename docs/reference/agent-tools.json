@@ -2861,9 +2861,9 @@
     {
       "name": "task_add",
       "summary": "Set yourself a task: something to do at a date and time, an alarm of one of your cases.",
-      "when_to_use": "When you promise or wait for something by a date: set it then, so it comes back when due, even if no one writes. When nobody said when, the next day at the same time. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move): never set a second task for it.",
+      "when_to_use": "When you promise or wait for something by a date: set it then, so it comes back when due, even if no one writes. When nobody said when, the next day at the same time. An alarm waits for what can change by then. To ask again what was already refused, set none: tell whom the case is for what came of it (a result, not a question to them) and close it (case_close). To change a pending task's time, move it (task_move): never set a second task for it.",
       "limits": [
-        "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.",
+        "`due` from 1 minute to 366 days ahead. `what` up to 1000 characters.",
         "When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.",
         "`case` is the case it is for; a closed one opens again. Without it, a case about `what` opens in this conversation, for its person: the answer says so."
       ],
@@ -2893,7 +2893,7 @@
             "type": "boolean"
           },
           "what": {
-            "description": "What to do, with all you will need then.",
+            "description": "What to do, with all you will need then (the facts, names and numbers): the conversation's memory does not come back with it.",
             "maxLength": 1000,
             "minLength": 1,
             "type": "string"
@@ -3133,7 +3133,7 @@
       "summary": "Move a pending task of yours to another date and time.",
       "when_to_use": "When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later. Its id is in its case, in task_list or in the due task's block: never set a second task instead.",
       "limits": [
-        "`task` is its id, such as `t7k2qm`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.",
+        "`task` is its id, such as `t7k2qm`. `due` from 1 minute to 366 days ahead.",
         "Only its time changes: what, its case and its conversation stay.",
         "In the turn a task is due in, its timer has fired: the task is set again at the new time, as it was."
       ],

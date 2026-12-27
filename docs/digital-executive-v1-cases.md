@@ -303,6 +303,12 @@ Juan and tells him in A (`case_tell`). Before this, nothing said so.
     result and not a consult, even when the person said not to be consulted. `case_close`'s card says it; no
     count and no wait is written anywhere. Two EDs by mail, each ordered to accept no other day, had stopped
     writing to each other and kept an alarm each to insist the next day: nobody decided.
+  - **An alarm is not for asking again what was already refused** (decided 2026-12-27, after 0.1.231's gate):
+    with `case_close`'s sentence alone the two EDs ended the same way, two runs of two, each reading *"no me
+    consultes"* as "do not write to me". `task_add`'s card now says it where the alarm is set: *"An alarm waits
+    for what can change by then. To ask again what was already refused, set none: tell whom the case is for
+    what came of it (a result, not a question to them) and close it (case_close)."* To fit the card's 1024
+    characters, what to write in `what` and the date's format are said by their inputs alone.
   - If that person writes back, their turn shows the closed case and the ED goes on with it (below).
 - **Closed by the software** after 30 days without a line in its log: the operator's cap.
   - It is closed as `expired`, and its alarms are canceled.

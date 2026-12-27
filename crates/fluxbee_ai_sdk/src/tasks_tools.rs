@@ -88,11 +88,16 @@ const TASKS_PRESENT_WHEN: &str = "the agent's config names the person it speaks 
 const ADD_SUMMARY: &str =
     "Set yourself a task: something to do at a date and time, an alarm of one of your cases.";
 
+/// What an alarm is not for (decided 2026-12-27, FINDINGS A-553): two EDs, each ordered to accept
+/// no other day, stopped writing to each other and kept an alarm each to insist the next day, and
+/// neither told its person. What to write in `what` and the date's format are said by their
+/// inputs, which do not count in the description's 1024 characters.
 const ADD_WHEN: &str = "When you promise or wait for something by a date: set it then, so it \
     comes back when due, even if no one writes. When nobody said when, the next day at the same \
-    time. Write in `what` all you will need then (the facts, names and numbers): the \
-    conversation's memory does not come back with it. To change a pending task's time, move it \
-    (task_move): never set a second task for it.";
+    time. An alarm waits for what can change by then. To ask again what was already \
+    refused, set none: tell whom the case is for what came of it (a result, not a question to \
+    them) and close it (case_close). To change a pending task's time, move it (task_move): never \
+    set a second task for it.";
 
 const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it was set in, with \
     its case, and your answer goes to that person.";
@@ -154,7 +159,8 @@ const MOVE_RETURNS: &str = "`{status: \"ok\", id, task}`: the task at its new ti
 
 const DUE_INPUT: &str = "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.";
 
-const WHAT_INPUT: &str = "What to do, with all you will need then.";
+const WHAT_INPUT: &str = "What to do, with all you will need then (the facts, names and numbers): \
+    the conversation's memory does not come back with it.";
 
 const TASK_INPUT: &str = "Its id, as its template writes it: `t7k2qm`.";
 
@@ -187,8 +193,7 @@ fn due_max_days() -> u64 {
 /// The bounds of `due`, as the cards say them.
 fn due_limit() -> String {
     format!(
-        "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from {} \
-         minute to {} days ahead.",
+        "`due` from {} minute to {} days ahead.",
         TASK_DUE_MIN.as_secs() / 60,
         due_max_days()
     )
@@ -2026,21 +2031,23 @@ pub(crate) mod tests {
         );
     }
 
-    /// §3.3, cases §3.4: the cards say when to set a task, that `what` holds what the ED will need
-    /// then, that a due task runs in the conversation it was set in with its case, that a task
+    /// §3.3, cases §3.4: the cards say when to set a task and what an alarm is not for (FINDINGS
+    /// A-553), that a due task runs in the conversation it was set in with its case, that a task
     /// given no case opens one, their bounds from the code's, and that closing a whole case is
-    /// case_close's. A task names no one: `for` and `to` are gone.
+    /// case_close's. What `what` holds and the date's format are said by their inputs. A task
+    /// names no one: `for` and `to` are gone.
     #[test]
     fn the_cards_say_when_to_set_a_task_and_where_it_runs() {
         let add = TaskAddTool::card().model_definition().description;
         for said in [
             "When you promise or wait for something by a date",
             "When nobody said when, the next day at the same time",
-            "Write in `what` all you will need then",
+            "An alarm waits for what can change by then",
+            "To ask again what was already refused, set none",
+            "(a result, not a question to them) and close it (case_close)",
             "it runs as a turn in the conversation it was set in, with its case",
             "Without it, a case about `what` opens in this conversation, for its person",
-            "`YYYY-MM-DD HH:MM` on your clock",
-            "from 1 minute to 366 days ahead",
+            "`due` from 1 minute to 366 days ahead",
             "`what` up to 1000 characters.",
         ] {
             assert!(add.contains(said), "{said}: {add}");
@@ -2049,6 +2056,14 @@ pub(crate) mod tests {
         for gone in ["for", "to"] {
             assert_eq!(input["properties"].get(gone), None, "{gone}");
         }
+        let what = input["properties"]["what"]["description"].as_str().unwrap();
+        assert!(
+            what.contains("all you will need then (the facts, names and numbers)"),
+            "{what}"
+        );
+        assert!(what.contains("does not come back with it"), "{what}");
+        let due = input["properties"]["due"]["description"].as_str().unwrap();
+        assert!(due.contains("`YYYY-MM-DD HH:MM` on your clock"), "{due}");
         assert_eq!(input["required"], json!(["due", "what"]));
         let close = TaskCloseTool::card().model_definition().description;
         assert!(
