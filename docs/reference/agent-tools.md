@@ -2664,7 +2664,7 @@ Output:
 
 Close a case with what came of it; its pending tasks are canceled.
 
-- **When to use:** When the case is done or dropped, after you told whom it is for.
+- **When to use:** When the case is done, dropped, or cannot be done as it was asked: after you told whom it is for what came of it. If they write back, that turn shows you the closed case, to go on with it.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `outcome` up to 500 characters.

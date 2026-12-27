@@ -290,6 +290,19 @@ impl OrgChart {
         self.filled_above(index, holder.as_deref()).first().copied()
     }
 
+    /// The top of the structure for `ed`: every position with none above it that someone other
+    /// than `ed` fills, in the structure's order (FINDINGS A-551: an ED that holds no position
+    /// takes what passes its limits there, a last resort).
+    fn filled_top(&self, ed: &str) -> Vec<usize> {
+        (0..self.positions.len())
+            .filter(|&index| self.above(index).is_none())
+            .filter(|&index| {
+                self.holder(index)
+                    .is_some_and(|holder| !holder.ilk.eq_ignore_ascii_case(ed))
+            })
+            .collect()
+    }
+
     /// The positions `ilk` fills now, in the structure's order.
     fn held_by(&self, ilk: &str) -> Vec<usize> {
         (0..self.positions.len())
@@ -357,6 +370,15 @@ impl OrgChart {
             Some(holder) => format!("{} ({})", holder.label(), self.positions[index].name),
             None => format!("nobody ({})", self.positions[index].name),
         }
+    }
+
+    /// The people who fill `positions`, each as `person_at` names them.
+    fn people_at(&self, positions: &[usize]) -> String {
+        positions
+            .iter()
+            .map(|&index| self.person_at(index))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// The member `ilk` is (docs/digital-executive-v1-layer-3.md, step 3): someone who fills a
@@ -448,10 +470,22 @@ impl OrgChart {
         let place = self.place(ed);
         let mut lines = vec!["Your place:".to_string()];
         if place.held.is_empty() {
+            // Someone in the structure closes every decision (FINDINGS A-551): with no position,
+            // whoever is at its top; with nobody there, the ED.
+            let top = self.filled_top(ed);
+            let beyond = if top.is_empty() {
+                "Nobody fills its top: a decision beyond your limits, you take.".to_string()
+            } else {
+                format!(
+                    "A decision beyond your limits is taken by whoever is at its top, {}: ask \
+                     them (case_write by their name) and tell the person it is being decided.",
+                    self.people_at(&top)
+                )
+            };
             lines.push(format!(
                 "You are {me}, and you hold no position in {}, your legal entity: you have no boss \
-                 and no responsibilities of your own. Its structure is public: org_chart says who \
-                 handles what, and you may tell anyone who asks.",
+                 and no responsibilities of your own. {beyond} Its structure is public: org_chart \
+                 says who handles what, and you may tell anyone who asks.",
                 self.name
             ));
             return bounded(lines);
@@ -502,12 +536,7 @@ impl OrgChart {
                 lines.push(format!("  Your limits: {limits}. {beyond}"));
             }
         }
-        let people = |list: &[usize]| {
-            list.iter()
-                .map(|&index| self.person_at(index))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let people = |list: &[usize]| self.people_at(list);
         // Someone in the structure closes every decision (FINDINGS A-550): a matter the ED cannot
         // move goes up to its boss, and whoever has nobody above decides.
         if place.bosses.is_empty() {
@@ -517,8 +546,9 @@ impl OrgChart {
             ));
         } else {
             lines.push(format!(
-                "Your boss: {}. A matter of yours that you cannot move forward goes up to your \
-                 boss, who decides (case_write by their name). {STOPPING_CLOSES_NOTHING}",
+                "Your boss: {}. {WITHIN_LIMITS_YOU_DECIDE} A matter of yours that you cannot move \
+                 forward goes up to your boss, who decides (case_write by their name). \
+                 {STOPPING_CLOSES_NOTHING}",
                 people(&place.bosses)
             ));
         }
@@ -542,23 +572,27 @@ impl OrgChart {
     /// Who approves beyond the limits of a capability's responsibilities, for the ED `ed`
     /// (docs/digital-executive-v1-layer-3.md §14, step 4's decided (1)): its boss, named as its
     /// place names them; the ED itself when nobody fills a position above it (FINDINGS A-550:
-    /// someone in the structure closes every decision); nobody when it holds no position.
+    /// someone in the structure closes every decision); whoever is at the top of the structure
+    /// when it holds no position, and the ED itself when nobody is there (FINDINGS A-551).
     pub fn beyond_capability_limits(&self, ed: &str) -> String {
         let place = self.place(ed);
         if place.held.is_empty() {
-            return "nobody is above you to approve, since you hold no position: tell the person \
-                    you cannot decide it."
-                .to_string();
+            let top = self.filled_top(ed);
+            if top.is_empty() {
+                return "nobody is at the top of your legal entity to approve: you decide."
+                    .to_string();
+            }
+            return format!(
+                "whoever is at the top of your legal entity approves, since you hold no \
+                 position: {}. Ask them (case_write by their name), and tell the person it is \
+                 being decided.",
+                self.people_at(&top)
+            );
         }
         if place.bosses.is_empty() {
             return "nobody fills a position above yours to approve: you decide.".to_string();
         }
-        let bosses = place
-            .bosses
-            .iter()
-            .map(|&index| self.person_at(index))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let bosses = self.people_at(&place.bosses);
         format!(
             "your boss approves: {bosses}. Ask them (case_write by their name), and tell the \
              person it is being decided."
@@ -755,6 +789,19 @@ impl OrgChart {
 /// unanswered ends the exchange, never the matter it was about.
 const STOPPING_CLOSES_NOTHING: &str = "Stopping an exchange does not close a matter.";
 
+/// What an ED with a boss reads of what is its own (FINDINGS A-554, the operator 2026-12-27: *"la
+/// ED decide lo suyo dentro de sus límites"*), in the words the capabilities' block has for a
+/// capability's responsibilities. What passes its limits, and what it cannot move, go up: the
+/// sentences around it say so.
+const WITHIN_LIMITS_YOU_DECIDE: &str = "What falls in your responsibilities and within their \
+    limits, you decide alone, with what you have.";
+
+/// Who approves beyond a capability's limits in a tenant with no legal entity: nobody is above
+/// the ED there, so it decides (FINDINGS A-551; Fluxbee Cloud validates that an ED has a legal
+/// entity, and this is what is read if one has none). It names no legal entity: an ED there reads
+/// of none anywhere else.
+const BEYOND_WITH_NO_LEGAL_ENTITY: &str = "nobody is above you to approve: you decide.";
+
 /// `lines`, joined, within `PLACE_PROMPT_MAX_BYTES`: the lines past it are left out, with one that
 /// says so.
 fn bounded(lines: Vec<String>) -> String {
@@ -810,6 +857,20 @@ pub enum OrgChartRead {
     /// before.
     NotOnThisHiveYet,
     Read(Box<OrgChart>),
+}
+
+impl OrgChartRead {
+    /// Who approves beyond the limits of a capability's responsibilities, for the ED `ed`, by
+    /// what reading the structure gave: as its place says; the ED itself in a tenant with no
+    /// legal entity, where nobody is above it (FINDINGS A-551); none while the structure
+    /// identity names has not reached this hive, where a boss exists and is not read.
+    pub fn beyond_capability_limits(&self, ed: &str) -> Option<String> {
+        match self {
+            Self::Read(chart) => Some(chart.beyond_capability_limits(ed)),
+            Self::NoLegalEntity => Some(BEYOND_WITH_NO_LEGAL_ENTITY.to_string()),
+            Self::NotOnThisHiveYet => None,
+        }
+    }
 }
 
 /// Reads the identity SHM of the node's hive: its active ILKs, and its directory, which holds each
@@ -1272,7 +1333,10 @@ pub(crate) mod tests {
         ));
         assert!(block
             .contains("Your limits: none stated. Beyond them, Marta Ruiz (Dirección) approves."));
-        assert!(block.contains("Your boss: Diego Paz (Ventas)."));
+        assert!(block.contains(
+            "Your boss: Diego Paz (Ventas). What falls in your responsibilities and within \
+             their limits, you decide alone, with what you have."
+        ));
         assert!(block.contains("Above in your chain: Marta Ruiz (Dirección)."));
         assert!(block.contains("You are the boss of: nobody."));
         // Never another position's limits.
@@ -1312,23 +1376,27 @@ pub(crate) mod tests {
             ),
             "{marta}"
         );
-        // Past the vacant position, the matter the assistant cannot move goes up to Marta.
+        // Past the vacant position, the matter the assistant cannot move goes up to Marta; what
+        // is its own within its limits it decides alone (FINDINGS A-554).
         assert!(
             block.contains(
-                "Your boss: Marta Ruiz (Dirección). A matter of yours that you cannot move \
-                 forward goes up to your boss, who decides (case_write by their name). Stopping \
-                 an exchange does not close a matter."
+                "Your boss: Marta Ruiz (Dirección). What falls in your responsibilities and \
+                 within their limits, you decide alone, with what you have. A matter of yours \
+                 that you cannot move forward goes up to your boss, who decides (case_write by \
+                 their name). Stopping an exchange does not close a matter."
             ),
             "{block}"
         );
+        // Whoever has nobody above reads no such sentence: what reaches it, it decides.
+        assert!(!marta.contains("you decide alone"), "{marta}");
         assert!(marta.contains(
             "You are the boss of: Temporal (Asistente de administración), Carlos Medina (Compras), Diego Paz (Ventas)."
         ), "{marta}");
     }
 
     /// Step 4: beyond a capability's limits the ED's boss approves, named as its place names them;
-    /// with nobody filled above it the ED decides (FINDINGS A-550); nobody when it holds no
-    /// position.
+    /// with nobody filled above it the ED decides (FINDINGS A-550); with no position, whoever is
+    /// at the top of the structure, and the ED itself with nobody there (FINDINGS A-551).
     #[test]
     fn beyond_a_capabilitys_limits_the_boss_approves() {
         let chart = chart();
@@ -1341,9 +1409,58 @@ pub(crate) mod tests {
             chart.beyond_capability_limits(MARTA),
             "nobody fills a position above yours to approve: you decide."
         );
-        assert!(chart
-            .beyond_capability_limits(PEDRO)
-            .starts_with("nobody is above you to approve, since you hold no position"));
+        assert_eq!(
+            chart.beyond_capability_limits(PEDRO),
+            "whoever is at the top of your legal entity approves, since you hold no position: \
+             Marta Ruiz (Dirección). Ask them (case_write by their name), and tell the person it \
+             is being decided."
+        );
+        // No text an ED reads ends in "you cannot decide it".
+        for ed in [LAURA, MARTA, PEDRO, TEMPORAL] {
+            assert!(!chart.beyond_capability_limits(ed).contains("cannot"));
+            assert!(!chart.place_block(ed).contains("cannot decide"));
+        }
+    }
+
+    /// FINDINGS A-551: by what reading the structure gave. In a tenant with no legal entity
+    /// nobody is above the ED, so it decides; a structure that has not reached this hive says
+    /// nothing, and the capabilities' block keeps its own words for a boss it cannot name.
+    #[test]
+    fn beyond_a_capabilitys_limits_by_what_the_structure_read_gave() {
+        assert_eq!(
+            OrgChartRead::NoLegalEntity.beyond_capability_limits(PEDRO),
+            Some("nobody is above you to approve: you decide.".to_string())
+        );
+        assert_eq!(
+            OrgChartRead::NotOnThisHiveYet.beyond_capability_limits(PEDRO),
+            None
+        );
+        assert_eq!(
+            OrgChartRead::Read(Box::new(chart())).beyond_capability_limits(LAURA),
+            Some(chart().beyond_capability_limits(LAURA))
+        );
+    }
+
+    /// FINDINGS A-551: with nobody filling the top, an ED with no position decides.
+    #[test]
+    fn an_ed_with_no_position_and_nobody_at_the_top_decides() {
+        let (ilks, directory) = people();
+        let ilks: Vec<IdentityIlkOption> = ilks
+            .into_iter()
+            .filter(|ilk| !ilk.ilk_id.eq_ignore_ascii_case(MARTA))
+            .collect();
+        let chart = OrgChart::new(document(), &ilks, &directory, TENANT);
+        assert_eq!(
+            chart.beyond_capability_limits(PEDRO),
+            "nobody is at the top of your legal entity to approve: you decide."
+        );
+        assert!(
+            chart
+                .place_block(PEDRO)
+                .contains("Nobody fills its top: a decision beyond your limits, you take."),
+            "{}",
+            chart.place_block(PEDRO)
+        );
     }
 
     #[test]
@@ -1352,7 +1469,9 @@ pub(crate) mod tests {
         assert_eq!(
             block,
             "Your place:\nYou are Pedro Prueba, and you hold no position in Papeles del Sur S.A., your \
-             legal entity: you have no boss and no responsibilities of your own. Its structure is \
+             legal entity: you have no boss and no responsibilities of your own. A decision beyond \
+             your limits is taken by whoever is at its top, Marta Ruiz (Dirección): ask them \
+             (case_write by their name) and tell the person it is being decided. Its structure is \
              public: org_chart says who handles what, and you may tell anyone who asks."
         );
     }

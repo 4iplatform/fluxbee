@@ -197,8 +197,10 @@ creo que es mas simple asi"*), and how:
   structure again. The turn and `org_chart` show the position vacant.
 - **An ED left with no filled position above** (its boss deleted, and nobody up the chain) reads as having no place
   until Cloud writes the structure again.
-- **An ED with no position** exists and answers, but cannot pass, consult another ED or escalate: the internal path
-  is for members only. Cloud places it right after its birth.
+- **An ED with no position** exists and answers, but cannot pass or consult another ED: the internal path is for
+  members only. Cloud places it right after its birth. Until then a decision beyond its limits goes to whoever is
+  at the top of the structure, by mail (`case_write` by their name): a last resort, not the normal way (decided
+  2026-12-27, FINDINGS A-551; §7).
 
 ---
 
@@ -291,6 +293,25 @@ email, eso lo sabe solo el modelo"*, one or more (a quote may go by two).
   - **What stays as it was:** identity's `ED_WITHOUT_BOSS` (§5), so an ED never holds the top when the structure
     is written (a human at the top is Cloud's to validate; lifting the rule waits for the operator's word);
     vacant positions, walked past since step 2 (the boss is the nearest filled position above); the ED's package.
+- **What the gate of A-550 brought (decided 2026-12-27; FINDINGS A-554, A-551).** The ED's place and its
+  capabilities' block say who decides, and none of their texts ends in *"you cannot decide it"*:
+  - **What is its own, the ED decides (A-554):** *"la ED decide lo suyo dentro de sus límites"*. An ED with a boss
+    reads, next to its boss's name, that what falls in its responsibilities and within their limits it decides
+    alone, with what it has. Only what passes its limits, or what it cannot move, goes up. In the gate every ED
+    took a clash between two responsibilities to its boss at once, with the facts and options, and decided
+    nothing.
+  - **Three states of an ED with nobody to take a decision to (A-551):**
+
+    | The ED | What passes its limits |
+    |---|---|
+    | In the structure, nobody filled above it | it decides (0.1.230) |
+    | No position, in a tenant with a legal entity | whoever is at the top of the structure, by mail; with nobody filling the top, it decides. *"coincido con esta salida de maxima pero no deberia ser lo normal"* |
+    | In a tenant with no legal entity | it decides. Cloud also validates that an ED's tenant has one: this is what the ED reads if it has none |
+
+    While the structure is not read in a turn (it has not reached the hive, or identity cannot be read) a boss
+    exists and is not named: the capabilities' block keeps *"your boss approves: ask them"*.
+  - **Where the line is drawn:** a fixed text of the ED says only what any person would do. A company's way of
+    operating is layer 4's (§13), not opened.
 
 ---
 
@@ -596,7 +617,8 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
    a turn.
 3. **A tenant with no legal entity: no block.** Its EDs work as today. Where the legal entity exists and the ED holds
    no position, the block says so: the ED answers as always, has no boss and no responsibilities of its own, and tells
-   who handles what with `org_chart`.
+   who handles what with `org_chart`. It names who is at the top of the structure, who takes a decision beyond the
+   ED's limits (§7, FINDINGS A-551).
 4. **What the writer is,** in the *"Current user message, from …"* line, from the structure. One of:
    - *"your boss (Ventas)"*;
    - *"above you in your chain (Dirección)"*;
@@ -979,8 +1001,8 @@ at once.
    - Each line of the capabilities block carries `responsibilities`, with each `id` as `<capability>/<id>`; past 8 KiB
      the short line keeps them.
    - When any line carries them, the block's head says that within a capability's limits the ED decides alone, and
-     that beyond them its boss approves. The boss is named from its place; with no position, nobody above approves
-     and the ED says it cannot decide it.
+     that beyond them its boss approves. The boss is named from its place; with no position, whoever is at the top
+     of the structure approves, and in a tenant with no legal entity the ED decides (§7, FINDINGS A-551).
    - **A-498:** `case_pass` takes the turn's conversation as its contact's whenever its person is the contact, in any
      conversation. The message goes forwarded, with the conversation so far, and the copy and the introduction go on
      the answer. The conversation joins the case in the pass's own write (`CaseStore::pass`), so a passed case stays

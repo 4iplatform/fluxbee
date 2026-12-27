@@ -53,6 +53,7 @@ use crate::ed_time::EdZone;
 use crate::function_calling::{
     AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
 };
+use crate::no_answer::TurnAnswer;
 use crate::org_chart::{OrgChart, OrgChartRead, OrgChartSource, Person};
 use crate::runtime::Outbox;
 use crate::tasks::{one_line, TaskId};
@@ -282,7 +283,13 @@ const READ_RETURNS: &str = "`{status: \"ok\", case, text}`: the case, whole.";
 
 const CLOSE_SUMMARY: &str = "Close a case with what came of it; its pending tasks are canceled.";
 
-const CLOSE_WHEN: &str = "When the case is done or dropped, after you told whom it is for.";
+/// A case that cannot be done as it was asked ends as any other: its result goes back to whom it
+/// is for, and the case closes, with its alarms (decided 2026-12-27, FINDINGS A-553). Their next
+/// message does not open it: its turn shows it closed (`CLOSED_HEADING`), and the ED's next write
+/// in it opens it again (docs/digital-executive-v1-cases.md §2.3).
+const CLOSE_WHEN: &str = "When the case is done, dropped, or cannot be done as it was asked: \
+    after you told whom it is for what came of it. If they write back, that turn shows you the \
+    closed case, to go on with it.";
 
 const CLOSE_RETURNS: &str = "`{status: \"ok\", case, outcome, canceled, not_canceled?}`: its \
     tasks canceled, and those SY.timer did not cancel.";
@@ -1231,9 +1238,50 @@ struct CaseAccess {
     /// The IO node of the ED's system mailbox, which writes first only when the ED has no mailbox
     /// of a customer's (docs/ed-system-mailbox-v1.md §1.8).
     system_mailbox: Option<String>,
+    /// Where the turn's answer goes, as the node keeps it for the turn (`with_answer`): what a
+    /// tool that wrote to someone else says of it (`with_turns_answer`). None says nothing.
+    answer: Option<Arc<TurnAnswer>>,
 }
 
 impl CaseAccess {
+    /// The person this turn's answer goes to, on a turn that answers whoever wrote: a person's
+    /// message an IO brought, in a conversation that takes an answer, while the model has not left
+    /// it unanswered and no registration holds it (`TurnAnswer::goes_to_who_wrote`). None on any
+    /// other turn: a due task's, a notice's, another ED's, a result's.
+    fn answer_goes_to(&self) -> Option<String> {
+        let answer = self.answer.as_ref()?;
+        if !answer.goes_to_who_wrote() || self.origin.between.is_some() {
+            return None;
+        }
+        let ilk = self
+            .origin
+            .answered()?
+            .person_ilk
+            .as_deref()
+            .map(str::trim)
+            .filter(|ilk| !ilk.is_empty())?;
+        let directory = read_directory(&self.timers);
+        Some(person_label(
+            &directory,
+            ilk,
+            self.origin.shown_name.as_deref(),
+        ))
+    }
+
+    /// A tool's `sent`, once its message to someone else went, with whom this turn's answer goes
+    /// to after it (decided 2026-12-27, FINDINGS A-552): the fact, where the model stands when it
+    /// ends its turn. An ED that wrote to someone else and was told *"no need to answer me"* sent
+    /// its turn's summary to that person all the same. `sent` alone on a turn that answers no
+    /// person who wrote (`answer_goes_to`). How to send nothing is `no_answer`'s card to say.
+    fn with_turns_answer(&self, sent: String) -> String {
+        match self.answer_goes_to() {
+            Some(person) => {
+                format!("{sent} What you write as this turn's answer goes to {person}.")
+            }
+            None => sent,
+        }
+    }
+
     /// The ED the tools reach the cases for, or the tool's `not_confirmed`.
     fn confirmed(&self, tool: &str) -> std::result::Result<&str, Value> {
         self.ed.as_deref().ok_or_else(|| {
@@ -1644,6 +1692,7 @@ impl CaseToolsProvider {
                 chart: None,
                 copies: Arc::default(),
                 system_mailbox: None,
+                answer: None,
             },
         }
     }
@@ -1658,6 +1707,13 @@ impl CaseToolsProvider {
     /// The turn's copies, which the node reads as it sends the turn's answer.
     pub fn with_copies(mut self, copies: Arc<TurnCopies>) -> Self {
         self.access.copies = copies;
+        self
+    }
+
+    /// Where the turn's answer goes: `case_write` and `case_tell` say it after what they sent, on
+    /// a turn that answers the person who wrote (FINDINGS A-552).
+    pub fn with_answer(mut self, answer: Arc<TurnAnswer>) -> Self {
+        self.access.answer = Some(answer);
         self
     }
 
@@ -2345,7 +2401,7 @@ impl AgentTool for CaseWriteTool {
             "status": "ok",
             "case": written.id.as_str(),
             "to": label,
-            "sent": sent,
+            "sent": access.with_turns_answer(sent),
         });
         if let Some(opened) = written.opened {
             answer["opened"] = json!(opened);
@@ -2708,7 +2764,7 @@ impl AgentTool for CaseTellTool {
             "status": "ok",
             "case": case.id.as_str(),
             "to": person.label,
-            "sent": sent,
+            "sent": access.with_turns_answer(sent),
         });
         if reopened {
             answer["reopened"] = json!(reopened_sentence(&case.id));
@@ -3513,6 +3569,7 @@ mod tests {
     use super::*;
     use crate::cases::{CaseAlarm, CASE_LOG_KEPT};
     use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
+    use crate::no_answer::NoAnswerTool;
     use crate::tasks::Task;
     use crate::tasks_tools::tests::{
         a_case, call, conversation, directory, identify, mail_origin, person, timer, zone, SyTimer,
@@ -4580,6 +4637,79 @@ mod tests {
         assert_eq!(message.payload["attachments"], json!([informe]));
         assert_eq!(files.take().returned, [anexo]);
         let _ = std::fs::remove_dir_all(&blob.blob_root);
+    }
+
+    /// FINDINGS A-552: once its message to someone else went, `case_tell` and `case_write` say
+    /// after it whom the turn's answer goes to, on a turn that answers the person who wrote. They
+    /// say nothing of it once the model left the message unanswered, while a registration holds
+    /// the answer, or in a conversation that takes no answer; nor where the node gave them no
+    /// turn's answer, as every other test here has it.
+    #[tokio::test]
+    async fn a_message_to_someone_else_says_whom_the_turns_answer_goes_to() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let told = json!({"case": id.as_str(), "whom": "Pedro", "text": "Pedro, Ana puede el 15."});
+        let went = "Your message to Pedro Ruiz went, in their conversation (email).";
+        let tell = |origin: TurnOrigin, answer: &Arc<TurnAnswer>| {
+            let (mut access, sent) = tools_of(&sy_timer, Some(ED), origin);
+            access.answer = Some(answer.clone());
+            (CaseTellTool { access }, sent)
+        };
+
+        // The turn answers Ana, who wrote: what the ED tells Pedro goes, and its answer is Ana's.
+        let answer = Arc::new(TurnAnswer::default());
+        let (tool, _sent) = tell(origin_in(new_conversation(ANA)), &answer);
+        let result = call(&tool, told.clone()).await;
+        assert_eq!(result["status"], json!("ok"), "{result}");
+        assert_eq!(
+            result["sent"],
+            json!(format!(
+                "{went} What you write as this turn's answer goes to Ana López."
+            ))
+        );
+        // Left unanswered, nothing of the turn goes to her.
+        let left = call(
+            &NoAnswerTool::new(answer.clone()),
+            json!({"why": "Ana asked for no answer to her message"}),
+        )
+        .await;
+        assert_eq!(left["status"], json!("ok"), "{left}");
+        let result = call(&tool, told.clone()).await;
+        assert_eq!(result["sent"], json!(went), "{result}");
+
+        // Held for a registration, the frontdesk writes to her and the turn's answer does not go.
+        let held = Arc::new(TurnAnswer::default());
+        held.hold_for_registration();
+        let (tool, _sent) = tell(origin_in(new_conversation(ANA)), &held);
+        let result = call(&tool, told.clone()).await;
+        assert_eq!(result["sent"], json!(went), "{result}");
+
+        // A conversation that takes no answer: the turn's answer reaches no one.
+        let mut machine = new_conversation(ANA);
+        machine.takes_answer = false;
+        let (tool, _sent) = tell(origin_in(machine), &Arc::new(TurnAnswer::default()));
+        let result = call(&tool, told.clone()).await;
+        assert_eq!(result["sent"], json!(went), "{result}");
+
+        // `case_write`, in Pedro's conversation, with no case yet: the turn's answer is Pedro's.
+        let sy_timer = SyTimer::new();
+        let (mut access, _sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        access.answer = Some(Arc::new(TurnAnswer::default()));
+        let written = call(
+            &CaseWriteTool { access },
+            json!({"to": "ana lopez", "text": "Subject: Informe\n\nVa el informe.",
+                   "what": "the report for Ana"}),
+        )
+        .await;
+        assert_eq!(written["status"], json!("ok"), "{written}");
+        assert_eq!(
+            written["sent"],
+            json!(
+                "Your message to Ana López went, in a new conversation of the case. What you \
+                 write as this turn's answer goes to Pedro Ruiz."
+            )
+        );
     }
 
     /// §2: a file of the message the ED answers goes alone, by name, beside a forward of that

@@ -147,6 +147,14 @@ impl TurnAnswer {
     pub fn may_be_none(&self) -> bool {
         self.goes == Goes::Nowhere || self.left_out().is_some() || self.held_for_registration()
     }
+
+    /// Whether what the turn writes goes, as things stand, to whoever wrote its message: its
+    /// answer goes to them (`may_be_left_out`), the model has not left the message unanswered and
+    /// no registration holds it. What a case tool that wrote to someone else says of the turn's
+    /// answer (FINDINGS A-552).
+    pub fn goes_to_who_wrote(&self) -> bool {
+        self.may_be_left_out() && !self.may_be_none()
+    }
 }
 
 /// `no_answer` for one turn, whose answer it can leave out.
@@ -302,6 +310,7 @@ mod tests {
             assert!(!answer.may_be_none() && !answer.held_for_registration());
             answer.hold_for_registration();
             assert!(answer.may_be_none() && answer.held_for_registration());
+            assert!(!answer.goes_to_who_wrote());
             assert_eq!(answer.left_out(), None);
         }
 
@@ -336,6 +345,10 @@ mod tests {
     async fn a_persons_message_can_be_left_unanswered_and_no_other() {
         let person = Arc::new(TurnAnswer::of_turn(&message(IO, json!({}))));
         assert!(!person.may_be_none());
+        // What it writes goes to the person, until it is left unanswered; a workflow's request
+        // is answered to the workflow.
+        assert!(person.goes_to_who_wrote());
+        assert!(!TurnAnswer::of_turn(&message("WF.orders@worker1", json!({}))).goes_to_who_wrote());
         let tool = NoAnswerTool::new(person.clone());
         for no_reason in [" \n", "placeholder"] {
             let refused = tool.call(json!({ "why": no_reason })).await.unwrap();
@@ -348,6 +361,7 @@ mod tests {
         assert_eq!(answer.unwrap(), json!({"status": "ok", "answered": false}));
         assert_eq!(person.left_out().unwrap(), "a thank-you that closes it");
         assert!(person.may_be_none());
+        assert!(!person.goes_to_who_wrote());
 
         let result = json!({
             "capability_result": {

@@ -298,6 +298,12 @@ Juan and tells him in A (`case_tell`). Before this, nothing said so.
 - **Opened by the ED:** with `case_open`, or with a tool that needs a case and was given none (§3.2;
   §9.1).
 - **Closed by the ED,** with what came of it (`case_close`). Its pending alarms are canceled on SY.timer.
+  - **A case that cannot be done as it was asked ends the same way** (decided 2026-12-27, FINDINGS A-553): its
+    result goes back to whom it is for, and the case closes. *"el asunto vuelve a quien dio la orden"*, as a
+    result and not a consult, even when the person said not to be consulted. `case_close`'s card says it; no
+    count and no wait is written anywhere. Two EDs by mail, each ordered to accept no other day, had stopped
+    writing to each other and kept an alarm each to insist the next day: nobody decided.
+  - If that person writes back, their turn shows the closed case and the ED goes on with it (below).
 - **Closed by the software** after 30 days without a line in its log: the operator's cap.
   - It is closed as `expired`, and its alarms are canceled.
   - The ED's next turn names it once, so the ED can tell whom it owes, if anyone.
@@ -413,6 +419,12 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 ### 3.3 Writing now
 
 - **During the turn:** `case_write` and `case_tell` send as a turn's answer is sent.
+  - **Their result says whom the turn's answer goes to** (decided 2026-12-27, FINDINGS A-552), after what went:
+    *"… What you write as this turn's answer goes to Marta Ruiz."* Only on a turn that answers the person who
+    wrote, an IO's message, while the ED has not left it unanswered: nothing on a due task's turn, a notice's,
+    another ED's or a result's. An ED told *"no need to answer me"* did its work with these tools and then sent
+    its summary of the turn to that person. The fact alone: how to send nothing is `no_answer`'s card's.
+    `case_pass` says it already, in `introduce`.
   - The message goes to the conversation's IO, for its person.
   - It is stamped as the ED while identity confirms it (`address_to_conversation`, capabilities.rs).
   - It is kept and sent again for an hour if the IO does not take it (sent_answers.rs, A-454, A-459).

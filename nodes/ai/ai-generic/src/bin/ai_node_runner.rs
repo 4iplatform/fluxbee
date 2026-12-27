@@ -1120,11 +1120,8 @@ impl AiNode for GenericAiNode {
         // The ED's place in its legal entity, and what the writer is to it
         // (docs/digital-executive-v1-layer-3.md §8); its capabilities, with who approves beyond
         // their responsibilities' limits (§14, step 4).
-        let org_chart = self.org_chart_for_turn();
+        let (org_chart, beyond) = self.org_chart_for_turn();
         let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
-        let beyond = org_chart
-            .as_ref()
-            .map(|(ed, chart)| chart.beyond_capability_limits(ed));
         let capabilities_block = self.capabilities_prompt_block(beyond.as_deref()).await;
         // Another ED's message: what it is, and the case it opened here for it, if any
         // (docs/digital-executive-v1-layer-3.md, step 3).
@@ -1858,19 +1855,33 @@ impl GenericAiNode {
     /// The ED's legal entity's structure for one turn (docs/digital-executive-v1-layer-3.md §8,
     /// §14's step 2), with the person the ED is: none on any other node, while identity does not
     /// confirm the person this agent speaks as, for a tenant with no legal entity, or while its
-    /// structure has not reached this hive (a DEBUG) or identity cannot be read (a WARN).
-    fn org_chart_for_turn(&self) -> Option<(String, Box<OrgChart>)> {
-        let source = self.org_chart.as_ref()?;
-        let ed = self.runtime_load.speaks_as_person()?;
+    /// structure has not reached this hive (a DEBUG) or identity cannot be read (a WARN). And who
+    /// approves beyond its capabilities' limits, as what was read says
+    /// (`OrgChartRead::beyond_capability_limits`): in a tenant with no legal entity nobody is
+    /// above the ED and it decides (FINDINGS A-551); none while nothing was read.
+    fn org_chart_for_turn(&self) -> (Option<(String, Box<OrgChart>)>, Option<String>) {
+        let Some((source, ed)) = self
+            .org_chart
+            .as_ref()
+            .zip(self.runtime_load.speaks_as_person())
+        else {
+            return (None, None);
+        };
         match source.read() {
-            Ok(OrgChartRead::Read(chart)) => Some((ed, chart)),
-            Ok(OrgChartRead::NoLegalEntity) => None,
-            Ok(OrgChartRead::NotOnThisHiveYet) => {
-                tracing::debug!(
-                    node_name = %self.node_name,
-                    "the legal entity's structure has not reached this hive yet: this turn goes without the ED's place"
-                );
-                None
+            Ok(read) => {
+                let beyond = read.beyond_capability_limits(&ed);
+                let chart = match read {
+                    OrgChartRead::Read(chart) => Some((ed, chart)),
+                    OrgChartRead::NoLegalEntity => None,
+                    OrgChartRead::NotOnThisHiveYet => {
+                        tracing::debug!(
+                            node_name = %self.node_name,
+                            "the legal entity's structure has not reached this hive yet: this turn goes without the ED's place"
+                        );
+                        None
+                    }
+                };
+                (chart, beyond)
             }
             Err(reason) => {
                 tracing::warn!(
@@ -1878,7 +1889,7 @@ impl GenericAiNode {
                     reason = %reason,
                     "the legal entity's structure could not be read: this turn goes without the ED's place"
                 );
-                None
+                (None, None)
             }
         }
     }
@@ -2086,11 +2097,8 @@ impl GenericAiNode {
             Some(files) => Some(self.own_memory_prompt_block(files, &ctx.origin).await),
             None => None,
         };
-        let org_chart = self.org_chart_for_turn();
+        let (org_chart, beyond) = self.org_chart_for_turn();
         let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
-        let beyond = org_chart
-            .as_ref()
-            .map(|(ed, chart)| chart.beyond_capability_limits(ed));
         let capabilities_block = self.capabilities_prompt_block(beyond.as_deref()).await;
         let mut task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
         if let Some(kept) = alarm_kept_prompt_block(&ctx.origin) {
@@ -2283,6 +2291,7 @@ impl GenericAiNode {
                 files(),
             )
             .with_copies(ctx.copies.clone())
+            .with_answer(ctx.answer.clone())
             .with_system_mailbox(self.system_mailbox.clone());
             // The other EDs of its legal entity, whom its case tools write to by the internal path
             // and pass cases to (docs/digital-executive-v1-layer-3.md, step 3).
