@@ -388,6 +388,15 @@ through a circuit with a human; they close the company's rules, and the rules ad
 members decide. They are kept on the legal entity. Every legal entity would have an ED for continuous improvement
 and operational practices. The details for resolving a task also live there, beside the capabilities.
 
+**2026-12-27, still not opened** (the operator, in the talk of FINDINGS A-553, where an ED's native rules came
+near it): *"no se si centralizarlo o no"*. What they see coming: each capability with its fixed, known rules and
+a mechanism to ask a human referent, the one who knows how the company operates; what that person answers,
+whether it is a must or a casual word, is kept in that capability's operational practices, so the EDs get their
+rules made to measure as each company makes its way of operating explicit. *"todo un tema que no pense ni
+hablamos todavia, y no quiero levantarlo ahora."* Until then, the limit for the native ED: its fixed texts reach
+*"lo operativo logico que cuaquier humano haria"* and impose no rule that may be a company's operational
+practice.
+
 ---
 
 ## 14. How it is built

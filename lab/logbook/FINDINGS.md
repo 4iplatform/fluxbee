@@ -142,8 +142,9 @@ no change required
   not accept, goes up.
 - A-553 🟡 Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
-  times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. To talk (put:
-  the matter goes back to who gave the order, as a result).
+  times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. DECIDED
+  2026-12-27: the matter goes back to who gave the order, as a result; where the ED reads it is put
+  (`case_close`'s card).
 - A-552 🟢 An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
   mailed (seven times in 0.1.230's gate). To talk.
 - A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
@@ -1459,6 +1460,27 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   that it could not be done; (b) it goes up the ED's own structure (Tania to Marta; Pedro has none): a hop
   to someone who cannot decide another person's agenda; (c) as today. Mine: (a). The spot where the ED reads
   it (the alarm tool's card, the place's sentence) is the next detail.
+- **The operator, 2026-12-27:** *"si, el asunto vuelve a quien dio la orden, sigamos"* → (a).
+- **And the limit they set for it, the same message (layer 4, not opened:
+  docs/digital-executive-v1-layer-3.md §13):** *"no quiero ir muy lejos con esto, quiero llegar a lo
+  operativo logico que cuaquier humano haria pero imponer reglas que peuden ser operativas quisiera que se
+  armen segun empresa, por ahora estamos en el limite"*. So the native text says only what any person would
+  do (who was asked something and could not get it done says so to who asked); it fixes nothing that is a
+  company's way of operating (my reading of where the line is: how many times to insist, how long to wait,
+  who is copied). No count and no wait go into the text: the ED judges when the matter cannot be done as
+  asked, as it judged the loop by itself in the gate.
+- **As read in the case tools' cards (`cases_tools.rs`):** a case is "work you carry for someone", opened
+  "in this conversation, for its person"; `case_tell` is "to tell someone of a case what came of it";
+  `case_close` is "When the case is done or dropped, after you told whom it is for", and closing cancels its
+  pending tasks (its alarms); a closed case opens again with a new message (A-485). Every piece (a) needs
+  exists: no card says that a case that cannot be done as it was asked ends the same way.
+- **The next detail, put 2026-12-27: where the ED reads it.** (a) `case_close`'s card, one sentence: a case
+  that cannot be done as it was asked closes too, after telling whom it is for what came of it; the close
+  cancels its alarms and that person's answer opens it again; (b) the alarm tool's card (what an alarm is
+  not for); (c) the place's block, which an ED with no position does not read and which is the structure's,
+  not a person's order. Mine: (a) alone, and the gate (the same scene three times, and one with the softer
+  order "no me consultes" alone) says whether the alarm's card needs its sentence. Not known before the
+  gate: whether a card outweighs a person's explicit "segui hasta que acepte".
 
 ### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
