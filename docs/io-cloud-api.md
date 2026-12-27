@@ -2586,8 +2586,10 @@ change is in the runtime every ED runs, and its package is the same.
 - **What an ED decides alone.** An ED with a position reads, next to its boss's name, that what falls
   in its responsibilities and within their limits it decides alone, with what it has. What passes a
   limit still goes to whoever approves it (§5, `set_position`: `limits`, `approver`).
-- **A case that cannot be done as it was asked.** An ED closes it after telling the person it is for
-  what came of it; the case's alarms end with it. If that person writes back, the ED goes on with it.
+- **A case that cannot be done as it was asked.** An ED now reads that such a case ends too: it tells
+  the person it is for what came of it and closes it, and the case's alarms end with it. If that
+  person writes back, the ED goes on with it. Not yet what an ED does under a person's order not to
+  be consulted (§10).
 - **An ED with no position.** In a tenant whose legal entity has a structure, an ED that holds no
   position takes what passes its limits to whoever fills the top of that structure, by name. It is
   a last resort: the normal case is an ED with a position.
@@ -3530,6 +3532,16 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.231:** on PROD, 2026-12-27 from 19:47Z (`lab/DEPLOYMENTS.md`, 0.1.231). In a test tenant: a
+purchase within a position's limit was ordered with nothing going up, and one past it went to whoever
+approves and waited for the word, four times of four. An ED that holds no position took a request past
+its capability's limits to the person at the top of the structure within 40 s, and closed its case on
+her decision. A mail that asks an ED for no answer got no acknowledgement in 13 of 14. Two things an
+ED reads and
+did not do: with a clash inside its own responsibility it still went up to its boss (four of four), and
+two EDs by mail, each told by its person not to be consulted, stopped writing but kept the matter on
+an alarm and told nobody (two of two).
 
 **0.1.230:** on PROD, 2026-12-24 from 18:46Z (`lab/DEPLOYMENTS.md`, 0.1.230). In a test tenant: two EDs
 of one legal entity exchanged 24 messages on one matter, and the 21st and the 23rd went. A matter neither

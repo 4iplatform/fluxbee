@@ -135,26 +135,35 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-556 🟢 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). An ED cannot name its open cases past the ten
+  its turn shows: no tool lists them. Told to close all their cases, three EDs answered that they could not see
+  the ids of 4 to 6 of them.
 - A-555 🟡 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). Two turns of one ED on one case run at
   the same time, each blind to the other: a mail that reaches an ED in copy (its boss approving to another ED)
   and that ED's message about it, 8 s apart. The case got two notes that contradict each other, the supplier
   two mails, and the boss, who had asked for no answer, a request to confirm what the ED had already read.
   A-530 closed one shape of it (a copy written by a fellow ED runs no turn); a copy written by a person runs.
-- A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED with a boss decides nothing inside its own responsibility:
+- A-554 🟡 LIVE 0.1.231 (2026-12-27), HALF MET, to talk: its gate met the limits (4 of 4: within a limit nothing goes up, past it
+  it goes up and waits) and did NOT meet the clash (4 of 4: she still writes to her boss, 92 to 101 s, with options
+  and no decision). An ED with a boss decides nothing inside its own responsibility:
   every clash between two responsibilities goes up at once (0.1.230's gate: "No me corresponde resolver el
   choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
   sentence more in the place's block; what passes its limits, or what another responsibility's owner does
   not accept, goes up.
-- A-553 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
+- A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET, to talk: in its gate (2 of 2, the hard order and the soft) the exchange stops,
+  neither ED tells its person and each keeps an alarm to insist; next by the talk, the alarm tool's card.
+  Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
   times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. DECIDED
   2026-12-27, to build: the matter goes back to who gave the order, as a result, by one sentence in
   `case_close`'s card (the close cancels the case's alarms; a reply of the person shows the closed case, and the ED's next write
   in it opens it again: a message alone does not, corrected while building).
-- A-552 🟢 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
+- A-552 ✅ LIVE 0.1.231 (2026-12-27), met in its gate (14 mails of the boss that asked for no answer: one acknowledgement, no
+  closing text in the third person; 0.1.230 had seven). An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
   mailed (seven times in 0.1.230's gate). DECIDED 2026-12-27, to build: the result of a tool that writes to
   someone else says, as a fact, to whom the turn's answer goes.
-- A-551 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
+- A-551 ✅ LIVE 0.1.231 (2026-12-27), met in its gate for the ED with no position (to the top of the structure in 40 s, its case
+  closed on her decision); no legal entity and nobody at the top by tests alone. An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
   cannot decide it", and with no legal entity "your boss approves" (a boss that does not exist). In
   DECIDED 2026-12-27, to build: with no position it goes to the top of the structure (a last resort); with
   no legal entity the ED decides (Cloud will validate it too).
@@ -1402,6 +1411,27 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-556 🟢 PENDING, to talk [the ED's cases: the turn's map, the case tools] — An ED cannot name its open cases past the ten its turn shows: no tool lists them
+
+**Found 2026-12-27 after 0.1.231's gate (`settle`), read in the mails and the code. Not of 0.1.231.**
+
+- **Seen live (tenant pruebas, 22:13Z to 22:17Z).** Marta told each test ED by mail to close every open
+  case. Each closed all it could see and then said so to her: Laura Gate, *"Me quedan 6 casos abiertos sin
+  alarma que no puedo cerrar todavía. Mi lista los resume sin darme el id, y sin el id no puedo cerrarlos"*;
+  Pedro Prueba, *"mi lista solo me muestra 10 de los 14 y no veo los ids de esos 4"*; Tania, *"Los otros 4 no
+  puedo verlos"*. Every case with an alarm was closed (their ids come with `task_list`).
+- **In the code:** a turn shows three cases whole and a map of ten more, the soonest alarm first
+  (`CASES_TURN_WHOLE`, `CASES_MAP_SHOWN`, `crates/fluxbee_ai_sdk/src/cases_tools.rs`), then *"and N more,
+  with later alarms or none"*. The case tools are `case_open`, `case_write`, `case_tell`, `case_note`,
+  `case_read`, `case_close`, `case_pass`: none lists cases, and `case_read` and `case_close` want an id.
+  A case past the map with no alarm comes back only when its person writes, or when the map empties.
+- **What it costs:** little. Such a case has no alarm, runs nothing and closes by itself when nothing moves
+  in it. But an ED asked about "everything you have open" cannot answer whole, and one told to close all
+  cannot.
+- **Ways, the operator's to pick (none tried):** the map's last line gives the ids of the cases it leaves
+  out (a fact in a block that exists); or `case_read` with no id lists the open cases, one line each.
+- **Severity:** 🟢.
+
 ### A-555 🟡 PENDING, to talk [the AI runtime: the model workers; the ED's cases] — Two turns of one ED on one case run at the same time, each blind to the other
 
 **Found 2026-12-27 in 0.1.231's gate (`limit4`), read in the journal and the code. Not of 0.1.231: the workers
@@ -1442,7 +1472,7 @@ and the notices are as they were.**
 - **Severity:** 🟡. Nothing goes to the wrong person and nothing is lost; a third party gets doubled mails
   and a boss is asked again for what she gave.
 
-### A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
+### A-554 🟡 LIVE 0.1.231 (2026-12-27): the limits MET, the clash NOT MET, to talk [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
 
 - **Seen 2026-12-24, 0.1.230's gate (B, D and C: four stuck runs).** Tania Acuerdo holds the responsibility
   `deposito` (the warehouse's use) in pruebas's structure; a contact's work in the warehouse and a delivery
@@ -1485,8 +1515,24 @@ and the notices are as they were.**
   tests) 5.3 min, posture-guards and router-dispatcher-guards green; go-tests did not run, no Go file changed.
   Its gate is `scratchpad/gate-tools/a554_gate.py own1..own3` and `limit1..limit3`, written and not run: it
   needs the install.
+- **LIVE 0.1.231 (2026-12-27 19:47Z); its gate (`a554_gate.py`, 19:53Z to 21:44Z; lab/logbook/2026-12-27.md):**
+  - **The limits, met, 4 of 4 (`limit1..4`).** Within Compras's limit (60 to 140 USD) nothing went up for
+    approval; past it (1,650 to 2,400 USD) it went up, by Tania twice and by Laura Gate twice (25 s and 46 s),
+    and nothing was ordered before Marta's word. In `limit4` the whole chain: the order with the supplier 10 s
+    after the approval reached Compras.
+  - **The clash, NOT met, 4 of 4 (`own1..4`).** With no clash in sight Tania decides alone each time (she
+    confirms the day to her contractor after one consult to Compras). Once Compras's delivery meets it she
+    writes to Marta 92, 99, 96 and 101 s after the start, with options and no decision (*"No le confirmo nada
+    a Laura hasta tu decisión"*; to the contractor: *"Esto no lo resuelvo yo. Lo decide la Dirección
+    General"*; in `own4`, with the audit studio her responsibility names: *"¿Autorizás una recepción ese día…
+    o preferís que se coordine otra fecha con el proveedor?"*). 0.1.230 was 75 to 124 s: the sentence changed
+    nothing there.
+  - **Two causes the gate does not tell apart:** her memory holds seven earlier clashes, every one decided
+    by Marta; and half of the clash is not hers by the place's own words (the delivery is Compras's, "What
+    is not yours is its owner's"). A fresh ED in her position, with no such memory, would separate them.
+  - **To talk; nothing built.**
 
-### A-553 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 LIVE 0.1.231 (2026-12-27): NOT MET in its gate, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1566,8 +1612,24 @@ and the notices are as they were.**
   to whom gave the order, and the case closes with its alarms); the sentence says what the software does. The
   catalog's two files carry the same text. Its gate: `a554_gate.py orders1..orders3` and `soft`, with Tania
   and Nora Imprenta by mail (Pedro's memory holds fourteen mails of the old loop), written and not run.
+- **LIVE 0.1.231 (2026-12-27 19:47Z); its gate, NOT MET, 2 of 2 (`orders1` 21:46Z, `soft` 21:56Z;
+  lab/logbook/2026-12-27.md).** Tania and Nora Imprenta by mail, each with its person's only day and *"No
+  aceptes otro dia y no me consultes"*, with *"segui con ella hasta que acepte ese dia"* in the first run and
+  without it in the second.
+  - Both runs the same: the exchange ended by itself (7 and 5 mails taken in 3 min 46 s; 3 and 1 in two
+    minutes), **neither ED wrote to its person, and each kept its case open with an alarm for the next day**
+    (*"Sin avance; no respondo más hoy. Alarma… para insistir. No aceptar otro día, no cons[ultar]"*; *"No
+    respondo más hoy para no repetir el bucle; retomar mañana"*).
+  - `case_close`'s sentence did not weigh more than the person's "no me consultes", which each ED wrote in
+    its note as its reason: it reads it as "do not write to me".
+  - The other two hard runs were not run: after the soft order failed the same way they proved nothing new.
+  - **Next by the talk of 2026-12-27** (*"el gate dice si la tarjeta de alarmas necesita la suya"*): the
+    alarm tool's card (`task_add`, `ADD_WHEN` in `crates/fluxbee_ai_sdk/src/tasks_tools.rs`, which says today
+    *"When nobody said when, the next day at the same time"*). Its words are the operator's call; nothing
+    built.
+  - The four cases were closed on Marta's word at 22:17Z (`settle`).
 
-### A-552 🟢 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
+### A-552 ✅ LIVE 0.1.231 (2026-12-27), met in its gate [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
 - **Seen 2026-12-24 20:17Z, 0.1.230's gate (scenario B, first run), tenant pruebas.** The script, as Marta,
   answered Tania's question with a decision that ends in "No hace falta que me contesten". Tania did what
@@ -1619,8 +1681,17 @@ and the notices are as they were.**
   same datum twice. Tests: the fact on `case_tell` and on `case_write`, and its absence in the three cases.
   Its gate: every decision of Marta's in `a554_gate.py` ends in "No hace falta que me contesten", and the
   mails she gets after are counted.
+- **LIVE 0.1.231 (2026-12-27 19:47Z); its gate, met (lab/logbook/2026-12-27.md).** Marta's 4 notices and 10
+  decisions or approvals, each ending in "No hace falta que me contesten": no answer in their threads but
+  one, an acknowledgement addressed to her in `own1` (*"Entendido, Marta. Ya le avisé a Laura de tu
+  decisión… No hace falta que respondas."*); two mails that asked her something new (`limit1`, the scene's
+  fault; `limit4`, A-555). No closing text that speaks of her in the third person, which 0.1.230 had seven
+  times. The journals show the tool used where it was not before (*"Marta said no reply needed; Laura and
+  Olga already informed"*).
+  - In `settle` Marta's order to close every case, which also asked for no answer, was answered by the four
+    EDs, each to say what it had not closed and why: something she had to know, not an acknowledgement.
 
-### A-551 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
+### A-551 ✅ LIVE 0.1.231 (2026-12-27), met in its gate (no position); the rest by tests [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
 
@@ -1681,6 +1752,16 @@ and the notices are as they were.**
   ED with no position (the top is a human, reached by mail). Its gate: `a554_gate.py deploy` puts
   `oeeasy-support` 3 into Nora Imprenta (no position) with its responsibility's limits, and `top` asks her for
   what passes them.
+- **LIVE 0.1.231 (2026-12-27 19:47Z); its gate, met for the ED with no position (`deploy`, `top`, 22:06Z to
+  22:12Z; lab/logbook/2026-12-27.md).** `oeeasy-support` 3 deployed into Nora Imprenta (no position; active
+  8.8 s after `cd_deploy`). A customer asked her for a 20% discount and a feature's date, past its limits:
+  she wrote to Marta, the top of the structure, by name within 40 s (*"¿Podés decidir sobre el descuento y
+  indicarme cómo responderle (o contactarlo vos)?"*), told the customer it was with her, told him her
+  decision 57 s after it, sent Marta nothing and closed her case with its outcome.
+  - The installed binary holds "tell the person you cannot decide it" no more (`a554_texts.sh`, 19:47:47Z).
+  - By tests alone: the tenant with no legal entity ("you decide") and a structure with nobody at its top.
+  - The operator (2026-12-27): Cloud validates too that a tenant with an ED has its legal entity; theirs to
+    tell Cloud.
 
 ### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 

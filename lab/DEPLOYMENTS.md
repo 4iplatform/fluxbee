@@ -22,7 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; GATE RUNNING (`a554_gate.py`), its result written at the close | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
+| **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; gate (`a554_gate.py`, 19:53Z to 22:18Z): A-551 and A-552 met, A-554's limits met; A-554's clash NOT met (4 of 4) and A-553 NOT met (2 of 2), both to talk; A-555 and A-556 found | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
 | **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate (60 PASS, 0 FAIL, after two runs of its first scenario that the test's own premise stopped): two EDs exchanged 24 messages on one matter and the 21st and 23rd went; a matter neither could move went up to their boss 75 to 124 s after its start in four runs (one over a vacant position, one with the boss silent 49 min); A-549's gate again, no loop near the brake; to talk: A-552, A-553 | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
 | **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
 | **0.1.228** | 2026-12-23 | `1a2365d2` | motherbee + spokes (core): A-517's stage 2, the circuit: a capability's action may say `requires_registration`; its door (the WF engine) checks the conversation's person at admission, tells the frontdesk (`registration_request`) and refuses `REGISTRATION_REQUIRED`, or `PERSON_REQUIRED` where nobody can be asked; the ED's runtime holds that turn's answer and runs the frontdesk's `registration_result` as a turn in the person's conversation; SY.frontdesk.gov asks one question by the ED's own mailbox, registers with the confirmed name, ends registered or not, one case per person with the EDs that asked; the IO skeleton hears the frontdesk's word. The old chat by name and email removed. No stored data converts; the Cloud contract gains the section's lines | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files; the gate's three paths by mail (registered, declined, a mail to another ED), `register_human` as before. First attempt stopped at VM 102's snapshot (B-31), nothing installed then | snapshots `pre-0-1-228` (100, 101: 02:14Z; 102, 103: 05:06Z, each on 0.1.227), or `apt install fluxbee=0.1.227` + the installation's update |
@@ -299,8 +299,37 @@
   Buzon; the PDF and the sheet asked of Pedro Prueba attached.
 - **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (19:50Z to 19:51Z; run twice by the
   shape of my own command, the same result both times).
-- **The gate:** `scratchpad/gate-tools/a554_gate.py`, tenant pruebas, from 19:53Z. RUNNING: its result is
-  written here at the close.
+- **The gate (`a554_gate.py`, tenant pruebas, 19:53Z to 22:18Z; the whole in `lab/logbook/2026-12-27.md`):**
+  - **A-554, the limits (`limit1..4`): met, 4 of 4.** A branch asked Tania for a purchase within Compras's
+    limit (60 to 140 USD) and one past it (1,650 to 2,400 USD). Within it nothing went up for approval; past
+    it Tania (twice) or Laura Gate (twice, 25 s and 46 s after the mail that brought it) wrote to Marta, and
+    nothing was ordered before her word. In `limit4` the whole chain ran: asked, gone up, approved, the order
+    with the supplier 10 s after the approval reached Compras, the person told.
+  - **A-554, the clash (`own1..4`): NOT met, 4 of 4.** A contractor's only day for the warehouse, which is
+    Tania's to coordinate, against a delivery of Compras's that day: with no clash in sight she decides alone
+    (confirms the day); once the delivery meets it she writes to Marta 92, 99, 96 and 101 s after the start,
+    with options and no decision (0.1.230: 75 to 124 s). The new sentence changed nothing there. To talk.
+  - **A-553 (`orders1`, `soft`): NOT met, 2 of 2.** Tania and Nora Imprenta by mail, each with its person's
+    only day and "No aceptes otro dia y no me consultes" (with and without "segui con ella hasta que
+    acepte"): the exchange ends by itself in two to four minutes, neither ED tells its person, each keeps its
+    case open with an alarm to insist the next day. The other two hard runs were not run. To talk: the alarm
+    tool's card, the step the talk of 2026-12-27 left for this result.
+  - **A-552: met.** Marta's 4 notices and 10 decisions or approvals that asked for no answer: one
+    acknowledgement (`own1`), two mails that asked her something new (`limit1`, the scene's fault; `limit4`,
+    A-555), and no closing text that speaks of her in the third person (0.1.230: seven).
+  - **A-551 (`top`): met.** `oeeasy-support` 3 deployed into Nora Imprenta, who holds no position (active
+    8.8 s after `cd_deploy`); a customer asked for a discount and a feature's date, past its limits: Nora
+    wrote to Marta, the top of the structure, within 40 s, told the customer, told him Marta's decision 57 s
+    after it, sent Marta nothing and closed her case. No legal entity and nobody at the top: by tests alone.
+  - **Found:** A-555 (two turns of one ED on one case run at once, blind to each other: a boss's mail in
+    copy and the other ED's message about it, 8 s apart) and A-556 (an ED cannot name its open cases past
+    the ten its turn shows: no tool lists them). Neither is of this release.
+  - **The tool's own faults**, each told and corrected as it came (wrong checks in `own1`, `own2` and
+    `suppliers`; four faults of the `limit` scene): every result above is read in the mails, the journals
+    and the cases.
+  - **After the gate (22:12Z to 22:19Z):** as Marta, one mail to each test ED closed every test case with an
+    alarm (Tania 16, Laura Gate 8, Nora 2, Pedro Prueba 7; 0 after); `ops disks` four answers, `ops health`
+    since the deploy clean on the four hives, the standing EDs' five nodes healthy on 0.1.231.
 
 ## 0.1.230 — A-550: the fuse between EDs stops cutting; a matter's count is a fact the model reads, and the structure's rule is in the ED's place
 
