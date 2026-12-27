@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; GATE RUNNING (`a554_gate.py`), its result written at the close | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
 | **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate (60 PASS, 0 FAIL, after two runs of its first scenario that the test's own premise stopped): two EDs exchanged 24 messages on one matter and the 21st and 23rd went; a matter neither could move went up to their boss 75 to 124 s after its start in four runs (one over a vacant position, one with the boss silent 49 min); A-549's gate again, no loop near the brake; to talk: A-552, A-553 | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
 | **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
 | **0.1.228** | 2026-12-23 | `1a2365d2` | motherbee + spokes (core): A-517's stage 2, the circuit: a capability's action may say `requires_registration`; its door (the WF engine) checks the conversation's person at admission, tells the frontdesk (`registration_request`) and refuses `REGISTRATION_REQUIRED`, or `PERSON_REQUIRED` where nobody can be asked; the ED's runtime holds that turn's answer and runs the frontdesk's `registration_result` as a turn in the person's conversation; SY.frontdesk.gov asks one question by the ED's own mailbox, registers with the confirmed name, ends registered or not, one case per person with the EDs that asked; the IO skeleton hears the frontdesk's word. The old chat by name and email removed. No stored data converts; the Cloud contract gains the section's lines | ✅ live, health clean on the four hives at the deploy's end and after the gate; the smoke's 24, the standing EDs' 9 and their files; the gate's three paths by mail (registered, declined, a mail to another ED), `register_human` as before. First attempt stopped at VM 102's snapshot (B-31), nothing installed then | snapshots `pre-0-1-228` (100, 101: 02:14Z; 102, 103: 05:06Z, each on 0.1.227), or `apt install fluxbee=0.1.227` + the installation's update |
@@ -240,6 +241,66 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.231 — A-554, A-553, A-552, A-551: the ED decides what is its own, a case that cannot be done goes back, and nobody reads "you cannot decide it"
+
+- **Date:** 2026-12-27 (2026-12-27 19:44Z; 16:44 ART) · **Previous version:** 0.1.230 · **Commit:** `83ab9a85`
+  (the code is `4e4f81b0`, branch `coa/a554-ed-decides-and-closes`, joined by fast-forward; a notes commit on
+  it).
+- **Scope:** motherbee and the three spokes (core). The AI SDK (`org_chart.rs`, `cases_tools.rs`,
+  `no_answer.rs`) and `ai.generic` (every AI node). No package changes; no order of Cloud's changes; no ED
+  needs an order; identity untouched.
+- **Why:** FINDINGS A-554, A-553, A-552, A-551: what 0.1.230's gate showed, talked one point at a time on
+  2026-12-27. The operator's words: *"si, la ED decide lo suyo dentro de sus límites"*; *"si, el asunto vuelve
+  a quien dio la orden"*; *"si, el resultado de la herramienta dice a quién va"*; *"si, va al puesto más alto
+  de la estructura ... salida de maxima pero no deberia ser lo normal"*; *"si, lee "decidís vos" sin entidad
+  legal ... igual vamos a hacer el caso (b) en el tenant tambien"*. Their word on this install: *"si, instalá
+  los cuatro ítems como release 0.1.231"*.
+- **What changed:**
+  - **An ED's place (A-554):** next to its boss's name, "What falls in your responsibilities and within their
+    limits, you decide alone, with what you have.", before 0.1.230's two sentences.
+  - **`case_close`'s card (A-553):** "When the case is done, dropped, or cannot be done as it was asked: after
+    you told whom it is for what came of it. If they write back, that turn shows you the closed case, to go
+    on with it."
+  - **`case_write` and `case_tell` (A-552):** on a turn that answers the person who wrote, their `sent` ends
+    "What you write as this turn's answer goes to <person>."; nothing on any other turn, once the message was
+    left unanswered, or while a registration holds the answer. `case_pass` is as it was (its `introduce` says
+    it).
+  - **An ED with no position (A-551):** what passes its limits goes to whoever fills the top of the structure,
+    by name (`case_write`); with nobody there, and in a tenant with no legal entity, it decides. A structure
+    not read in the turn keeps "your boss approves: ask them".
+- **What it does to what was there:** nothing stored changes. Every ED reads the new texts from its next turn.
+- **Verified before:** GitHub CI green on `4e4f81b0` (rust-tests 5.3 min: fmt, clippy with warnings denied and
+  the tests of both workspaces; the two guards; go-tests not triggered, no Go change). `fb-check` on the build
+  box did not run for this release.
+- **The control, on 0.1.230** (19:31Z to 19:32Z, `a554_gate.py look old`, reads only): in the 24 hours before,
+  Tania Acuerdo ran 26 due tasks and sent 14 mails by a case; cases still open with an alarm: Tania 9, Pedro
+  Prueba 7, Laura Gate 3 (the earlier gates' stuck matters, insisting by alarm every day).
+- **Build:** 19:29:59Z to 19:42:55Z, 12 min 56 s (0.1.230: 12 min 44 s); published 19:43Z in 8 s (the repo
+  dropped 0.1.221, `dist/` dropped 0.1.230's .deb).
+- **The deploy:** `ops deploy 0.1.231 --snapshot pre-0-1-231 --drop pre-0-1-230`, 19:44:20Z to 19:47:27Z,
+  186 s in all (0.1.230: 201 s), after `ops disks` (four answers, 2.3 s to 2.8 s) and `ops health` (clean
+  since 00:00Z): the snapshots 46.8 s (the four VMs new, each `pre-0-1-230` dropped), apt install on the
+  motherbee 54.4 s (75.6), the motherbee's admin on the version 25.5 s (25.2), the spokes answering 9.7 s
+  (10.1), `update_installation` answered in 25.3 s (partial, `upd-1798400797230`; 10.1 s last time), then:
+  the motherbee on target at +4.4 s, egress1 and ingress1 +22.6 s, worker1 +35.6 s (31.1). Core
+  `7b20bde8aa59ca6c`.
+- **The slow phases, named:** `update_installation`'s answer, 15.2 s more than in 0.1.230 (why is not read);
+  worker1 again the last hive, and later than before: by its own record its restarts began at +25.9 s (+11.9 s
+  in 0.1.230) and it settled at +32.9 s: A-547, a fifth time. Nothing off the normal in the run: no refusal,
+  no hang, no retry.
+- **After it:** the four hives on 0.1.231 (`7b20bde8aa59ca6c`), `failed=0` and no denial or drop on each at
+  the deploy's end; the edge's certificate and the web exposure as before. Each VM's one snapshot is
+  `pre-0-1-231`. The installed `ai_node_runner` holds each new text once and "tell the person you cannot
+  decide it" no more (`a554_texts.sh` on VM 101, 19:47:47Z; counted, never run).
+- **The standing EDs (9 PASS and their files):** before (19:44Z) their five nodes on 0.1.230; a mail sent to
+  each during the deploy (19:45:30Z) answered once; after, the five on 0.1.231 with new processes (from
+  19:46:27Z), each mailbox `connected`; a new mail answered in 17.9 s by Pedro Prueba and in 14.2 s by Laura
+  Buzon; the PDF and the sheet asked of Pedro Prueba attached.
+- **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (19:50Z to 19:51Z; run twice by the
+  shape of my own command, the same result both times).
+- **The gate:** `scratchpad/gate-tools/a554_gate.py`, tenant pruebas, from 19:53Z. RUNNING: its result is
+  written here at the close.
 
 ## 0.1.230 — A-550: the fuse between EDs stops cutting; a matter's count is a fact the model reads, and the structure's rule is in the ED's place
 
