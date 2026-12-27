@@ -330,6 +330,9 @@
   - **After the gate (22:12Z to 22:19Z):** as Marta, one mail to each test ED closed every test case with an
     alarm (Tania 16, Laura Gate 8, Nora 2, Pedro Prueba 7; 0 after); `ops disks` four answers, `ops health`
     since the deploy clean on the four hives, the standing EDs' five nodes healthy on 0.1.231.
+  - **Its size:** 157 turns of the four test EDs in 2 h 25 min (told before: 110 to 160 turns, 2.5 to 3 h).
+- **Closed 2026-12-27 22:21Z:** `main` = `daily_merge` = `d6c82567`, GitHub CI on main green (rust-tests
+  5.7 min and the two guards).
 
 ## 0.1.230 — A-550: the fuse between EDs stops cutting; a matter's count is a fact the model reads, and the structure's rule is in the ED's place
 
