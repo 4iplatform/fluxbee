@@ -146,9 +146,11 @@ no change required
   2026-12-27, to build: the matter goes back to who gave the order, as a result, by one sentence in
   `case_close`'s card (the close cancels the case's alarms; the person's answer opens it again).
 - A-552 🟢 An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
-  mailed (seven times in 0.1.230's gate). To talk.
+  mailed (seven times in 0.1.230's gate). DECIDED 2026-12-27, to build: the result of a tool that writes to
+  someone else says, as a fact, to whom the turn's answer goes.
 - A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
-  cannot decide it". To talk.
+  cannot decide it", and with no legal entity "your boss approves" (a boss that does not exist). In
+  talk since 2026-12-27 (put: an ED with no position takes it to the top of the structure).
 - A-548 🟢 SY.frontdesk.gov carries an immediate memory (a thread's summary and last turns) that its
   baked config turns off and nothing can turn on: code no path runs, left as found when A-517's stage 2
   removed the chat it was written for. Pending, low: delete it, with its store and its section of the
@@ -1417,6 +1419,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   cost, an ED deciding what its boss would have decided otherwise, is bounded by each responsibility's
   limits, which exist.
 - **The operator, 2026-12-27:** *"si, la ED decide lo suyo dentro de sus límites."* → (a).
+- **Read later the same day (`capabilities.rs`, `RESPONSIBILITIES_HEAD`):** for a capability's
+  responsibilities the capabilities' block already says it: "A capability's `responsibilities` are yours
+  with it: within their limits you decide alone; beyond them, {beyond}". The place's block says nothing of
+  the kind for a position's responsibilities: the sentence to add takes the same words.
 - **To build (not started; one small release with what the talks of A-553, A-552 and A-551 decide):** the
   sentence in the place's block of an ED with a position (an existing block, one sentence, no new section;
   the pace's and the count's facts stay as they are); the block's tests; a gate in pruebas: the stuck scene
@@ -1493,7 +1499,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   alarm to insist, the alarm tool's card gets its sentence. A control on 0.1.230 is on record already (the
   journals read above).
 
-### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
+### A-552 🟢 DECIDED 2026-12-27 (to build) [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
 - **Seen 2026-12-24 20:17Z, 0.1.230's gate (scenario B, first run), tenant pruebas.** The script, as Marta,
   answered Tania's question with a decision that ends in "No hace falta que me contesten". Tania did what
@@ -1523,10 +1529,34 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   answers only by a tool, the turn's text never sent: the robust way and a redesign of the answer's path
   (every IO, the registration's held answer, capabilities), not for now. Mine: (a), measured for free by the
   gate of A-554 and A-553 (its boss's decisions end in that sentence).
+- **The operator, 2026-12-27:** *"si, el resultado de la herramienta dice a quién va, sigamos"* → (a). **To
+  build (not started; the same small release as A-554 and A-553):** in a turn whose answer goes to a person
+  (`Goes::ToThePerson`, a person's message through an IO), the result of a case tool that writes to someone
+  else (`case_tell`, `case_write`, `case_pass`) carries one more field, a fact: to whom this turn's answer
+  goes, by the name the turn knows them by. Nothing in a due task's turn, a notice's or another ED's (their
+  own block says it). No new block, no new rule: how to send nothing stays in `no_answer`'s card. Tests of
+  the field on each of the three tools and of its absence on the other turns; the tools' catalog text.
+  **Measured by the gate of A-554 and A-553:** the boss's decisions end in "No hace falta que me contesten";
+  no mail to the boss follows. If the wrap-up text still goes, the next step is talked (answers only by a
+  tool is the redesign).
 
 ### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
+
+- **Read 2026-12-27, for the talk (point 4): three states, three texts.** What it comes to is who decides
+  what passes the limits of a capability's responsibilities (within them the ED "decides alone" in every
+  state). (1) In the structure with nobody filled above: "nobody fills a position above yours to approve:
+  you decide" (A-550). (2) In a tenant with a legal entity, holding no position (in pruebas: Pedro Prueba,
+  Nora Imprenta with `print-shop`): "nobody is above you to approve, since you hold no position: tell the
+  person you cannot decide it." (3) In a tenant with no legal entity, or while its structure has not reached
+  the hive: `BEYOND_NOT_READ`, "your boss approves: ask them (case_write by their name), and tell the person
+  it is being decided", a boss the ED cannot name and who, with no legal entity, does not exist.
+- **Put to the operator 2026-12-27, state (2) first, three ways:** (a) it goes to the top of the structure:
+  whoever holds the top position decides, named in the same sentence an ED with a boss reads ("someone in
+  the structure closes the decision": the structure exists, the ED is not placed in it yet); it writes to
+  them by `case_write`, by mail, as to any registered person; (b) it decides by itself, as one with nobody
+  above; (c) as today, until Cloud places it. Mine: (a). State (3) is the next point.
 
 ### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 
