@@ -3538,8 +3538,8 @@ purchase within a position's limit was ordered with nothing going up, and one pa
 approves and waited for the word, four times of four. An ED that holds no position took a request past
 its capability's limits to the person at the top of the structure within 40 s, and closed its case on
 her decision. A mail that asks an ED for no answer got no acknowledgement in 13 of 14. Two things an
-ED reads and
-did not do: with a clash inside its own responsibility it still went up to its boss (four of four), and
+ED reads and did not do: with a clash inside its own responsibility it still went up to its boss (four
+of four), and
 two EDs by mail, each told by its person not to be consulted, stopped writing but kept the matter on
 an alarm and told nobody (two of two).
 
