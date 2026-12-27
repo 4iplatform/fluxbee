@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.230** (2026-12-24). Read from the code,
+> Contract as of **fluxbee 0.1.231** (2026-12-27). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2577,6 +2577,25 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.231
+
+No order of yours changes, and nothing you read changes shape. No ED needs an order either: the
+change is in the runtime every ED runs, and its package is the same.
+
+- **What an ED decides alone.** An ED with a position reads, next to its boss's name, that what falls
+  in its responsibilities and within their limits it decides alone, with what it has. What passes a
+  limit still goes to whoever approves it (§5, `set_position`: `limits`, `approver`).
+- **A case that cannot be done as it was asked.** An ED closes it after telling the person it is for
+  what came of it; the case's alarms end with it. If that person writes back, the ED goes on with it.
+- **An ED with no position.** In a tenant whose legal entity has a structure, an ED that holds no
+  position takes what passes its limits to whoever fills the top of that structure, by name. It is
+  a last resort: the normal case is an ED with a position.
+- **An ED in a tenant with no legal entity.** What passes its limits it decides alone: nobody is above
+  it. Fluxbee does not refuse an ED in such a tenant. Decided 2026-12-27: Cloud validates on its
+  side that a tenant with an ED has its legal entity.
+- **No text of an ED ends in "I cannot decide it" any more.** In every state a decision has someone
+  who takes it: the ED, its boss, the top of the structure.
 
 ### 0.1.230
 

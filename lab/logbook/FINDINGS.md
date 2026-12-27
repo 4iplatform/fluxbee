@@ -135,6 +135,11 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-555 🟡 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). Two turns of one ED on one case run at
+  the same time, each blind to the other: a mail that reaches an ED in copy (its boss approving to another ED)
+  and that ED's message about it, 8 s apart. The case got two notes that contradict each other, the supplier
+  two mails, and the boss, who had asked for no answer, a request to confirm what the ED had already read.
+  A-530 closed one shape of it (a copy written by a fellow ED runs no turn); a copy written by a person runs.
 - A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED with a boss decides nothing inside its own responsibility:
   every clash between two responsibilities goes up at once (0.1.230's gate: "No me corresponde resolver el
   choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
@@ -1396,6 +1401,46 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-555 🟡 PENDING, to talk [the AI runtime: the model workers; the ED's cases] — Two turns of one ED on one case run at the same time, each blind to the other
+
+**Found 2026-12-27 in 0.1.231's gate (`limit4`), read in the journal and the code. Not of 0.1.231: the workers
+and the notices are as they were.**
+
+- **Seen live (tenant pruebas, 21:39Z).** Marta approved a purchase of 1,900 USD by one mail, to Tania with
+  Laura Gate in copy, ending in "No hace falta que me contesten". At Laura Gate:
+  - 21:39:03Z the mail came in as a notice `kind=copy` (trace `e6f8ab63`) and ran a turn (*"a notice ran the
+    model; its answer is never sent"*, 21:39:15Z). That turn read the case (`case_read cppfjs`, 21:39:06Z),
+    confirmed the order to the supplier and told Tania (`case_tell`, 21:39:13Z) and noted *"Marta aprobó por
+    escrito 1900 USD (mail, Cc a Laura). Confirmé pedido a Telefonia Entre Rios y avisé a Tania"*.
+  - 21:39:11Z Tania's message "Marta approved" came in by the internal path (trace `47d423e1`) and ran a
+    turn beside it. It had read the case before the first turn's note: it wrote to the supplier as well
+    (21:39:20Z) and noted *"Tania informó que Marta aprobó por escrito 1900 USD (no veo el mail en el
+    caso)"*.
+  - 21:39:36Z a third turn, with the two notes in the case, followed the later one and wrote to Marta in a
+    new conversation: *"no veo tu mail en mi caso, ¿me confirmás la aprobación por este medio? No emito la OC
+    hasta tener tu confirmación."* Then two more notes saying the same.
+- **What it cost:** the supplier got five mails of Laura Gate's in two minutes (two of them 7 s apart); the
+  case holds notes that contradict each other; Marta, who had read and approved and asked for no answer, got
+  a request to confirm it, and the purchase order waits for her.
+- **In the code:** LLM turns take any free model worker (`worker_pool_size: 4`,
+  `crates/fluxbee_ai_sdk/src/runtime.rs`), in no order by person or by case; each turn reads its cases when it
+  starts. A notice `copy` runs the model with every tool at hand (`NOTICES_THAT_RUN`, `kept_notice`). A-530
+  (0.1.226) closed one shape: a copy written by a fellow ED of the legal entity runs no turn
+  (`copy_by_a_fellow_ed`). A copy written by a person runs, and so do any two messages for one ED that arrive
+  seconds apart in two conversations.
+- **When it shows:** a boss who answers one assistant and copies the other, the plain way to approve by mail,
+  when the first assistant then tells the second. In `limit2` and `limit3` the copy went to Tania, who had
+  nothing to do with it but wait: the two turns did not collide.
+- **Ways, the operator's to pick (none tried):**
+  1. One ED, one turn at a time: its conscious takes its messages in the order they came. The cost: an ED
+     that several people write to at once answers them one after the other.
+  2. A tool that writes in a case says, in its result, what was added to that case since the turn read it,
+     as a fact: the second turn would have read "Marta aprobó por escrito (mail, Cc a Laura)" before it
+     wrote.
+  3. As it is: a person's copy seconds before a fellow ED's message is rare enough.
+- **Severity:** 🟡. Nothing goes to the wrong person and nothing is lost; a third party gets doubled mails
+  and a boss is asked again for what she gave.
 
 ### A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
 
