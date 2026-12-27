@@ -25,12 +25,6 @@ no change required
 
 ### IO (the skeleton, io.email.imap, the blob store, and what the next channel IOs take)
 
-- A-549 🟡 The mail node's loop bound cuts a person who writes fast: after the ED's 5 answers to one
-  address in one thread within 10 minutes, that address's next mail is a `loop_bound` notice, kept in
-  the history and never run, and nobody is told. Seen live 2026-12-23 in the operator's own test: a
-  person's sixth mail in seven minutes, the one that asked an ED for a web page with a link, got
-  silence. Built as designed (docs/io/io-email-imap-v1.md §8); to talk: what the bound does to a
-  mail it stops (mine: it waits and runs when the window frees a place, so nothing is lost).
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
@@ -141,6 +135,19 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-554 🟡 DECIDED 2026-12-27, to build. An ED with a boss decides nothing inside its own responsibility:
+  every clash between two responsibilities goes up at once (0.1.230's gate: "No me corresponde resolver el
+  choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
+  sentence more in the place's block; what passes its limits, or what another responsibility's owner does
+  not accept, goes up.
+- A-553 🟡 Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
+  and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
+  times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. To talk (put:
+  the matter goes back to who gave the order, as a result).
+- A-552 🟢 An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
+  mailed (seven times in 0.1.230's gate). To talk.
+- A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
+  cannot decide it". To talk.
 - A-548 🟢 SY.frontdesk.gov carries an immediate memory (a thread's summary and last turns) that its
   baked config turns off and nothing can turn on: code no path runs, left as found when A-517's stage 2
   removed the chat it was written for. Pending, low: delete it, with its store and its section of the
@@ -1384,6 +1391,38 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-554 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
+
+- **Seen 2026-12-24, 0.1.230's gate (B, D and C: four stuck runs).** Tania Acuerdo holds the responsibility
+  `deposito` (the warehouse's use) in pruebas's structure; a contact's work in the warehouse and a delivery
+  of Compras want it the same day. She wrote to her boss 75 to 124 s after the start, with the facts and
+  options, and decided nothing: "No me corresponde resolver el choque. Opciones: (a)… (b)… ¿Cómo lo
+  resolvemos?". With the boss silent for 49 minutes (C) neither ED decided. Once she holds a decision she
+  applies it alone (B's second run used the earlier decision for the new contacts and went up again only
+  when a contact refused it).
+- **The operator's question, 2026-12-24** (on the refusal an ED read from 0.1.229's fuse): does the agent
+  take it as *"tengo que cerrar o escalar el tema, con la info que tengo y lo mejor que pueda... no mas de
+  lo que tengo me van a dar pero igual tengo que resolver"*, or does it derive with no more?
+- **Why, as read in `org_chart.rs`:** an ED with a boss reads, per responsibility, "Your limits: none
+  stated. Beyond them, {boss} approves."; then "Your boss: {}. A matter of yours that you cannot move
+  forward goes up to your boss, who decides (case_write by their name). Stopping an exchange does not close
+  a matter."; and "What is not yours is its owner's". No sentence says that inside its responsibility it
+  decides: "What reaches you, you decide" is read only with nobody above.
+- **Put 2026-12-27 (point 1 of the talk on what the gate brought), two ways:** (a) one sentence more in that
+  same block: what falls in its responsibility and within its limits the ED decides with what it has; what
+  passes its limits, or what the owner of another responsibility does not accept, goes up; (b) as today,
+  every clash between two responsibilities goes up at once. Mine: (a), which is "someone in the structure
+  closes the decision" from the bottom and the decision of 2026-12-12 (the responsible ED decides); its
+  cost, an ED deciding what its boss would have decided otherwise, is bounded by each responsibility's
+  limits, which exist.
+- **The operator, 2026-12-27:** *"si, la ED decide lo suyo dentro de sus límites."* → (a).
+- **To build (not started; one small release with what the talks of A-553, A-552 and A-551 decide):** the
+  sentence in the place's block of an ED with a position (an existing block, one sentence, no new section;
+  the pace's and the count's facts stay as they are); the block's tests; a gate in pruebas: the stuck scene
+  whose disputed thing is the ED's own responsibility (the ED decides and tells the other owner and the
+  contacts; it goes up only when the other owner refuses), a scene past its limits (goes up, as today), and
+  a control on 0.1.230 (goes up at once).
+
 ### A-553 🟡 PENDING (to talk) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
@@ -1400,6 +1439,26 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **To talk:** whether an order "do not consult me" holds when the matter cannot move (the person is who can
   decide it), and what an ED with no position reads (A-551). By the gate's rule it is corrected where the
   options are read (`no_answer`'s card, the place's sentence), never in the alert.
+- **Read 2026-12-27 17:58Z, the journals since the gate ended (2026-12-24 22:30Z): the alarms went on and
+  nobody decided.** Tania Acuerdo: 21 alarms fired (14 on the 26th between 13:00Z and 22:00Z, 7 on the 27th
+  up to 15:00Z) over ten cases, several of them three times (each turn sets the next alarm); her cases sent
+  18 mails and 3 messages by the internal path. Pedro Prueba: 14 turns on a mail of Tania (six threads: the
+  meetings of 0.1.229's and 0.1.230's gates), all 14 left unanswered, his reasons the like of "Tania repeats
+  the same Monday-only position; the exchange makes no progress … Avoid loop … alarm Monday 28 continues";
+  his own alarms fire Monday 28. Laura Gate (the warehouse's and the offices' cases): 4 alarms, 5 messages
+  left unanswered. About 44 ED turns in two days on matters nobody can move, and neither person who gave the
+  order was told anything. The order itself said "segui con ella hasta que acepte": the insisting is what
+  the person asked for.
+- **The alarm tool's card, as read (`tasks_tools.rs`, `ADD_WHEN`):** "When you promise or wait for something
+  by a date: set it then, so it comes back when due, even if no one writes. When nobody said when, the next
+  day at the same time." Nothing on an alarm that only repeats what was said.
+- **Put to the operator 2026-12-27 (point 2 of the talk), three ways:** (a) the matter goes back to who gave
+  the order, as a result and not as a consult: when what was ordered cannot be done the ED tells that person
+  once, with the facts (what the other side holds), stops insisting to the other side and sets no alarm to
+  repeat the same; the decision was that person's all along, and "do not consult me" does not cover hearing
+  that it could not be done; (b) it goes up the ED's own structure (Tania to Marta; Pedro has none): a hop
+  to someone who cannot decide another person's agenda; (c) as today. Mine: (a). The spot where the ED reads
+  it (the alarm tool's card, the place's sentence) is the next detail.
 
 ### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
@@ -15365,6 +15424,11 @@ router reviews.
   2. A watch outside the machines: one that reads each VM's disk counters at the hypervisor every minute and says when a running machine completes nothing for some minutes. It does not prevent the hang; it turns two hours into minutes.
   3. The NFS mount's options on both servers (today the defaults), read against what the NAS takes. Not verified that any option avoids this.
 - **My recommendation (after the operator's word):** look at the NAS's log at the three times first; then 3, tried on one server; and 2 whatever is chosen.
+- **Read 2026-12-27 17:52Z to 17:57Z (routine reads, three days after the last work on the lab):** both servers online; the four hive disks answer (`ops disks`:
+  VM 100 in 3.1 s, 101 in 2.4 s, 102 in 2.4 s, 103 in 2.3 s); the motherbee up 71 h 56 min, since the hard stop and start of 2026-12-24 18:01Z (the hang before
+  it came 35 h 41 min after its start); VMs 101 to 103 up 4 d 13 h, since the server's start of 2026-12-23 04:32Z; `ops health` since 00:00Z clean on the four
+  hives, the five nodes of the standing EDs running with the deploy's processes. No hang in those three days. The operator's pick (2026-12-24: the NAS's
+  configuration reviewed, or the hive's disks on the servers' local disks) stays open.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
