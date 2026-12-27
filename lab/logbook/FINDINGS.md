@@ -150,7 +150,8 @@ no change required
   someone else says, as a fact, to whom the turn's answer goes.
 - A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
   cannot decide it", and with no legal entity "your boss approves" (a boss that does not exist). In
-  talk since 2026-12-27 (put: an ED with no position takes it to the top of the structure).
+  DECIDED 2026-12-27, to build: with no position it goes to the top of the structure (a last resort); with
+  no legal entity the ED decides (Cloud will validate it too).
 - A-548 🟢 SY.frontdesk.gov carries an immediate memory (a thread's summary and last turns) that its
   baked config turns off and nothing can turn on: code no path runs, left as found when A-517's stage 2
   removed the chat it was written for. Pending, low: delete it, with its store and its section of the
@@ -1540,7 +1541,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   no mail to the boss follows. If the wrap-up text still goes, the next step is talked (answers only by a
   tool is the redesign).
 
-### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
+### A-551 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
 
@@ -1575,6 +1576,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   structure was not read in that turn stay as today, a boss exists; (b) Cloud's validation, the operator's:
   no ED in a tenant with no legal entity, and the text stays; (c) as today. Mine: (a), a last resort like
   state (2)'s.
+- **The operator, 2026-12-27, on state (3):** *"si, lee \"decidís vos\" sin entidad legal, sigamos - igual
+  vamos a hacer el caso (b) en el tenant tambien, pero por las dudas hace el (a) para que no falle"* → (a),
+  and Cloud will validate too (theirs: no ED in a tenant with no legal entity). **To build (not started; the
+  same small release):** the turn tells a tenant with no legal entity (`OrgChartRead::NoLegalEntity`) apart
+  from a structure not read in that turn (not on this hive yet, identity unreadable); the first reads,
+  beyond a capability's limits, what an ED with nobody above reads ("nobody is above you to approve: you
+  decide"); the other two stay on `BEYOND_NOT_READ`. Its tests. Nothing for Cloud's contract: no order
+  changes.
+- **A-551's talk is closed (2026-12-27):** no position → the top of the structure (a last resort); no legal
+  entity → it decides (a safety under Cloud's validation); nobody above → it decides (0.1.230). No text an
+  ED reads ends in "you cannot decide it" once this is built.
 
 ### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 
