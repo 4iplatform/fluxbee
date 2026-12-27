@@ -135,20 +135,21 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
-- A-554 🟡 DECIDED 2026-12-27, to build. An ED with a boss decides nothing inside its own responsibility:
+- A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED with a boss decides nothing inside its own responsibility:
   every clash between two responsibilities goes up at once (0.1.230's gate: "No me corresponde resolver el
   choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
   sentence more in the place's block; what passes its limits, or what another responsibility's owner does
   not accept, goes up.
-- A-553 🟡 Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
+- A-553 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
   times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. DECIDED
   2026-12-27, to build: the matter goes back to who gave the order, as a result, by one sentence in
-  `case_close`'s card (the close cancels the case's alarms; the person's answer opens it again).
-- A-552 🟢 An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
+  `case_close`'s card (the close cancels the case's alarms; a reply of the person shows the closed case, and the ED's next write
+  in it opens it again: a message alone does not, corrected while building).
+- A-552 🟢 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
   mailed (seven times in 0.1.230's gate). DECIDED 2026-12-27, to build: the result of a tool that writes to
   someone else says, as a fact, to whom the turn's answer goes.
-- A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
+- A-551 🟡 BUILT 2026-12-27 (`4e4f81b0`, CI green), not installed. An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
   cannot decide it", and with no legal entity "your boss approves" (a boss that does not exist). In
   DECIDED 2026-12-27, to build: with no position it goes to the top of the structure (a last resort); with
   no legal entity the ED decides (Cloud will validate it too).
@@ -1396,7 +1397,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-554 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
+### A-554 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
 
 - **Seen 2026-12-24, 0.1.230's gate (B, D and C: four stuck runs).** Tania Acuerdo holds the responsibility
   `deposito` (the warehouse's use) in pruebas's structure; a contact's work in the warehouse and a delivery
@@ -1431,8 +1432,16 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   whose disputed thing is the ED's own responsibility (the ED decides and tells the other owner and the
   contacts; it goes up only when the other owner refuses), a scene past its limits (goes up, as today), and
   a control on 0.1.230 (goes up at once).
+- **Built 2026-12-27 (`4e4f81b0`; not installed).** `org_chart.rs`: an ED with a boss reads, right after its
+  boss's name, *"What falls in your responsibilities and within their limits, you decide alone, with what you
+  have."*, and then the two sentences of 0.1.230 (what it cannot move goes up; stopping closes nothing).
+  Whoever has nobody above reads no such sentence: it already reads that it decides what reaches it. Its tests
+  assert the whole line. GitHub CI on the branch `coa/a554-ed-decides-and-closes`: rust-tests (format, clippy,
+  tests) 5.3 min, posture-guards and router-dispatcher-guards green; go-tests did not run, no Go file changed.
+  Its gate is `scratchpad/gate-tools/a554_gate.py own1..own3` and `limit1..limit3`, written and not run: it
+  needs the install.
 
-### A-553 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1500,8 +1509,20 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   its person what came of it, closes the case, and no alarm of that case fires after; if an ED still sets an
   alarm to insist, the alarm tool's card gets its sentence. A control on 0.1.230 is on record already (the
   journals read above).
+- **Built 2026-12-27 (`4e4f81b0`; not installed), with a correction of what I told the operator.**
+  `case_close`'s card now reads: *"When the case is done, dropped, or cannot be done as it was asked: after
+  you told whom it is for what came of it. If they write back, that turn shows you the closed case, to go on
+  with it."* **The draft's last sentence was wrong, and so was what I said in the talk** (*"un caso cerrado se
+  abre de nuevo si esa persona vuelve a escribir (A-485)"*): read again in the code while building, a person's
+  message does NOT open a closed case (`case_arrival`: "a closed one logs nothing: a message does not open
+  it", docs/digital-executive-v1-cases.md §2.3). Their turn shows the closed case under *"Closed cases… If
+  this message goes on with one, use its id: writing to someone of it (case_tell), or a task in it (task_add),
+  opens it again"*, and the ED's next write in it opens it. The decision does not change (the matter goes back
+  to whom gave the order, and the case closes with its alarms); the sentence says what the software does. The
+  catalog's two files carry the same text. Its gate: `a554_gate.py orders1..orders3` and `soft`, with Tania
+  and Nora Imprenta by mail (Pedro's memory holds fourteen mails of the old loop), written and not run.
 
-### A-552 🟢 DECIDED 2026-12-27 (to build) [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
+### A-552 🟢 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
 - **Seen 2026-12-24 20:17Z, 0.1.230's gate (scenario B, first run), tenant pruebas.** The script, as Marta,
   answered Tania's question with a decision that ends in "No hace falta que me contesten". Tania did what
@@ -1541,8 +1562,20 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   **Measured by the gate of A-554 and A-553:** the boss's decisions end in "No hace falta que me contesten";
   no mail to the boss follows. If the wrap-up text still goes, the next step is talked (answers only by a
   tool is the redesign).
+- **Built 2026-12-27 (`4e4f81b0`; not installed).** On a turn that answers the person who wrote (an IO's
+  message, in a conversation that takes an answer), `case_write` and `case_tell` add to their `sent`, after
+  what went: *"What you write as this turn's answer goes to Marta Ruiz."* (`CaseAccess::with_turns_answer`;
+  the node gives the tools the turn's answer, `CaseToolsProvider::with_answer`, and
+  `TurnAnswer::goes_to_who_wrote` says whether it still goes). Nothing is added on a due task's turn, a
+  notice's, another ED's or a result's, once the model left the message unanswered, or while a registration
+  holds the answer. No card changed: how to send nothing stays in `no_answer`'s. **`case_pass` was left out,
+  against what was written above:** read in the code, its result already says where the turn's answer goes, in
+  `introduce` (*"Your answer to … in this conversation introduces them"*), and a second sentence would say the
+  same datum twice. Tests: the fact on `case_tell` and on `case_write`, and its absence in the three cases.
+  Its gate: every decision of Marta's in `a554_gate.py` ends in "No hace falta que me contesten", and the
+  mails she gets after are counted.
 
-### A-551 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
+### A-551 🟡 BUILT 2026-12-27 (`4e4f81b0`, GitHub CI green, in `daily_onworking_coa`; NOT installed) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
 **Read in the code 2026-12-24, in A-550's talk.** The operator's principle of that day: *"en una empresa no existe el, no resuelvo y tampoco existe el no tengo a quien derivar"*; someone in the structure closes the decision. For an ED with nobody filled above, A-550 changes the text (it decides). Left out of A-550, because no message between EDs can reach such an ED (the internal path is for members): an ED that holds no position reads *"you hold no position in X, your legal entity: you have no boss and no responsibilities of your own"* (`place_block`) and, beyond a capability's limits, *"nobody is above you to approve, since you hold no position: tell the person you cannot decide it."* (`beyond_capability_limits`); a pass by it is refused (*"a case passes only between its members"*, *"your tenant has no legal entity ... there is nobody to pass it to"*). To decide with the operator: what an ED outside a structure does with what passes its limits (it decides as its own top, or it stays as today until Cloud places it). Nothing coded.
 
@@ -1588,6 +1621,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **A-551's talk is closed (2026-12-27):** no position → the top of the structure (a last resort); no legal
   entity → it decides (a safety under Cloud's validation); nobody above → it decides (0.1.230). No text an
   ED reads ends in "you cannot decide it" once this is built.
+- **Built 2026-12-27 (`4e4f81b0`; not installed).** `org_chart.rs`: with no position, the place's line adds
+  *"A decision beyond your limits is taken by whoever is at its top, Marta Ruiz (Dirección): ask them
+  (case_write by their name) and tell the person it is being decided."*, and beyond a capability's limits
+  *"whoever is at the top of your legal entity approves, since you hold no position: …"*; with nobody filling
+  the top, both say that the ED decides. The top is every position with none above it that someone other than
+  the ED fills (`filled_top`). `OrgChartRead::beyond_capability_limits`: in a tenant with no legal entity,
+  *"nobody is above you to approve: you decide."* (it names no legal entity: an ED there reads of none
+  anywhere); a structure not read in the turn gives nothing, and the capabilities' block keeps its own words.
+  `ai_node_runner.rs` reads it once per turn (`org_chart_for_turn`). A test asserts that no text of the four
+  places holds "cannot decide". **Confirmed while building, in the code:** a name that is no ED of the
+  structure goes through `resolve_to`, which finds the people identity registered with that name, whoever
+  writes; it is the path Tania's mails to Marta took in 0.1.230's gate. The internal path stays closed to an
+  ED with no position (the top is a human, reached by mail). Its gate: `a554_gate.py deploy` puts
+  `oeeasy-support` 3 into Nora Imprenta (no position) with its responsibility's limits, and `top` asks her for
+  what passes them.
 
 ### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 
