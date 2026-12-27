@@ -279,7 +279,8 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
-- B-30 🔴 A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
+- B-30 🔴 (2026-12-27: no hang since 12-24, after the operator removed an iSCSI disk's configuration; if it
+  hangs again the hive's disks move to the servers' local disks, once both confirm.) A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
   motherbee stood "running" with no disk for two hours on 2026-12-21 (14:45Z to 16:45Z), Cloud's door
   answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20; the motherbee AGAIN on 2026-12-22 (02:17Z,
   seen at once in a test and back at 02:26Z). Brought back by stop and start. Pending:
@@ -15538,6 +15539,12 @@ router reviews.
   it came 35 h 41 min after its start); VMs 101 to 103 up 4 d 13 h, since the server's start of 2026-12-23 04:32Z; `ops health` since 00:00Z clean on the four
   hives, the five nodes of the standing EDs running with the deploy's processes. No hang in those three days. The operator's pick (2026-12-24: the NAS's
   configuration reviewed, or the hive's disks on the servers' local disks) stays open.
+- **The operator, 2026-12-27, in the talk (three ways were put: the NAS reviewed first, the four hive disks to local disks now, or the motherbee's alone now):**
+  *"yo saque una configuracion de un disco iscsi que puede que haya sido el problema si desde el 24 no se colgo puede ser eso, si pasa de vuelta hay que mover
+  los discos a los locales de los server... pero con confirmacion de los dos."* So: nothing is moved now; the iSCSI disk's configuration they removed may have
+  been the cause (what it was and when it went is theirs to say; not read by me); **if a disk hangs again, the hive's disks move to the servers' local disks,
+  and only once both confirm it** (my reading: I confirm from the routine reads that it is the same hang, they confirm the move; its steps written and explained
+  before anything is touched, as METHOD §2 asks). Until then `ops disks` and `ops health` before every deploy, as they are.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
