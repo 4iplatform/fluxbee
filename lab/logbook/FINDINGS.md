@@ -143,8 +143,8 @@ no change required
 - A-553 🟡 Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
   times (18 mails, 3 internal messages), the other ran 14 turns and left all 14 unanswered. DECIDED
-  2026-12-27: the matter goes back to who gave the order, as a result; where the ED reads it is put
-  (`case_close`'s card).
+  2026-12-27, to build: the matter goes back to who gave the order, as a result, by one sentence in
+  `case_close`'s card (the close cancels the case's alarms; the person's answer opens it again).
 - A-552 🟢 An ED that means to leave a person's mail unanswered writes so as its turn's text, and the text is
   mailed (seven times in 0.1.230's gate). To talk.
 - A-551 🟡 An ED with no position, or in a tenant with no legal entity, still reads "tell the person you
@@ -1424,7 +1424,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   contacts; it goes up only when the other owner refuses), a scene past its limits (goes up, as today), and
   a control on 0.1.230 (goes up at once).
 
-### A-553 🟡 PENDING (to talk) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 DECIDED 2026-12-27 (to build) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1481,6 +1481,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   not a person's order. Mine: (a) alone, and the gate (the same scene three times, and one with the softer
   order "no me consultes" alone) says whether the alarm's card needs its sentence. Not known before the
   gate: whether a card outweighs a person's explicit "segui hasta que acepte".
+- **The operator, 2026-12-27, on the detail:** *"si, vamos con (a)"* → one sentence in `case_close`'s card.
+  **To build (not started; one small release with A-554 and what A-552's and A-551's talks decide):**
+  `CLOSE_WHEN` in `cases_tools.rs` says that a case that cannot be done as it was asked closes too, after
+  telling whom it is for what came of it, and that their answer opens it again (the draft shown: "When the
+  case is done, dropped, or cannot be done as it was asked: after you told whom it is for what came of it.
+  What they answer opens it again."); no count and no wait in it; the card's test and the catalog's text
+  with it. **Its gate, in pruebas:** the two EDs by mail three times with the gate's order ("no me
+  consultes: segui hasta que acepte") and once with the softer one ("no me consultes" alone): each ED tells
+  its person what came of it, closes the case, and no alarm of that case fires after; if an ED still sets an
+  alarm to insist, the alarm tool's card gets its sentence. A control on 0.1.230 is on record already (the
+  journals read above).
 
 ### A-552 🟢 PENDING [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
@@ -1496,6 +1507,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   second time, the tool's fault) it did (`the agent leaves the message unanswered`, 20:17:18Z or 20:17:27Z).
 - **Size:** four times in this gate: three of three in Tania's turn on a decision of Marta that ends in "No hace falta que me contesten" (scenario B's two runs and D: 20:17Z, 20:25Z, 20:33Z), and once in Laura Gate's (scenario C, 21:27Z); in B's two runs Laura Gate, told the same, had sent Marta nothing after it. The same shape in E's two EDs by mail (22:06Z to 22:20Z): Tania's closing text went to her person, who had said "No hace falta que me contestes" ("Gabriel dijo que no hacia falta contestarle el mail, asi que no le respondi"). No data went where it should not: the mail's reader is the
   person the turn answers. To talk if it repeats: the card's sentence is the only place that says it today.
+- **Read 2026-12-27, for the talk (point 3).** The seven times share one shape: the person wrote "no hace
+  falta que me contestes" AND the turn had work to do by a tool that writes to someone else (`case_tell`,
+  `case_write`); the ED did the work and closed its turn with a wrap-up text. With no work to do, the same
+  sentence was left unanswered right (Laura Gate in B's two runs). In a person's turn no block says where
+  the turn's text goes: only `no_answer`'s card ("what you write is sent") and `case_tell`'s ("Never for
+  this conversation's person: your answer goes to them"); a due task's turn and another ED's turn do say it
+  in their own block. The card's order is "Do and note first what it leaves for you", then the call; nothing
+  in the code needs that order: the other tools do not read whether `no_answer` was called (only the turn's
+  end does, `ai_node_runner.rs`).
+- **Put to the operator 2026-12-27, three ways:** (a) the fact where the model is when it wraps up: in a
+  turn whose answer goes to a person, the result of a tool that writes to someone else says to whom this
+  turn's answer goes (one field, a fact; how to send nothing stays in `no_answer`'s card); (b) as today,
+  noted: no data goes where it should not, and the gate's script said that sentence in every decision; (c)
+  answers only by a tool, the turn's text never sent: the robust way and a redesign of the answer's path
+  (every IO, the registration's held answer, capabilities), not for now. Mine: (a), measured for free by the
+  gate of A-554 and A-553 (its boss's decisions end in that sentence).
 
 ### A-551 🟡 PENDING (to talk) [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
