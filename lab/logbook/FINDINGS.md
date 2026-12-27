@@ -1557,6 +1557,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the structure closes the decision": the structure exists, the ED is not placed in it yet); it writes to
   them by `case_write`, by mail, as to any registered person; (b) it decides by itself, as one with nobody
   above; (c) as today, until Cloud places it. Mine: (a). State (3) is the next point.
+- **The operator, 2026-12-27, on state (2):** *"si, va al puesto más alto de la estructura, sigamos -
+  coincido con esta salida de maxima pero no deberia ser lo normal, igual a efectos practicos no cambia lo
+  qu ehay que codear"* → (a), as a last resort: an ED is normally placed. **To build (not started; the same
+  small release):** `beyond_capability_limits` for an ED that holds no position names whoever holds the top
+  of the structure (every filled position with nobody above it) in the sentence an ED with a boss reads, and
+  the place's one line for an ED with no position says the same in place of "you have no boss"; with no top
+  filled it reads as state (3) does. Its tests; in the gate, Pedro Prueba (no position) with a request past
+  a capability's limit, if a test capability with a limit is at hand, else tests alone. To confirm while
+  building: that an ED with no position finds that person by name through `case_write` (its card: "a name
+  finds the case's people, else people registered with one").
+- **State (3), put 2026-12-27, three ways.** As read: `org_chart_for_turn` gives nothing in three cases the
+  capabilities' block cannot tell apart (the tenant has no legal entity; its structure has not reached this
+  hive yet; identity could not be read), and all three read `BEYOND_NOT_READ`. (a) A tenant with no legal
+  entity reads what an ED with nobody above reads, "nobody is above you: you decide" (nobody is above, so by
+  A-550's rule it decides; its cost: there a capability's limits bound nothing); the two cases where the
+  structure was not read in that turn stay as today, a boss exists; (b) Cloud's validation, the operator's:
+  no ED in a tenant with no legal entity, and the text stays; (c) as today. Mine: (a), a last resort like
+  state (2)'s.
 
 ### A-550 ✅ [ai.generic, the AI SDK] LIVE in 0.1.230 (2026-12-24 18:46Z), gated — The fuse between EDs is a count in code: the conversation's pace and the model's judgement may do better
 
