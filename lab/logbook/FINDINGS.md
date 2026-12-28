@@ -139,7 +139,7 @@ no change required
   idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
   shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
   (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
-- A-558 🟡 IN PROGRESS, stage 1 written on `coa/a558-blob-shared-store` (`f393d81d`, CI green), stage 2 being written (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
+- A-558 🟡 IN PROGRESS, stages 1 and 2 written on `coa/a558-blob-shared-store` (stage 1 `f393d81d`, CI green; stage 2 `5880ca4a`, CI to read); not installed, not gated (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
   funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
   in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
   must give (the mount); the first decision put: where the mode is chosen. Nothing built.
@@ -1465,7 +1465,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
   the nodes' programs run from the NAS or from a local copy.
 
-### A-558 🟡 IN PROGRESS: stage 1 written, on its branch, CI green (`f393d81d`); stage 2 being written [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch (stage 1 `f393d81d` CI green; stage 2 `5880ca4a` CI to read); not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
@@ -1579,7 +1579,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Left for the deploy:** the script that takes the seven keys out of 8.x's four hive.yaml files (shown to the
   operator first, key names only); the handbook's "Downgrading from 0.1.117" paragraph, which still says the older
   hives keep the keys.
-
+- **Stage 2 written (2026-12-28, `5880ca4a`):**
+  - sy-admin: `set_installation_blob_store` (`PUT /installation/blob-store`; `store`, `expected_version`,
+    `replace_hand_edit`), closed to the mesh, confirmed first, in the command log. Before any write it reads
+    every hive's `blob_store` from the motherbee's `/versions` of every hive (`blob_store_change_check`):
+    `HIVES_NOT_CHECKED` (503) for a hive not read; to `shared`, `BLOB_STORE_NOT_MOUNTED`,
+    `BLOB_STORE_NOT_SHARED`, `BLOB_STORE_NOT_ON_EVERY_HIVE` (409, each hive named with what it holds); to
+    `replicated`, `BLOB_STORE_STILL_SHARED` (409) while two hives hold one NFS share. `INVALID_BLOB_STORE` is
+    422. The write and every hive's apply are the ones `set_installation_ai` runs, now one function
+    (`write_installation_change`); the answer carries `store_check` in `node_check`'s place.
+    `get_installation` shows the file's `blob` and each hive's `blob_store`.
+  - the installation's update: the change that opens an update (`origin`) and the claim of each hive's apply
+    carry the change's own name (they said `set_installation_ai` for any change).
+  - sy-orchestrator: a hive's copy of the installation file shows its `blob` in `/versions`' `config`.
+  - sy-architect: a plan's wait (240 s a step) and a run's verdict count both changes
+    (`INSTALLATION_CHANGE_ACTIONS`).
+  - docs: the design doc (§5 as built, §8's window between the mounts and the change, §10), SY.admin's and
+    Archi's node docs, the handbook's §4.4.3 ("Where the installation keeps its blob"), the control-path line.
+  - The handbook's text holds §6's way out by hand, which is still to confirm with the operator.
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
 **Named 2026-12-28 by the operator, at the end of the talk on what the gates of 0.1.230 to 0.1.232 left open.
