@@ -16403,6 +16403,25 @@ router reviews.
   server's kernel nfs lines since the test and a hung VM's console, the operator's to read. The fixes
   differ: the first is the NAS's or the mount's; the second is the guests' disk timeout or the disk's
   bus, whatever the NFS version.
+- **2026-12-28 22:3xZ: the server's kernel log of the test (the operator's paste) settles where it
+  died: inside the VMs.** fb-pve0012 logged `not responding` from 17:06:39 (its clock, UTC-5: three
+  minutes into the NAS's silence) and ten `nfs: server 192.168.8.251 OK` at 17:08:36, the second the
+  NAS answered again, and nothing after. On 4.0 every `OK` was followed three minutes later by a
+  `not responding` that never ended (01:54:49 / 01:57:52 this day, the same on the 25th and 26th).
+  So on version 3 the server's NFS came back by itself and stayed; the four VMs were dead all the
+  same 12 minutes later: each had lost its own system disk for five minutes and did not take it
+  back. (One observation of version 3; no VM's console was read.)
+- **The operator's direction (same message), and both now confirm the disks' move:** *"el tema aca
+  es hacer que el opertivo trabaje tranquilo (fluxbee instalao en discos locales), y lo grande..
+  blob, repo o lo que sea, que trabaje en el NAS"*; and to put the NAS back to the old version *"si
+  no es eso lo que anda mal"*. Answered: keep version 3 (it is the first time the server's NFS
+  recovers alone), and yes to the VMs' system disks on the servers' own disks: a VM does not survive
+  minutes without its system disk whatever the NFS version; with that disk local, a NAS outage only
+  makes the blob wait, and a `hard` mount takes it back by itself (what the log shows). The steps
+  were written to the operator before anything is done (per VM, stopped: its snapshot deleted, the
+  disk moved to `local-lvm` without deleting the source, the cloud-init drive removed and added on
+  `local-lvm`, started and read, then the old disk removed); the move is theirs in the window
+  (`pve.py` has no disk move).
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
