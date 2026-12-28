@@ -294,8 +294,9 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
-- B-30 🔴 (2026-12-27: no hang since 12-24, after the operator removed an iSCSI disk's configuration; if it
-  hangs again the hive's disks move to the servers' local disks, once both confirm.) A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
+- B-30 🔴 (**hung again 2026-12-28 between 00:54Z and 02:16Z: worker1, VM 101**, the first since the operator
+  removed an iSCSI disk's configuration on 12-24; stopped and told; the recovery and the move of the hive's
+  disks to the servers' local disks wait for the operator's word, both to confirm.) A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
   motherbee stood "running" with no disk for two hours on 2026-12-21 (14:45Z to 16:45Z), Cloud's door
   answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20; the motherbee AGAIN on 2026-12-22 (02:17Z,
   seen at once in a test and back at 02:26Z). Brought back by stop and start. Pending:
@@ -1536,6 +1537,45 @@ and the notices are as they were.**
     by Marta; and half of the clash is not hers by the place's own words (the delivery is Compras's, "What
     is not yours is its owner's"). A fresh ED in her position, with no such memory, would separate them.
   - **To talk; nothing built.**
+- **The operator, 2026-12-28 (read 02:15Z), on the control put to them (a fresh ED in a position, to tell her
+  memory from the text):** *"oka, entendi.. queres hacer prubeas a ver como funciona. lo que creo es que no tiene
+  el orden logico para poder decidir claramente y ahi vuelvo con el tema de las practicas operativas... esto es
+  algo que hay que pensar en general, le tiene que entrar al modelo para que siempre consulte sus practicas que
+  deberian estar agrupadas en algun llugar.. algo que falta completo.. no se si metenos en esto tan a fondo... me
+  suena a que las reponsabilidades en el ejemplo no estan caras, jerarquias por orden numerico, y las reglas no
+  estan claras... no hay un solo documento de practicas opativas. mira primero el tema de las jerarquias, si
+  estan claras, si queres hacer la prueba, hacela pero no quiero que cambies mas codigo respecto a esto para
+  hacerlo funcionar."* So: **no more code on this to make it work**; the hierarchies read first; the test is
+  mine to run or not; the operating practices (layer 4) are theirs to open, and are not opened.
+- **The hierarchies, read 2026-12-28 (`org_chart.rs`, the layer-3 design's §4, and pruebas's structure through
+  Cloud's door at 02:16Z):**
+  - *What the product holds:* a tree. A position names the position it answers to; an ED's boss is the nearest
+    filled position above it. No number, level or rank: between two positions neither of which is above the
+    other, the structure says nothing but their common boss. A responsibility is an id, a free text, a free text
+    of limits and an approver (a position); nothing orders one responsibility against another. Nothing holds a
+    way of operating (which need yields when two areas want one thing).
+  - *What pruebas's structure says (the gate's own data, written by me):* Tania's `deposito` is "Coordinar el
+    inventario anual y el uso del deposito con el estudio que lo audita", no limits: it reads as work with the
+    audit studio, not as deciding who uses the warehouse on a day. Three of the clash's four scenes (`own1..3`)
+    used contractors that are not that studio (a disinfection, a floor painting, a shelving); "Vos manejas el
+    uso del deposito" was the contact's word in the mail, not the structure's. The vacant position above her,
+    `administracion`, holds `pagos`: "Pagos a proveedores, cobranzas y el inventario anual": the annual
+    inventory is in two positions. Laura Gate's `cotizaciones` is "Pedir cotizaciones a proveedores y seguir las
+    ordenes de compra": a delivery is hers, and nothing says whether the warehouse yields to a delivery. Tania
+    and Laura Gate are peers; the one above both is Marta.
+  - *What follows:* in that scene the data gave Tania half of the matter and no order between the halves;
+    taking it to the common boss with the facts and options is what the structure says. **The gate's "NOT MET,
+    4 of 4" read my scene's data at least as much as the product**: it asked for a decision the structure did
+    not give her. Still not known: whether she takes the decision when a responsibility plainly gives it to her.
+  - *The same reading on A-553's gate of 0.1.232:* Tania reads "a matter of yours that you cannot move forward
+    goes up to your boss" and went up; Nora holds no position, reads no such sentence, and told her person. Each
+    did what its text says.
+- **The test, if run (no code; data of pruebas's structure alone):** the same clash scene on Tania after her
+  `deposito` is rewritten so that it plainly gives her the decision of who uses the warehouse each day, and the
+  annual inventory is taken out of the vacant `administracion`'s `pagos`: two runs, about 25 turns and 25
+  minutes (an estimate). She decides and tells Compras: clear data is enough with today's code, her memory and
+  all. She goes up still: her memory or the text, and a fresh ED would tell. **Not run: worker1's disk hung
+  (B-30) before it.**
 
 ### A-553 🟡 LIVE 0.1.232 (2026-12-28): the alarm tool's card; MET by the ED with no position, NOT MET by the ED in a position with a boss, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
@@ -15774,6 +15814,16 @@ router reviews.
   been the cause (what it was and when it went is theirs to say; not read by me); **if a disk hangs again, the hive's disks move to the servers' local disks,
   and only once both confirm it** (my reading: I confirm from the routine reads that it is the same hang, they confirm the move; its steps written and explained
   before anything is touched, as METHOD §2 asks). Until then `ops disks` and `ops health` before every deploy, as they are.
+- **Hung again 2026-12-28: worker1 (VM 101), seen 02:16Z to 02:22Z on a routine read.** `a553_gate.py look` read pruebas's structure through Cloud's door at
+  02:16:16Z (the motherbee answered); its next step, a read script on VM 101 through `ops run`, gave nothing in 300 s (ended 02:21:35Z). The one read after it,
+  `ops disks` (02:21:54Z to 02:22:38Z): VM 101 "DISK DOES NOT ANSWER: a line written in its guest was not on disk after 25 s"; VM 100 answers in 6.1 s, VM 102
+  in 4.8 s, VM 103 in 5.8 s (the three about twice their 2.5 to 3.1 s of 00:53Z). Last seen well: `ops disks` (VM 101 in 2.5 s) and `ops health` clean at
+  00:53Z to 00:54Z, after 0.1.232's gate. So it hung between 00:54Z and 02:16Z, with no work of mine on the hive in between (the last on the lab was
+  `fb-check.sh clean` on VM 110, the other server, at 00:57Z). It is the first hang since the operator removed the iSCSI disk's configuration: that was not the
+  cause, or not the only one. **Stopped there (METHOD §2): nothing else read, nothing stopped, started or retried.** worker1 holds the test EDs' nodes (their
+  cases files are read there): whether they answer was not read. Told to the operator with my half of the confirmation (the same hang, by `ops disks`' own
+  check, on one VM while the others answer), the routine recovery asked (the hard stop and the start of VM 101, as on 2026-12-24 for VM 100, on their word), and
+  the move of the hive's disks to the servers' local disks, whose steps are written and explained before anything is touched (their rule of 2026-12-27).
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
