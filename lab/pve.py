@@ -34,7 +34,7 @@ Examples:
   pve.py ip 201
   pve.py destroy 201
 """
-import os, sys, ssl, json, time, base64, argparse
+import os, re, sys, ssl, json, time, base64, argparse
 import urllib.request, urllib.parse, urllib.error
 
 PORT     = os.environ.get("PVE_PORT", "8006")
@@ -182,6 +182,15 @@ def cmd_status(a):
             print("%-10s %s" % (k, st[k]))
     if (st.get("agent") in (1, "1")) or a.id:
         print("agent      %s" % st.get("agent", "?"))
+    # The VM's lock and where each of its disks is, from its configuration (a read). The
+    # status above never says a lock: a failed snapshot task leaves one (FINDINGS B-30),
+    # and "no lock" was once reported from a read that could not show it. Only the lock
+    # and the disk lines are printed: the configuration also holds cloud-init's secrets.
+    cfg = api("GET", "/nodes/%s/qemu/%s/config" % (n, a.id))
+    print("lock       %s" % (cfg.get("lock") or "none"))
+    for k in sorted(cfg):
+        if re.match(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)\d+$", k):
+            print("%-10s %s" % (k, str(cfg[k]).split(",")[0]))
 
 
 def cmd_create(a):
