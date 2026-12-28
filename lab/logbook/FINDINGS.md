@@ -150,7 +150,7 @@ no change required
   choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
   sentence more in the place's block; what passes its limits, or what another responsibility's owner does
   not accept, goes up.
-- A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET, to talk: in its gate (2 of 2, the hard order and the soft) the exchange stops,
+- A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET; the alarm tool's card decided 2026-12-27, built (`f35dfa32`), to install as 0.1.232: in its gate (2 of 2, the hard order and the soft) the exchange stops,
   neither ED tells its person and each keeps an alarm to insist; next by the talk, the alarm tool's card.
   Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
@@ -1532,7 +1532,7 @@ and the notices are as they were.**
     is not yours is its owner's"). A fresh ED in her position, with no such memory, would separate them.
   - **To talk; nothing built.**
 
-### A-553 🟡 LIVE 0.1.231 (2026-12-27): NOT MET in its gate, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET in its gate; the alarm tool's card DECIDED 2026-12-27 and built (`f35dfa32`, CI green), to install as 0.1.232 [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1628,6 +1628,32 @@ and the notices are as they were.**
     *"When nobody said when, the next day at the same time"*). Its words are the operator's call; nothing
     built.
   - The four cases were closed on Marta's word at 22:17Z (`settle`).
+- **The talk, 2026-12-27 23:53Z (the operator, to the gate's report and its first point):** *"si, como lo
+  planteas es (a), imagino qye saldran situaciones mas compleja, pero por ahora es eso.. charlemos A-554
+  cuando termine el gate"*. (a) as it was put: one sentence in the alarm tool's card that says what an alarm
+  is not for and that telling the result is not consulting, measured by the same two scenes. Read as: build
+  it, install it alone as 0.1.232, run its gate, and A-554 is talked when that gate ends; the reading was told
+  to the operator in the chat before any work.
+- **Built 2026-12-27/28 (`f35dfa32`, branch `coa/a553-alarm-card`, GitHub CI green at 00:04Z: rust-tests 5.8
+  min, the two guards; integrated, not installed).** `task_add`'s `ADD_WHEN`
+  (`crates/fluxbee_ai_sdk/src/tasks_tools.rs`) gains, after *"When nobody said when, the next day at the same
+  time."*: *"An alarm waits for what can change by then. To ask again what was already refused, set none: tell
+  whom the case is for what came of it (a result, not a question to them) and close it (case_close)."*
+  - **Found while building: the card had 8 characters left of 1024** (`TOOL_DESCRIPTION_MAX_CHARS`, the
+    longest description a provider takes for one tool: OpenAI refuses a longer one; `ToolCard::validate`, a
+    test). The sentence put in the chat was 270 characters. It fits with no fact lost: the sentence said in
+    197 characters, the same meaning; and two texts the card said twice are now said once, by their inputs,
+    whose descriptions the model reads and which do not count: the date's format (`due`'s description had it
+    already; the limit keeps the bounds alone, in `task_move`'s card too) and what to write in `what` (*"(the
+    facts, names and numbers): the conversation's memory does not come back with it"*, moved whole into
+    `what`'s description). The description the model receives is 1014 of 1024.
+  - This move was not talked beforehand: it was told to the operator in the chat as built, before the install.
+    It follows their rule of 2026-12-24 (a fact in one place, no duplicated data).
+  - **Its gate (`scratchpad/gate-tools/a553_gate.py`):** `hard` and `soft`, the two orders in two scenes
+    0.1.231's gate did not use (each ED tells its person, closes its case, keeps no alarm); `waits`, a
+    control: a contractor answers "not yet, I confirm in two days", which is no refusal, so the ED keeps its
+    case open with an alarm, and the alarm's text still carries the facts now that the advice sits in the
+    input's description; then `settle`.
 
 ### A-552 ✅ LIVE 0.1.231 (2026-12-27), met in its gate [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
