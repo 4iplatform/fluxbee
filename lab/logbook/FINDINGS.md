@@ -135,6 +135,10 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-559 🟡 TO TALK with the operator (asked 2026-12-28: "revisa que significa mudar todo lo compartido a NFS, porque la
+  idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
+  shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
+  (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
 - A-558 🟡 TO DECIDE with the operator (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
   funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
   in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
@@ -1421,6 +1425,46 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-559 🟡 TO TALK with the operator [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
+
+- **Asked (the operator, 2026-12-28):** "revisa que significa mudar todo lo compartido a NFS, porque la idea es
+  prescindir del syncthing, ej en esta infra funcionaria mucho mejor con NFS (si no se colgara, pero eso lo
+  resolveremos). digo mudar todas las carpetas al mismo metodo no solo el blob, revisa y vemos".
+- **What Syncthing carries today (`dist_sync_folders_for_role`, the constants at the orchestrator's head):** every
+  hive: its role's core (`fluxbee-dist-core-<role>`), vendor (the Syncthing binary itself), policy (the OPA wasm), the
+  installation file. Workers alone: runtimes (the packages), agent-assets, people, `blob/active`. The ingress alone:
+  `blob/public`. The split by role is the product's and is deliberate: the DMZ never gets runtimes, `blob/active` or
+  another role's core.
+- **1. A different dependency than the blob.** A managed node (AI, IO, WF) runs straight from the dist tree: its
+  unit's start is `/var/lib/fluxbee/dist/runtimes/<runtime>/<version>/bin/start.sh` (`runtime_start_script`). With
+  dist on the NAS a running node executes from the NAS: a NAS that does not answer hangs running nodes, not only a
+  file that does not arrive. The core (router, SY nodes) is copied to `/usr/bin` at each update and stays local. So
+  either runtimes are copied to the local disk at a spawn or update (new code, as the core does) or the dependency is
+  accepted.
+- **2. The DMZ's split becomes the infra's.** With NFS the split is one export per subtree and per-client rules on the
+  NAS; the ingress and the egress need a route to the NAS (today they speak to the motherbee alone, port 22000). A
+  role's core is served from `dist/core/<role>` on the motherbee and received as `dist/core` on the spoke (asymmetric
+  paths, by design): the spoke mounts a sub-path, if the NAS allows it, or the code reads its role's subfolder. The
+  other way: the two DMZ hives stay on Syncthing, which keeps Syncthing running on the motherbee.
+- **3. Syncthing stays in the product.** A hive at another site cannot mount a LAN's NAS, and an installation may have
+  no NAS. "Without Syncthing" is an installation's mode (the same switch as A-558), with both modes kept.
+- **4. The size.** Syncthing's machinery in the orchestrator is about 118 functions: the service and its unit, the
+  vendored binary and the `vendor` update category, device ids and peers (the join pairs devices and waits for the
+  peer, `SYNCTHING_PEER_CONNECT_TIMEOUT_SECS` 90 and the dist probe 45), the folders' reconcile and markers, the
+  watchdog, the posture state, the sync hints, `remove_hive`'s unlink; the lab's `ops health` and `posture-check.py`
+  read it too. A mode with none of it gates each entry: several releases, not one. A spoke writes nothing into dist
+  (receive-only mirrors), so it can mount read-only; the orchestrator's passes that give the dist trees to the
+  Syncthing user at each start go off (`ensure_dirs`).
+- **5. What gets better:** a publish is on every hive at once (no convergence waits, no hints), one copy on disk, no
+  Syncthing process, config, device ids or their class of faults.
+- **6. New:** a write is visible while in progress (Syncthing delivers each file whole): a publish must leave a
+  package whole before its manifest names it (the publish stages a package and then installs it into dist and updates
+  the manifest: whether a reader can see it half-copied was not verified); the NFS client's attribute cache adds
+  seconds, which the existing retries cover.
+- **Put to the operator (written 17:17Z):** two steps: A-558 first (the blob's three trees, one small release, proves
+  the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
+  the nodes' programs run from the NAS or from a local copy.
+
 ### A-558 🟡 TO DECIDE with the operator [the orchestrator: the blob's topology and its Syncthing folders] — The blob on a shared store (an NFS mount) in Syncthing's place: what is missing
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
@@ -1471,6 +1515,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Size (estimated):** one binary (sy-orchestrator), its tests, the docs (`hive-config-update-v1.md` §2, the blob's
   specs, the handbook's mount); one small release. Its gate on 8.x needs the share mounted on VMs 100 and 101: the
   infra's, the operator's call after what the NAS does now.
+
+- **Decided (the operator, 2026-12-28, written 17:17Z): the mode is chosen in the installation file, through Archi**
+  ("OK, vamos por (a)"). One value for the installation; each hive checks its own mount and refuses loudly.
+- **Also ordered: the old keys leave `hive.yaml`** ("hay que retirar eso del hive.yaml si no lo esta.. eso era
+  encender o no el syncthing o el NFS"). Read in the code: the join and `packaging/hive.yaml.example` stopped writing
+  them in 0.1.117; `SUPERSEDED_HIVE_YAML_KEYS` (`src/release_settings.rs`: `system_nodes`, `blob.enabled`,
+  `blob.sync.enabled`, `blob.sync.public_enabled`, `blob.sync.tool`, `dist.sync.enabled`, `dist.sync.tool`) are
+  ignored and named once at an orchestrator's start. By the notes they are still in the files of 8.x's four hives
+  (joined before 0.1.117; not re-read today). The earlier rule ("never remove them") was for going back below 0.1.117,
+  which no longer applies. Plan, with this item's release: the seven keys out of the four files (a script through `ops
+  run` at the deploy, on the operator's word, key names shown only), and the constant with its report deleted from the
+  code.
 
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
