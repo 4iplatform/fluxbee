@@ -418,6 +418,12 @@ hablamos todavia, y no quiero levantarlo ahora."* Until then, the limit for the 
 *"lo operativo logico que cuaquier humano haria"* and impose no rule that may be a company's operational
 practice.
 
+**2026-12-28, named as a review** (the operator, after the gates of 0.1.230 to 0.1.232): how an ED decides,
+escalates and hands a matter on takes fixed rules and general mechanisms, a general review of hierarchies,
+responsibilities and capabilities with the operating practices in it, and not one more test or sentence. What
+it starts from is in lab/logbook/FINDINGS.md, A-557. Not opened; nothing of it is built until the operator
+opens it.
+
 ---
 
 ## 14. How it is built

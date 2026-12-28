@@ -135,6 +135,12 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-557 🟡 PARKED, the operator's to open (named 2026-12-28). **The general review of hierarchies,
+  responsibilities and capabilities (the operating practices).** How an ED decides, escalates and hands a
+  matter on is settled by fixed rules and general mechanisms, not by one more test or one more sentence: the
+  operator's word. It gathers A-553's open point, what A-554 showed (the structure's free texts decide; nothing
+  orders two peers or two responsibilities; no document tells whoever loads a structure how to write one) and
+  layer 4. Until it is opened: no code, no fixed text and no gate on how an ED decides or escalates.
 - A-556 🟢 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). An ED cannot name its open cases past the ten
   its turn shows: no tool lists them. Told to close all their cases, three EDs answered that they could not see
   the ids of 4 to 6 of them.
@@ -1411,6 +1417,64 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
+
+**Named 2026-12-28 by the operator, at the end of the talk on what the gates of 0.1.230 to 0.1.232 left open.
+Nothing is designed here: this section holds what the review starts from.**
+
+- **The operator's word (2026-12-28, between 13:07Z and 13:17Z), when one more test with data alone was put for A-553:**
+  *"No, para resolver este tema hay que fijar reglas y mecanismos generales, no podemos emparchar con pruebas
+  interminables. Deja este tema documentado como revisión general de jerarquías, responsabilidades y capacidades
+  (prácticas operativas)"*. So: how an ED decides, escalates and hands a matter on is not settled any more one
+  gate or one sentence at a time. **Until the operator opens this review: no code, no fixed text and no gate on
+  it** (A-553's open point, A-554's clash and what follows from them). Tests that ask "what does the ED do
+  if…" are not proposed either.
+- **Their words that lead to it, in order:**
+  - 2026-12-12 (docs/digital-executive-v1-layer-3.md §13): layer 4, the operational practices, created by an
+    ED's capability through a circuit with a human, kept on the legal entity; not opened.
+  - 2026-12-24 (A-550): *"en una empresa no existe el no resuelvo y tampoco existe el no tengo a quien
+    derivar… alguien en la estructura cierra la decisión"*; a human at the top is Cloud's validation.
+  - 2026-12-27 (A-553): the native rules reach only *"lo operativo lógico que cualquier humano haría"*; a
+    company's way of operating is built per company. And the mechanism they sketched: *"cada capacidad tiene
+    que tener sus reglas fijas, las conocidas, y un mecanismo para preguntarle a un referente humano, el que
+    sepa de cómo operar, y esa información … se guarde en las prácticas operativas de esa capacidad"*.
+  - 2026-12-28 02:15Z (A-554): *"no tiene el orden lógico para poder decidir claramente … le tiene que entrar
+    al modelo para que siempre consulte sus prácticas que deberían estar agrupadas en algún lugar … jerarquías
+    por orden numérico, y las reglas no están claras... no hay un solo documento de prácticas operativas"*.
+- **What the product holds today (read in the code, `crates/fluxbee_ai_sdk/src/org_chart.rs`, and in
+  docs/digital-executive-v1-layer-3.md §4):**
+  - A legal entity is a tree of positions by `reports_to`. A position has a holder or is vacant, and
+    responsibilities; a responsibility is a free text, its limits (a free text) and who approves beyond them
+    (a position, or the one above).
+  - Upward the order is whole: an ED's boss is the nearest filled position above; a vacant one is skipped;
+    with nobody above, the ED decides.
+  - Between two positions neither above the other, nothing but their common boss. Nothing orders one
+    responsibility against another. No number, level or rank. No place holds a way of operating.
+  - A capability carries its own limits and its handbook; the structure's responsibilities and a capability's
+    are written apart and nothing ties one to the other but the ED's reading.
+  - What an ED reads of all this is the place's block of each turn, the tool `org_chart`, and the cards of its
+    tools: sentences of common sense, one per case that a gate showed.
+- **What the gates showed, as the review's facts (their records are in each item):**
+  - A-554: on a structure whose texts did not give the ED the decision, it went up with no decision 4 of 4;
+    with the decision and its limit written plainly, the same ED decided alone 2 of 2 and the area that did not
+    accept went up. So what an ED does follows the structure's free texts, and no document tells whoever
+    loads a structure (Fluxbee Cloud, a person) how a responsibility has to be written.
+  - A-553: with one order of a contact that cannot be met, the ED with no position told its person, and the ED
+    in a position took the matter to its boss or set an alarm to insist, and did not tell the person. Each did
+    what its own text says: two rules meet (*"el asunto vuelve a quien dio la orden"*, *"lo que no puede mover
+    sube a su jefe"*) and nothing says which goes first. Part of that run was also the scene's own sentence
+    ("No hace falta que me contestes este mail"), not told apart.
+  - A-552: an ED still answers, some of the time, a person who asked for no answer (1 of 2 on 2026-12-28).
+  - A-551: the ED with nobody above and the tenant with no legal entity are covered by tests alone.
+- **The questions the gates leave for it (questions, not proposals):** what orders two responsibilities that
+  meet, and where that is written; whose word goes first for an ED in a position, a contact's or its boss's;
+  what whoever loads a structure must write for an ED to be able to decide; where a capability's fixed rules
+  live and how an ED is made to read them every time; what a human referent is asked, by whom, and where the
+  answer is kept; and what of all this is Fluxbee's and what is Cloud's.
+- **Not part of it:** A-555 (two turns of one ED on one case at once) and A-556 (no tool lists an ED's cases
+  past ten) are the runtime's and the case tools' mechanics; they stay on their own, to talk.
+- **Severity:** 🟡. What is live works on a structure that is written with care, as pruebas's is now.
+
 ### A-556 🟢 PENDING, to talk [the ED's cases: the turn's map, the case tools] — An ED cannot name its open cases past the ten its turn shows: no tool lists them
 
 **Found 2026-12-27 after 0.1.231's gate (`settle`), read in the mails and the code. Not of 0.1.231.**
@@ -1635,7 +1699,7 @@ and the notices are as they were.**
   12 min 18 s and 12 min 28 s, the settle 4 min 39 s (told: about 25 turns and 25 minutes); turns on an ED's
   message: Tania 5 and 4, Laura Gate 3 and 3; the turns on people's mails and the model calls were not counted.
 
-### A-553 🟡 LIVE 0.1.232 (2026-12-28): the alarm tool's card; MET by the ED with no position, NOT MET by the ED in a position with a boss, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 LIVE 0.1.232 (2026-12-28): the alarm tool's card; MET by the ED with no position, NOT MET by the ED in a position with a boss; its open point is A-557's (the general review, 2026-12-28) [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1781,6 +1845,11 @@ and the notices are as they were.**
     showed it. The tool's own fault in both runs: its PASS "each ED told its person" counted Tania's
     acknowledgement of the order. A-555 seen twice more. Tania's two cases closed on Marta's word at 00:53Z
     (`settle`).
+
+- **2026-12-28, the open point goes to A-557.** One more test with data alone was put to the operator (the
+  same scene without the sentence "No hace falta que me contestes"): refused, *"no podemos emparchar con
+  pruebas interminables"*. Whether a contact's order an ED in the structure cannot meet goes back to that
+  contact or up to its boss is a question of the general review (A-557); nothing more is built or tested here.
 
 ### A-552 ✅ LIVE 0.1.231 (2026-12-27), met in its gate [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 
@@ -15896,6 +15965,30 @@ router reviews.
     written or answered in that time is lost or late (not read). No snapshot was taken; the server's own log was not read (no routine command reads it).
     **Open with the operator:** the move of the hive's disks to the servers' local disks (their rule of 2026-12-27 for a new hang: both confirm; my half given),
     its steps to be written and explained before anything is touched.
+- **2026-12-28, the operator's direction for the move, and what was read for it (13:17Z to 13:21Z).** Their words: *"hay dos tipos de disco en proxmox, para el
+  caso de el server .12 tendríamos que pasar a los discos físicos dentro del server a fluxbee, pero quiero ver de activar replicacion por NFS, no syncthing y
+  dejar el blob en disco nas, revisa este tema"*. Read as: Fluxbee's machines onto fb-pve0012's own disks; the hives' file replication by a store shared over
+  NFS on the NAS in Syncthing's place, the blob kept on the NAS. Nothing was touched; reads only.
+  - **Sizes, read inside the four guests at 13:19Z (a read-only script through `ops run`):** VM 100 a 60 GiB disk with 8.5 GiB used, VM 101 30 GiB with 5.3,
+    VM 102 20 GiB with 3.2, VM 103 20 GiB with 3.0: 130 GiB of disks, 20 GiB used. `local-lvm`'s free space today is not read (no routine command; 0.78 TiB
+    free on each server on 2026-12-21). The blob is 32 MiB: 136 files in `blob/active` on the motherbee and the same on worker1, one file in `blob/public`.
+    dist: 822 MiB on the motherbee, 229 on worker1, 121 on the ingress, 109 on the egress. The motherbee's journal: 4.0 GiB. No guest mounts an NFS today.
+  - **What Syncthing carries today (the orchestrator's folders, `src/bin/sy_orchestrator.rs`):** the blob store `blob/active` between the motherbee and the
+    workers, both ways; `blob/public` from the motherbee to the ingress; and dist, from the motherbee to the spokes: the core's binaries by role, vendor
+    (Syncthing's own binary), the runtime packages (workers alone), the OPA policy and the installation file (every hive), the agents' assets and the people's
+    documents (workers alone). It is the path of every update and every package, not the blob's alone.
+  - **An NFS mode cannot be switched on today.** The blob's first spec (docs/history/spec-blob-syncthing-reconciliation.md, 2026-02-23) made the blob agnostic
+    of its store, `sync.enabled=false` meaning a local or shared disk (NFS). That key left hive.yaml when the topology became the release's, by role
+    (`src/release_settings.rs`: every role's tool is `syncthing`; hive.yaml keeps Syncthing's port and home alone), and the orchestrator answers
+    `SYNC_UNSUPPORTED` to any other tool. What assumes Syncthing besides: the sync confirmations (`sync_hint` answers `SYNC_DISABLED` as an error), the blob's
+    writers, which give each file to the Syncthing user and fail when they cannot (`crates/fluxbee_sdk/src/blob/safe_fs.rs`), the ingress, which gets
+    `public/` alone through a receive-only folder, and the spokes' receive-only dist. The blob's cleanup already runs on the motherbee alone. So a shared store
+    is a design and a change of code, not a setting.
+  - **On the infra's side:** B-30's fault is this same NFS mount losing one request for good. With the blob on an NFS mounted inside the guests a machine no
+    longer hangs (its own disk is local), but the process on that file waits for ever on a `hard` mount (the default, and what the servers showed) or gets an
+    error on a `soft` one: not tried with this NAS. And every message with a file would need the NAS at run time, where today each hive holds its own copy.
+  - **Put to the operator:** the two as separate steps: the machines' disks to fb-pve0012's local disks now (no code; Syncthing as it is); the store shared
+    over NFS as a design talk of its own.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
