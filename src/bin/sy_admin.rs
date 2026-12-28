@@ -46869,11 +46869,8 @@ mod tests {
             }},
             {"hive_id": "worker1", "blob_store": {"keeps_blob": true, "mount": null}},
         ]});
-        let run = handle_set_installation_blob_store(
-            &ctx,
-            &ctx.rpc,
-            &json!({"store": "shared", "expected_version": 2}),
-        );
+        let params = json!({"store": "shared", "expected_version": 2});
+        let run = handle_set_installation_blob_store(&ctx, &ctx.rpc, &params);
         let no_write = Value::Null;
         let answer = answer_blob_store_change(&mut harness, &every_hive, &no_write);
         let ((status, body), _) = tokio::join!(run, answer);
