@@ -1560,6 +1560,12 @@ them any more: the join and `hive.yaml.example` have not written them since 0.1.
 were taken out of the older files (docs/blob-shared-store-v1.md §9). How the installation keeps
 its blob, by Syncthing or on a shared store, is the installation file's `blob`.
 
+On a shared store the workers' dist travels by the share too (docs/blob-shared-store-v1.md §12,
+`run_shared_dist_loop`): every 20 seconds the motherbee copies its changed dist trees onto
+`<blob root>/dist/` (`give_dist_tree`) and each worker copies them into its own `dist/`
+(`take_dist_tree`), which its programs run from; a worker's Syncthing then holds no dist folder.
+`/versions`' `blob_store.dist` shows each side.
+
 Environment: `JSR_LOG_LEVEL`; `JSR_ORCH_SYSTEM_FORWARD_TIMEOUT_SECS` and
 `JSR_ORCH_CORE_ROLLBACK_FORWARD_TIMEOUT_SECS` (forward timeouts);
 `FLUXBEE_ADD_HIVE_REQUIRE_DIST_SYNC` / `JSR_ADD_HIVE_REQUIRE_DIST_SYNC` and

@@ -1,10 +1,13 @@
 # The blob on a shared store, v1
 
-- **Item:** FINDINGS A-558. **State:** stage 1 (the SDK and the orchestrator) and stage 2
-  (SY.admin's action, Archi's side, the docs) written (§10). Not installed, not gated.
+- **Item:** FINDINGS A-558, with A-559's first cut (§12). **State:** stage 1 (the SDK and the
+  orchestrator), stage 2 (SY.admin's action, Archi's side, the docs) and stage 3 (the workers'
+  dist by the share) written (§10). Not installed, not gated.
 - **Decided by the operator (2026-12-28):** the mode is chosen in the installation file, through
-  Archi; the old `hive.yaml` keys leave the files; two steps, the blob first. All of dist on a
-  shared store with Syncthing off is another item (A-559) and is not in this document.
+  Archi; the old `hive.yaml` keys leave the files; two steps, the blob first. The same day, after
+  the storage's hangs: the share also carries what Syncthing carried to the workers, and a share
+  that does not answer must break nothing that runs. §12 is that, for the workers; Syncthing
+  switched off for a whole installation, the DMZ included, stays A-559.
 - **Also decided (2026-12-28):** a hive in shared mode whose store is not there starts nothing (§6).
 
 ## 1. What changes and what does not
@@ -16,8 +19,11 @@
 - **With a shared store:** the motherbee and the workers mount the same network share at the
   blob's root. `active/`, `agent-assets/` and `people/` are then one directory seen by all, and
   Syncthing stops carrying them.
+- **Dist stays local on every hive.** Each hive keeps its own `dist/` on its own disk and its
+  programs run from there. With a shared store the workers' dist arrives by the share and no
+  longer by Syncthing (§12).
 - **Unchanged:**
-  - dist (core, vendor, runtimes, policy, the installation file) stays on Syncthing;
+  - the ingress and the egress: they mount nothing, and their dist still comes by Syncthing;
   - `blob/public` still goes to the ingress by Syncthing: the DMZ never mounts the blob;
   - the cleanup of `active/` runs on the motherbee alone (A-188);
   - a factory reset and `remove_hive` never delete the blob;
@@ -192,8 +198,13 @@ blob's folders: every hive sees the same files and has nothing to send, but two 
 one file at the same moment. Step 3 follows step 2 at once, with no node writing blobs in between
 where that can be arranged.
 
+After step 3 each orchestrator starts on the shared store: the motherbee copies its dist onto the
+share within a look (§12), and each worker, whose dist is already whole from Syncthing, takes the
+share's from then on.
+
 Going back: the share unmounted on all but one hive, then `set_installation_blob_store
-replicated`; Syncthing's folders are declared again and replicate what each hive holds.
+replicated`; Syncthing's folders are declared again, the workers' dist ones too, and replicate what
+each hive holds. The share's `dist/` is then nobody's: the operator deletes it.
 
 ## 9. The old `hive.yaml` keys
 
@@ -222,6 +233,9 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
   - sy-architect: a plan's wait and a run's verdict count both changes of the installation file;
   - the docs: SY.admin's, Archi's, the handbook (§4.4.3), docs/hive-config-update-v1.md,
     docs/control-path-hardening-v1.md.
+- **Stage 3, the workers' dist by the share (§12):** sy-orchestrator alone: the tree copy, the
+  motherbee's give and a worker's take, their loop, the `dist` hint and `/versions`' `dist`; a
+  worker's dist folders out of Syncthing.
 - **One release.** Four pieces change: the AI SDK's installation module, sy-orchestrator,
   sy-admin and sy-architect.
 - **The gate on 8.x** needs a share mounted on the motherbee's and worker1's VMs: the infra's, on
@@ -231,10 +245,18 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
     `public/` still reaching the ingress;
   - an attachment written on the worker read on the motherbee at once; a publication with no sync
     warning; an ED's turn with an attachment, end to end;
+  - §12: worker1's Syncthing holds no dist folder; a package published on the motherbee is on
+    worker1's own disk within a look and a node spawned from it runs; `/versions` shows both
+    hives' `blob_store.dist` whole;
   - worker1's orchestrator started with its mount away: §6;
   - back to `replicated`: the folders declared again and replicating.
 
 ## 11. Open
+
+- §12: a hive that joins an installation on a shared store gets its first dist by Syncthing and
+  holds no share yet; what its join asks of the infra (the mount before or after) is not written.
+- §12: Syncthing still runs on a worker that carries no folder, and on the motherbee for the DMZ
+  and for a join. Switching it off is A-559's next cut.
 
 - What starts the SY nodes and Syncthing at a boot (systemd by itself or the orchestrator): not
   read yet. §6 holds only for what the orchestrator starts, and §6's way out needs step 2 on
@@ -244,3 +266,44 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
   stage 2.
 - Whether the export of 8.x's NAS squashes root. Its NFS version: the NAS serves 2, 3 and 4.0
   (read 2026-12-28); 8.x's storage went to version 3 that day, B-30's hang being on 4.0.
+
+## 12. The workers' dist by the share
+
+Written 2026-12-28 on the operator's word, after the day's storage hangs: the share carries what
+Syncthing carried to the workers, and a share that stops answering breaks nothing that runs.
+
+- **The rule:** nothing runs from the share. Every hive keeps `dist/` on its own disk; the share
+  is how the motherbee's dist reaches a worker's disk. A share that does not answer delays a new
+  package and stops no running node.
+- **On the share:** `<blob root>/dist/` with one directory per tree, each a copy of the
+  motherbee's: `core-worker` (the motherbee's `dist/core/worker`, a worker's `dist/core`),
+  `vendor`, `policy`, `installation`, `runtimes`. They are the trees Syncthing's dist folders carry
+  to a worker.
+- **The motherbee gives.** Every 20 seconds it reads its own trees, on its own disk. A tree that
+  changed is copied onto the share exactly: what the motherbee no longer holds leaves the share.
+  The tree's stamp (`.fb-tree`, a digest of the motherbee's listing) is taken away first and
+  written last.
+- **A worker takes.** Every 20 seconds it reads each tree's stamp, one small read. A stamp it has
+  not copied yet: the tree is copied into its own dist. A tree with no stamp is being written and
+  is not taken. A take never removes a file from a worker: an empty or half-written share takes
+  nothing away, and what a release no longer names is removed by the worker's own retention, as
+  before.
+- **A copy:** each file whole (written beside its place, renamed), with the source's time and
+  mode; a file with the same size and time is kept; every `manifest.json` last, so a manifest
+  never names a file that is not there yet. Syncthing's own files do not travel.
+- **Syncthing on a worker** declares no dist folder and takes out the ones it held. The motherbee
+  still serves them: a hive that joins holds no installation file yet and gets its first dist by
+  Syncthing. The ingress and the egress are as before.
+- **An update** that finds a worker's manifest behind answers `sync_pending`, as with Syncthing,
+  and asks for the next look at once. The `dist` sync hint: the motherbee gives now, then settles
+  the folders it still serves; a worker takes now and answers `ok` with `shared_store: true`. A
+  look that cannot end answers `sync_pending` with its reason.
+- **When the share does not answer:** one look waits on it and every other look leaves at once
+  saying so; no call piles up behind it. The look ends by itself when the share is back. Before
+  any look the kernel's mount list alone is asked whether the share is there, so a share that went
+  away is never written under.
+- **What is shown:** `/versions`' `blob_store.dist` on the motherbee and on each worker: `side`
+  (`gives` or `takes`), `trees` (each tree's stamp at the last look that left it whole),
+  `whole_at_unix`, `pending` with its reason and time, `files_copied`. The orchestrator logs a
+  reason once and once more when the trees are whole again.
+

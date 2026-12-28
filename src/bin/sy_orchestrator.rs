@@ -530,6 +530,14 @@ struct DistRuntimeConfig {
     blob_trees_synced: bool,
 }
 
+impl DistRuntimeConfig {
+    /// Whether this hive runs on a shared blob store: the one case in which the two trees under the
+    /// blob's root do not travel by Syncthing (`on_blob_store`).
+    fn on_shared_store(&self) -> bool {
+        !self.blob_trees_synced
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct StorageSection {
     #[serde(default)]
@@ -1337,6 +1345,8 @@ async fn main() -> Result<(), OrchestratorError> {
     // FINDINGS A-186, A-189: a dist report the start or the watchdog opened is checked again every
     // minute, until a check or an update finds its tree consistent.
     tokio::spawn(run_dist_recheck_loop(Arc::clone(&state)));
+    // docs/blob-shared-store-v1.md §12: on a shared store the workers' dist travels by the share.
+    tokio::spawn(run_shared_dist_loop(Arc::clone(&state)));
 
     let node_config = NodeConfig {
         name: "SY.orchestrator".to_string(),
@@ -5499,6 +5509,38 @@ async fn handle_system_sync_hint_message(
         }
     };
 
+    // docs/blob-shared-store-v1.md §12: on a shared store the workers' dist travels by the share.
+    // The motherbee gives its trees now and then settles the folders it still serves (the DMZ's,
+    // and a joining hive's first dist); a worker takes them now and has no folder to settle.
+    if request.channel == "dist" && state.blob.shared_source.is_some() {
+        let look = shared_dist_look(state, Some(Duration::from_millis(request.timeout_ms))).await;
+        if let SharedDistLook::Pending(why) = &look {
+            return serde_json::json!({
+                "status": "sync_pending",
+                "hive": state.hive_id.as_str(),
+                "channel": request.channel,
+                "folder_id": request.folder_id,
+                "shared_store": true,
+                "message": format!("dist by the shared store is not whole yet: {why}"),
+            });
+        }
+        if !state.is_motherbee {
+            let files_copied = match look {
+                SharedDistLook::Whole { copied } => copied,
+                SharedDistLook::Pending(_) => 0,
+            };
+            return serde_json::json!({
+                "status": "ok",
+                "hive": state.hive_id.as_str(),
+                "channel": request.channel,
+                "folder_id": request.folder_id,
+                "shared_store": true,
+                "files_copied": files_copied,
+                "message": "this hive takes its dist from the shared store and holds what the share holds",
+            });
+        }
+    }
+
     // "dist" is a channel, not a folder. Settle every dist folder this role carries, so an
     // `update category=core` that waits on the channel is not satisfied by, say, vendor having
     // converged while the core binaries are still in flight. A caller naming a folder that
@@ -7663,6 +7705,10 @@ async fn handle_system_update_message(
             });
         }
         ManifestMatch::Behind | ManifestMatch::Mismatch => {
+            // On a shared store the next look at the share is asked for now (§12).
+            if state.blob.shared_source.is_some() {
+                shared_dist_wake().notify_one();
+            }
             return serde_json::json!({
                 "status": "sync_pending",
                 "category": category,
@@ -8228,6 +8274,557 @@ async fn wait_for_shared_blob_store(
         }
         time::sleep(Duration::from_secs(SHARED_BLOB_STORE_RECHECK_SECS)).await;
     }
+}
+
+/// The directory on the shared store that holds the motherbee's dist for the workers
+/// (docs/blob-shared-store-v1.md §12): one sub-directory per tree, each a copy of the motherbee's.
+const SHARED_DIST_DIR: &str = "dist";
+/// A tree's stamp on the shared store: the motherbee takes it away before it copies and writes it
+/// once the copy is whole. A tree with no stamp is not taken.
+const SHARED_DIST_STAMP: &str = ".fb-tree";
+/// A file on its way into a tree: written under this prefix, then renamed.
+const SHARED_DIST_TMP_PREFIX: &str = ".fbtmp-";
+/// How often a hive on a shared store looks at its dist trees.
+const SHARED_DIST_TICK_SECS: u64 = 20;
+
+/// What one entry of a tree is, with what tells a changed file from an unchanged one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TreeEntryKind {
+    Dir,
+    File {
+        size: u64,
+        mtime_secs: i64,
+        mode: u32,
+    },
+    Link {
+        target: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeEntry {
+    /// Its path under the tree's root.
+    rel: PathBuf,
+    kind: TreeEntryKind,
+}
+
+/// Names a copy of a tree never carries: Syncthing's own files in a folder, a tree's stamp and a
+/// file still on its way.
+fn tree_copy_skips(name: &str) -> bool {
+    name == ".stfolder"
+        || name == ".stignore"
+        || name == ".stversions"
+        || name.starts_with(".syncthing.")
+        || name.starts_with("~syncthing~")
+        || name == SHARED_DIST_STAMP
+        || name.starts_with(SHARED_DIST_TMP_PREFIX)
+}
+
+/// Every entry under `root`, a directory before what it holds, in one fixed order. A name `skips`
+/// answers for is left out with all that is under it. A socket, a pipe or a device is no part of
+/// a dist tree and is not listed.
+fn tree_entries(root: &Path, skips: fn(&str) -> bool) -> std::io::Result<Vec<TreeEntry>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel_dir) = pending.pop() {
+        for entry in fs::read_dir(root.join(&rel_dir))? {
+            let name = entry?.file_name();
+            if skips(&name.to_string_lossy()) {
+                continue;
+            }
+            let rel = rel_dir.join(&name);
+            let path = root.join(&rel);
+            let meta = fs::symlink_metadata(&path)?;
+            let file_type = meta.file_type();
+            if file_type.is_dir() {
+                out.push(TreeEntry {
+                    rel: rel.clone(),
+                    kind: TreeEntryKind::Dir,
+                });
+                pending.push(rel);
+            } else if file_type.is_symlink() {
+                out.push(TreeEntry {
+                    rel,
+                    kind: TreeEntryKind::Link {
+                        target: fs::read_link(&path)?,
+                    },
+                });
+            } else if file_type.is_file() {
+                out.push(TreeEntry {
+                    rel,
+                    kind: TreeEntryKind::File {
+                        size: meta.len(),
+                        mtime_secs: meta.mtime(),
+                        mode: meta.mode() & 0o7777,
+                    },
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
+/// What stands for a tree as it is: a digest over each entry's path and, for a file, its size, time
+/// and mode. Two looks at an unchanged tree give the same one. Whoever reads it takes it as a
+/// name and never computes it again from another copy.
+fn tree_stamp(entries: &[TreeEntry]) -> String {
+    let mut hasher = Sha256::new();
+    for entry in entries {
+        hasher.update(entry.rel.to_string_lossy().as_bytes());
+        let what = match &entry.kind {
+            TreeEntryKind::Dir => "\0d\n".to_string(),
+            TreeEntryKind::File {
+                size,
+                mtime_secs,
+                mode,
+            } => format!("\0f {size} {mtime_secs} {mode:o}\n"),
+            TreeEntryKind::Link { target } => format!("\0l {}\n", target.display()),
+        };
+        hasher.update(what.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// What one copy of a tree did, in files and links.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TreeCopy {
+    copied: u64,
+    kept: u64,
+    removed: u64,
+}
+
+/// Makes `dst` hold what `src` holds (`entries`, from `tree_entries(src)`). A file goes in whole:
+/// written beside its place, then renamed, with the source's time and mode; one that already has
+/// the source's size and time is kept. Every `manifest.json` goes last, so that a manifest never
+/// names a file that is not there yet. A new entry takes the owner of `dst` where this process may
+/// give it. With `exact`, what `dst` holds and `src` does not is removed, its stamp apart; without
+/// it nothing is ever removed from `dst`.
+fn copy_tree(
+    src: &Path,
+    entries: &[TreeEntry],
+    dst: &Path,
+    exact: bool,
+) -> std::io::Result<TreeCopy> {
+    use std::os::unix::fs::MetadataExt;
+    fs::create_dir_all(dst)?;
+    let owner = fs::metadata(dst).map(|meta| (meta.uid(), meta.gid())).ok();
+    let give = |path: &Path| give_tree_owner(path, owner);
+    let mut done = TreeCopy::default();
+    let (manifests, others): (Vec<&TreeEntry>, Vec<&TreeEntry>) =
+        entries.iter().partition(|entry| {
+            matches!(entry.kind, TreeEntryKind::File { .. })
+                && entry
+                    .rel
+                    .file_name()
+                    .is_some_and(|name| name == "manifest.json")
+        });
+    for entry in others.into_iter().chain(manifests) {
+        let from = src.join(&entry.rel);
+        let to = dst.join(&entry.rel);
+        let there = fs::symlink_metadata(&to).ok();
+        match &entry.kind {
+            TreeEntryKind::Dir => match &there {
+                Some(meta) if meta.file_type().is_dir() => {}
+                Some(_) => {
+                    fs::remove_file(&to)?;
+                    fs::create_dir(&to)?;
+                    give(&to);
+                }
+                None => {
+                    fs::create_dir(&to)?;
+                    give(&to);
+                }
+            },
+            TreeEntryKind::File {
+                size, mtime_secs, ..
+            } => {
+                if there.as_ref().is_some_and(|meta| {
+                    meta.file_type().is_file() && meta.len() == *size && meta.mtime() == *mtime_secs
+                }) {
+                    done.kept += 1;
+                    continue;
+                }
+                if there.as_ref().is_some_and(|meta| meta.file_type().is_dir()) {
+                    fs::remove_dir_all(&to)?;
+                }
+                let name = entry
+                    .rel
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let tmp = to.with_file_name(format!("{SHARED_DIST_TMP_PREFIX}{name}"));
+                if let Err(err) = put_file_whole(&from, &tmp, &to, owner) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                done.copied += 1;
+            }
+            TreeEntryKind::Link { target } => {
+                let same = there
+                    .as_ref()
+                    .is_some_and(|meta| meta.file_type().is_symlink())
+                    && fs::read_link(&to).ok().as_ref() == Some(target);
+                if same {
+                    done.kept += 1;
+                    continue;
+                }
+                match &there {
+                    Some(meta) if meta.file_type().is_dir() => fs::remove_dir_all(&to)?,
+                    Some(_) => fs::remove_file(&to)?,
+                    None => {}
+                }
+                std::os::unix::fs::symlink(target, &to)?;
+                give(&to);
+                done.copied += 1;
+            }
+        }
+    }
+    if exact {
+        let keep: HashSet<&Path> = entries.iter().map(|entry| entry.rel.as_path()).collect();
+        let held = tree_entries(dst, |name| name == SHARED_DIST_STAMP)?;
+        // What a directory holds goes before the directory.
+        for entry in held
+            .iter()
+            .rev()
+            .filter(|entry| !keep.contains(entry.rel.as_path()))
+        {
+            let path = dst.join(&entry.rel);
+            let gone = match entry.kind {
+                TreeEntryKind::Dir => fs::remove_dir(&path),
+                TreeEntryKind::File { .. } | TreeEntryKind::Link { .. } => fs::remove_file(&path),
+            };
+            match gone {
+                Ok(()) => done.removed += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Gives a new entry of a tree the owner of the tree's root. A share that maps root to another
+/// user refuses it: the entry is then that user's, and it is left so.
+fn give_tree_owner(path: &Path, owner: Option<(u32, u32)>) {
+    if let Some((uid, gid)) = owner {
+        let _ = std::os::unix::fs::lchown(path, Some(uid), Some(gid));
+    }
+}
+
+/// One file into its place, whole: copied as `tmp` beside it with the source's mode, given the
+/// source's time and the tree's owner, then renamed.
+fn put_file_whole(
+    from: &Path,
+    tmp: &Path,
+    to: &Path,
+    owner: Option<(u32, u32)>,
+) -> std::io::Result<()> {
+    fs::copy(from, tmp)?;
+    let modified = fs::metadata(from)?.modified()?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(tmp)
+        .or_else(|_| fs::File::open(tmp))?
+        .set_modified(modified)?;
+    give_tree_owner(tmp, owner);
+    fs::rename(tmp, to)
+}
+
+/// A tree's stamp on the shared store; None where it has none.
+fn read_tree_stamp(tree: &Path) -> std::io::Result<Option<String>> {
+    match fs::read_to_string(tree.join(SHARED_DIST_STAMP)) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|stamp| !stamp.is_empty())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_tree_stamp(tree: &Path, stamp: &str) -> std::io::Result<()> {
+    let tmp = tree.join(format!("{SHARED_DIST_TMP_PREFIX}{SHARED_DIST_STAMP}"));
+    fs::write(&tmp, format!("{stamp}\n"))?;
+    fs::rename(&tmp, tree.join(SHARED_DIST_STAMP))
+}
+
+/// What a look at one dist tree did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TreeLook {
+    /// Nothing to do: the tree stands at this stamp, as the last look left it.
+    Same(String),
+    /// Copied; the stamp it now stands at.
+    Copied(String, TreeCopy),
+    /// The motherbee holds no such tree, or has put none on the share yet.
+    Absent,
+    /// The motherbee wrote the tree while a worker copied it: the next look copies again.
+    Moving,
+}
+
+/// The motherbee's side (docs/blob-shared-store-v1.md §12): its own tree `local` onto the share as
+/// `shared`, exactly. The stamp is taken away first and written last, so that no worker takes a
+/// tree half written. `last` is the stamp this process left there; with none the share's own is
+/// read, and a share that already holds this tree is left as it is.
+fn give_dist_tree(local: &Path, shared: &Path, last: Option<&str>) -> std::io::Result<TreeLook> {
+    if !local.is_dir() {
+        return Ok(TreeLook::Absent);
+    }
+    let entries = tree_entries(local, tree_copy_skips)?;
+    let stamp = tree_stamp(&entries);
+    if last == Some(stamp.as_str()) {
+        return Ok(TreeLook::Same(stamp));
+    }
+    if last.is_none() && read_tree_stamp(shared)?.as_deref() == Some(stamp.as_str()) {
+        return Ok(TreeLook::Same(stamp));
+    }
+    match fs::remove_file(shared.join(SHARED_DIST_STAMP)) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let copy = copy_tree(local, &entries, shared, true)?;
+    write_tree_stamp(shared, &stamp)?;
+    Ok(TreeLook::Copied(stamp, copy))
+}
+
+/// A worker's side (docs/blob-shared-store-v1.md §12): the share's tree `shared` into its own
+/// `local`, which its programs run from. Nothing is ever removed from `local`: a share that is
+/// empty or half there takes nothing from a worker, and what a release no longer names is removed
+/// by the worker's own retention. `last` is the stamp of this process's last copy.
+fn take_dist_tree(shared: &Path, local: &Path, last: Option<&str>) -> std::io::Result<TreeLook> {
+    let Some(stamp) = read_tree_stamp(shared)? else {
+        return Ok(TreeLook::Absent);
+    };
+    if last == Some(stamp.as_str()) {
+        return Ok(TreeLook::Same(stamp));
+    }
+    let entries = tree_entries(shared, tree_copy_skips)?;
+    let copy = copy_tree(shared, &entries, local, false)?;
+    if read_tree_stamp(shared)?.as_deref() != Some(stamp.as_str()) {
+        return Ok(TreeLook::Moving);
+    }
+    Ok(TreeLook::Copied(stamp, copy))
+}
+
+/// The dist trees a worker gets from the motherbee, each with its name on the share and its own
+/// directory on this hive: what Syncthing's dist folders carry to a worker. The motherbee gives the
+/// workers' core (`dist/core/worker`), which a worker holds as its `dist/core`.
+fn shared_dist_trees(dist_root: &Path, is_motherbee: bool) -> Vec<(&'static str, PathBuf)> {
+    let core = if is_motherbee {
+        role_core_dist_dir(HiveRole::Worker)
+    } else {
+        dist_root.join("core")
+    };
+    vec![
+        ("core-worker", core),
+        ("vendor", dist_root.join("vendor")),
+        ("policy", dist_root.join("policy")),
+        ("installation", installation_dist_dir(dist_root)),
+        ("runtimes", dist_root.join("runtimes")),
+    ]
+}
+
+/// What this hive's looks at its dist trees on the shared store have done, for `/versions`.
+#[derive(Debug, Default)]
+struct SharedDistRecord {
+    /// Each tree's stamp at the last look that left it whole.
+    stamps: BTreeMap<&'static str, String>,
+    whole_at_unix: Option<u64>,
+    pending: Option<String>,
+    pending_at_unix: Option<u64>,
+    files_copied: u64,
+}
+
+fn shared_dist_record() -> std::sync::MutexGuard<'static, SharedDistRecord> {
+    static RECORD: OnceLock<StdMutex<SharedDistRecord>> = OnceLock::new();
+    RECORD
+        .get_or_init(|| StdMutex::new(SharedDistRecord::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One look runs at a time. A look that waits on a share that does not answer holds this until the
+/// share is back; every other look says so and leaves, so no second one piles up behind it.
+static SHARED_DIST_LOOK: StdMutex<()> = StdMutex::new(());
+
+/// What wakes the loop before its next tick: an update that finds this hive's dist behind.
+fn shared_dist_wake() -> &'static tokio::sync::Notify {
+    static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// How a look at every dist tree ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SharedDistLook {
+    /// Every tree is whole; how many files this look copied.
+    Whole { copied: u64 },
+    /// Not whole yet, and why: an earlier look still runs, the share is not there, a tree is
+    /// being written, or a copy failed.
+    Pending(String),
+}
+
+/// One look at every dist tree: the motherbee gives its own, a worker takes them. It reads and
+/// writes the share: callers run it off the async workers. Before anything it asks the kernel's
+/// mount list alone whether the share is there, so a share that went away is never written under.
+fn look_at_shared_dist(
+    blob_root: &Path,
+    dist_root: &Path,
+    source: &str,
+    is_motherbee: bool,
+) -> SharedDistLook {
+    let _one = match SHARED_DIST_LOOK.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return SharedDistLook::Pending(
+                "an earlier look at the shared store has not ended: the share may not be answering"
+                    .to_string(),
+            );
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or(0);
+    let missing = match read_mountinfo() {
+        Ok(mountinfo) => shared_blob_store_missing(&mountinfo, blob_root, source),
+        Err(err) => Some(err),
+    };
+    let mut pending: Vec<String> = Vec::new();
+    let mut copied = 0;
+    if let Some(why) = missing {
+        pending.push(format!("the shared store is not there: {why}"));
+    } else {
+        let shared_root = blob_root.join(SHARED_DIST_DIR);
+        for (name, local) in shared_dist_trees(dist_root, is_motherbee) {
+            let shared = shared_root.join(name);
+            let last = shared_dist_record().stamps.get(name).cloned();
+            let look = if is_motherbee {
+                give_dist_tree(&local, &shared, last.as_deref())
+            } else {
+                take_dist_tree(&shared, &local, last.as_deref())
+            };
+            match look {
+                Ok(TreeLook::Same(stamp)) => {
+                    shared_dist_record().stamps.insert(name, stamp);
+                }
+                Ok(TreeLook::Copied(stamp, copy)) => {
+                    tracing::info!(
+                        tree = name,
+                        copied = copy.copied,
+                        kept = copy.kept,
+                        removed = copy.removed,
+                        gives = is_motherbee,
+                        "dist tree copied by the shared store"
+                    );
+                    copied += copy.copied;
+                    let mut record = shared_dist_record();
+                    record.stamps.insert(name, stamp);
+                    record.files_copied += copy.copied;
+                }
+                // The motherbee holds no such tree, or has given none yet: nothing to wait for
+                // here; an update that needs it finds its manifest behind and says so.
+                Ok(TreeLook::Absent) => {}
+                Ok(TreeLook::Moving) => {
+                    pending.push(format!("dist/{name} was being written on the shared store"))
+                }
+                Err(err) => pending.push(format!("dist/{name}: {err}")),
+            }
+        }
+    }
+    let mut record = shared_dist_record();
+    if pending.is_empty() {
+        record.whole_at_unix = Some(now);
+        record.pending = None;
+        record.pending_at_unix = None;
+        SharedDistLook::Whole { copied }
+    } else {
+        let why = pending.join("; ");
+        record.pending = Some(why.clone());
+        record.pending_at_unix = Some(now);
+        SharedDistLook::Pending(why)
+    }
+}
+
+/// One look at this hive's dist trees on the shared store, off the async workers. `within` bounds
+/// the wait for it, not the look: one that waits on a share that does not answer goes on by itself
+/// and ends when the share is back. On a replicated blob there is nothing to look at.
+async fn shared_dist_look(state: &OrchestratorState, within: Option<Duration>) -> SharedDistLook {
+    let Some(source) = state.blob.shared_source.clone() else {
+        return SharedDistLook::Whole { copied: 0 };
+    };
+    let blob_root = state.blob.path.clone();
+    let dist_root = state.dist.path.clone();
+    let is_motherbee = state.is_motherbee;
+    let look = tokio::task::spawn_blocking(move || {
+        look_at_shared_dist(&blob_root, &dist_root, &source, is_motherbee)
+    });
+    let ended = match within {
+        Some(within) => match time::timeout(within, look).await {
+            Ok(ended) => ended,
+            Err(_) => {
+                return SharedDistLook::Pending(format!(
+                    "the look at the shared store did not end within {} ms",
+                    within.as_millis()
+                ));
+            }
+        },
+        None => look.await,
+    };
+    ended.unwrap_or_else(|err| {
+        SharedDistLook::Pending(format!("the look at the shared store failed: {err}"))
+    })
+}
+
+/// docs/blob-shared-store-v1.md §12: on a shared store the workers' dist travels by the share. The
+/// motherbee copies its own trees onto it, a worker copies them from it into its own dist, which
+/// its programs run from: a share that does not answer delays a new package and stops no running
+/// node. Every `SHARED_DIST_TICK_SECS`, and at once when an update finds this hive's dist behind.
+/// A reason is logged once, and once more when the trees are whole again.
+async fn run_shared_dist_loop(state: Arc<OrchestratorState>) {
+    if state.blob.shared_source.is_none() {
+        return;
+    }
+    let mut ticker = time::interval(Duration::from_secs(SHARED_DIST_TICK_SECS));
+    ticker.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    let mut said: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = shared_dist_wake().notified() => {}
+        }
+        match shared_dist_look(&state, None).await {
+            SharedDistLook::Whole { .. } => {
+                if said.take().is_some() {
+                    tracing::info!("dist by the shared store is whole again");
+                }
+            }
+            SharedDistLook::Pending(why) => {
+                if said.as_deref() != Some(why.as_str()) {
+                    tracing::warn!(
+                        reason = %why,
+                        again_in_secs = SHARED_DIST_TICK_SECS,
+                        "dist by the shared store is not whole yet"
+                    );
+                    said = Some(why);
+                }
+            }
+        }
+    }
+}
+
+/// `/versions`' `blob_store.dist` on a hive that runs on a shared store (§12): whether it gives or
+/// takes, each tree's stamp at the last look that left it whole, when every tree was last whole,
+/// and what is pending, if anything.
+fn shared_dist_versions_block(is_motherbee: bool) -> serde_json::Value {
+    let record = shared_dist_record();
+    serde_json::json!({
+        "side": if is_motherbee { "gives" } else { "takes" },
+        "trees": record.stamps,
+        "whole_at_unix": record.whole_at_unix,
+        "pending": record.pending,
+        "pending_at_unix": record.pending_at_unix,
+        "files_copied": record.files_copied,
+    })
 }
 
 /// Dist's runtime config on a hive of `role`: its sync is the release's for the role
@@ -17648,6 +18245,12 @@ fn dist_sync_folders_for_role(
     spoke_role: HiveRole,
     is_motherbee: bool,
 ) -> Vec<DistSyncFolder> {
+    // On a shared blob store a worker takes its dist from the share (docs/blob-shared-store-v1.md
+    // §12): it carries no dist folder. The motherbee still serves them: a hive that joins holds no
+    // installation file yet and gets its first dist, the file with it, by Syncthing.
+    if !is_motherbee && spoke_role == HiveRole::Worker && dist.on_shared_store() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let core_path = if is_motherbee {
         role_core_dist_dir(spoke_role)
@@ -19788,6 +20391,18 @@ fn reconcile_syncthing_folders_xml(
                 changed_folders.push(folder_id.to_string());
             }
             updated = next;
+        }
+        // A worker takes the rest of its dist from the share too (§12): every dist folder an
+        // earlier start declared leaves its Syncthing. The files stay: they are its dist.
+        if !is_motherbee && role == HiveRole::Worker {
+            for folder_id in dist_folder_ids_present_in_config(&updated) {
+                let (next, removed) =
+                    remove_syncthing_folder_from_config_xml(&updated, &folder_id)?;
+                if removed && !changed_folders.contains(&folder_id) {
+                    changed_folders.push(folder_id);
+                }
+                updated = next;
+            }
         }
     }
 
@@ -22084,6 +22699,17 @@ fn local_versions_snapshot(
         Err(String::new())
     };
 
+    // docs/blob-shared-store-v1.md §3 and §12: where this hive keeps the blob, and on a shared
+    // store how its dist stands on the share.
+    let mut blob_store = blob_store_versions_block(
+        &state.blob,
+        mountinfo.as_deref().map_err(String::as_str),
+        blob_user.as_ref().copied().map_err(String::as_str),
+    );
+    if state.blob.shared_source.is_some() {
+        blob_store["dist"] = shared_dist_versions_block(state.is_motherbee);
+    }
+
     serde_json::json!({
         "hive_id": state.hive_id,
         // Which sections this hive is even supposed to carry depends on its role: only workers
@@ -22094,12 +22720,7 @@ fn local_versions_snapshot(
         "runtimes": runtimes,
         "vendor": vendor,
         "config": config,
-        // docs/blob-shared-store-v1.md §3: where this hive keeps the blob.
-        "blob_store": blob_store_versions_block(
-            &state.blob,
-            mountinfo.as_deref().map_err(String::as_str),
-            blob_user.as_ref().copied().map_err(String::as_str),
-        ),
+        "blob_store": blob_store,
         // Host posture stage 3: the persisted Syncthing facts the motherbee waits on.
         "syncthing_posture": syncthing_posture_snapshot(state),
         // A-219: a worker's egress section, route and last switch; the motherbee's declaration.
@@ -53858,6 +54479,273 @@ blob:
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// docs/blob-shared-store-v1.md §12: a tree is copied whole, with its files' time and mode; a
+    /// file unchanged is kept; Syncthing's own files do not travel; only an exact copy removes.
+    #[test]
+    fn a_dist_tree_is_copied_whole_and_only_an_exact_copy_removes() {
+        use std::os::unix::fs::MetadataExt;
+        let root = installation_temp_root("tree-copy");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        let start = Path::new("ai.x/1.0.0/bin/start.sh");
+        fs::create_dir_all(src.join("ai.x/1.0.0/bin")).expect("dirs");
+        fs::create_dir_all(src.join(".stfolder")).expect("marker");
+        fs::write(src.join(".syncthing.part.tmp"), b"x").expect("syncthing's");
+        fs::write(src.join("manifest.json"), b"{\"v\":1}").expect("manifest");
+        fs::write(src.join(start), b"#!/bin/sh\n").expect("start");
+        fs::set_permissions(src.join(start), fs::Permissions::from_mode(0o755)).expect("mode");
+        fs::File::options()
+            .write(true)
+            .open(src.join(start))
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            })
+            .expect("time");
+
+        let entries = tree_entries(&src, tree_copy_skips).expect("entries");
+        let listed: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.rel.display().to_string())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "ai.x",
+                "ai.x/1.0.0",
+                "ai.x/1.0.0/bin",
+                "ai.x/1.0.0/bin/start.sh",
+                "manifest.json"
+            ]
+        );
+        assert_eq!(
+            copy_tree(&src, &entries, &dst, true).expect("copy"),
+            TreeCopy {
+                copied: 2,
+                kept: 0,
+                removed: 0
+            }
+        );
+        let copied = fs::metadata(dst.join(start)).expect("copied");
+        let source = fs::metadata(src.join(start)).expect("source");
+        assert_eq!(copied.mode() & 0o777, 0o755);
+        assert_eq!(copied.mtime(), source.mtime());
+        assert!(!dst.join(".stfolder").exists());
+        assert!(!dst.join(".syncthing.part.tmp").exists());
+        // Unchanged: nothing is copied again, and the stamp is the same.
+        assert_eq!(
+            copy_tree(&src, &entries, &dst, true).expect("again"),
+            TreeCopy {
+                copied: 0,
+                kept: 2,
+                removed: 0
+            }
+        );
+        assert_eq!(
+            tree_stamp(&entries),
+            tree_stamp(&tree_entries(&src, tree_copy_skips).expect("entries"))
+        );
+
+        // A changed file goes again, and the stamp says the tree changed.
+        fs::write(src.join("manifest.json"), b"{\"v\":22}").expect("manifest");
+        let changed = tree_entries(&src, tree_copy_skips).expect("entries");
+        assert_ne!(tree_stamp(&changed), tree_stamp(&entries));
+        // What the destination holds besides: kept by a plain copy, removed by an exact one, the
+        // stamp apart.
+        fs::create_dir_all(dst.join("old")).expect("old");
+        fs::write(dst.join("old/file"), b"old").expect("old file");
+        fs::write(dst.join(format!("{SHARED_DIST_TMP_PREFIX}left")), b"left").expect("left");
+        fs::write(dst.join(SHARED_DIST_STAMP), b"stamp\n").expect("stamp");
+        assert_eq!(
+            copy_tree(&src, &changed, &dst, false).expect("plain"),
+            TreeCopy {
+                copied: 1,
+                kept: 1,
+                removed: 0
+            }
+        );
+        assert!(dst.join("old/file").exists());
+        assert_eq!(
+            copy_tree(&src, &changed, &dst, true).expect("exact"),
+            TreeCopy {
+                copied: 0,
+                kept: 2,
+                removed: 3
+            }
+        );
+        assert!(!dst.join("old").exists());
+        assert!(!dst.join(format!("{SHARED_DIST_TMP_PREFIX}left")).exists());
+        assert!(dst.join(SHARED_DIST_STAMP).exists());
+        assert_eq!(
+            fs::read(dst.join("manifest.json")).expect("manifest"),
+            b"{\"v\":22}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// docs/blob-shared-store-v1.md §12: the motherbee gives a tree and stamps it last; a worker
+    /// takes a stamped tree into its own, once per stamp, and never loses a file to a take.
+    #[test]
+    fn the_motherbee_gives_a_dist_tree_and_a_worker_takes_it() {
+        let root = installation_temp_root("give-take");
+        let motherbee = root.join("motherbee/runtimes");
+        let share = root.join("share/dist/runtimes");
+        let worker = root.join("worker/runtimes");
+        // The motherbee holds no such tree and the share none: nothing is given, nothing taken.
+        assert_eq!(
+            give_dist_tree(&motherbee, &share, None).expect("give"),
+            TreeLook::Absent
+        );
+        assert_eq!(
+            take_dist_tree(&share, &worker, None).expect("take"),
+            TreeLook::Absent
+        );
+        assert!(!worker.exists());
+
+        fs::create_dir_all(motherbee.join("wf.a/1")).expect("dirs");
+        fs::write(motherbee.join("wf.a/1/pkg.json"), b"one").expect("package");
+        fs::write(motherbee.join("manifest.json"), b"{\"version\":1}").expect("manifest");
+        let TreeLook::Copied(first, copy) = give_dist_tree(&motherbee, &share, None).expect("give")
+        else {
+            panic!("the tree was not given");
+        };
+        assert_eq!(copy.copied, 2);
+        assert_eq!(read_tree_stamp(&share).expect("stamp"), Some(first.clone()));
+        // The same tree again: nothing to do, whether this process holds the stamp or reads it.
+        assert_eq!(
+            give_dist_tree(&motherbee, &share, Some(&first)).expect("held"),
+            TreeLook::Same(first.clone())
+        );
+        assert_eq!(
+            give_dist_tree(&motherbee, &share, None).expect("read"),
+            TreeLook::Same(first.clone())
+        );
+
+        fs::create_dir_all(&worker).expect("worker");
+        fs::write(worker.join("its-own.txt"), b"mine").expect("own");
+        let TreeLook::Copied(taken, copy) = take_dist_tree(&share, &worker, None).expect("take")
+        else {
+            panic!("the tree was not taken");
+        };
+        assert_eq!(taken, first);
+        assert_eq!(copy.copied, 2);
+        assert_eq!(
+            fs::read(worker.join("wf.a/1/pkg.json")).expect("package"),
+            b"one"
+        );
+        assert!(worker.join("its-own.txt").exists());
+        assert!(
+            !worker.join(SHARED_DIST_STAMP).exists(),
+            "the stamp is the share's"
+        );
+        assert_eq!(
+            take_dist_tree(&share, &worker, Some(&taken)).expect("same"),
+            TreeLook::Same(taken.clone())
+        );
+
+        // A new version, the old one retired on the motherbee: the share follows exactly; the
+        // worker takes the new one and keeps the old, which its own retention removes.
+        fs::remove_dir_all(motherbee.join("wf.a/1")).expect("retired");
+        fs::create_dir_all(motherbee.join("wf.a/2")).expect("dirs");
+        fs::write(motherbee.join("wf.a/2/pkg.json"), b"two!").expect("package");
+        fs::write(motherbee.join("manifest.json"), b"{\"version\":22}").expect("manifest");
+        let TreeLook::Copied(second, _) =
+            give_dist_tree(&motherbee, &share, Some(&first)).expect("give")
+        else {
+            panic!("the changed tree was not given");
+        };
+        assert_ne!(second, first);
+        assert!(!share.join("wf.a/1").exists());
+        let TreeLook::Copied(taken, _) =
+            take_dist_tree(&share, &worker, Some(&first)).expect("take")
+        else {
+            panic!("the changed tree was not taken");
+        };
+        assert_eq!(taken, second);
+        assert_eq!(
+            fs::read(worker.join("wf.a/2/pkg.json")).expect("package"),
+            b"two!"
+        );
+        assert!(worker.join("wf.a/1/pkg.json").exists());
+
+        // A tree the motherbee is writing has no stamp: a worker takes nothing of it.
+        fs::remove_file(share.join(SHARED_DIST_STAMP)).expect("in flight");
+        fs::write(share.join("wf.a/2/half.bin"), b"half").expect("half");
+        assert_eq!(
+            take_dist_tree(&share, &worker, Some(&second)).expect("take"),
+            TreeLook::Absent
+        );
+        assert!(!worker.join("wf.a/2/half.bin").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// docs/blob-shared-store-v1.md §12: on a shared store a worker carries no dist folder, and the
+    /// motherbee still serves a worker's: a hive that joins gets its first dist by Syncthing.
+    #[test]
+    fn a_worker_on_a_shared_store_carries_no_dist_folder() {
+        let (blob, dist) = on_blob_store(
+            sample_blob_config(),
+            sample_dist_config(),
+            Some("nas:/export/blob"),
+        );
+        assert!(dist.on_shared_store());
+        assert!(!sample_dist_config().on_shared_store());
+        assert!(dist_sync_folders_for_hive(&dist, &blob.path, HiveRole::Worker, false).is_empty());
+        let served: Vec<String> =
+            dist_sync_folders_for_role(&dist, &blob.path, HiveRole::Worker, true)
+                .into_iter()
+                .map(|folder| folder.id)
+                .collect();
+        for id in [
+            SYNCTHING_FOLDER_DIST_VENDOR_ID,
+            SYNCTHING_FOLDER_DIST_POLICY_ID,
+            SYNCTHING_FOLDER_DIST_INSTALLATION_ID,
+            SYNCTHING_FOLDER_DIST_RUNTIMES_ID,
+        ] {
+            assert!(served.iter().any(|folder| folder == id), "{id}: {served:?}");
+        }
+        // On a replicated blob a worker carries them, as before.
+        assert!(!dist_sync_folders_for_hive(
+            &sample_dist_config(),
+            &blob.path,
+            HiveRole::Worker,
+            false
+        )
+        .is_empty());
+        // An ingress and an egress keep no blob: they are never on a shared store.
+        assert!(
+            !dist_sync_folders_for_hive(&dist, &blob.path, HiveRole::Ingress, false).is_empty()
+        );
+
+        // The share's trees are the trees those folders carry, the workers' core under its own
+        // name on each side.
+        let names: Vec<&str> = shared_dist_trees(&dist.path, false)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "core-worker",
+                "vendor",
+                "policy",
+                "installation",
+                "runtimes"
+            ]
+        );
+        assert_eq!(
+            shared_dist_trees(&dist.path, false).remove(0).1,
+            dist.path.join("core")
+        );
+        assert_eq!(
+            shared_dist_trees(&dist.path, true).remove(0).1,
+            role_core_dist_dir(HiveRole::Worker)
+        );
+        assert_eq!(
+            shared_dist_trees(&dist.path, false).remove(3).1,
+            installation_dist_dir(&dist.path)
+        );
+    }
+
     /// docs/blob-shared-store-v1.md §4: on a shared store the three folders over the shared trees
     /// leave Syncthing on the hives that keep the blob, and stay out; the rest is as before.
     #[test]
@@ -53905,13 +54793,23 @@ blob:
                     role.as_str()
                 );
             }
+            assert!(
+                declares(&shared, SYNCTHING_FOLDER_BLOB_PUBLIC_ID),
+                "{}: blob/public stays",
+                role.as_str()
+            );
+            // The motherbee still serves dist; a worker takes it from the share (§12).
             for id in [
-                SYNCTHING_FOLDER_BLOB_PUBLIC_ID,
                 SYNCTHING_FOLDER_DIST_VENDOR_ID,
                 SYNCTHING_FOLDER_DIST_RUNTIMES_ID,
                 SYNCTHING_FOLDER_DIST_INSTALLATION_ID,
             ] {
-                assert!(declares(&shared, id), "{}: {id} stays", role.as_str());
+                assert_eq!(
+                    declares(&shared, id),
+                    is_motherbee,
+                    "{}: {id}",
+                    role.as_str()
+                );
             }
             // Settled: the next look removes and declares nothing.
             let (again, changed) =

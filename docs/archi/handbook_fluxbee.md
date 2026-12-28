@@ -1651,6 +1651,12 @@ agents' assets and people's documents, under `/var/lib/fluxbee/blob`):
   source}`, `source` being the share), and `hives.<hive>.blob_store` is what each hive holds:
   `keeps_blob`, and for a hive that keeps it `mount`, what is mounted at its blob root (`{source,
   fs_type}`, or null when nothing is).
+- **Packages travel by the share too.** In shared mode the motherbee copies its dist (the
+  workers' core, the packages, the policy, the installation file) onto the share and each worker
+  copies it to its own disk, every 20 seconds; nothing runs from the share. A hive's
+  `blob_store.dist` shows it: `side` (`gives` on the motherbee, `takes` on a worker), and
+  `pending` with its reason while a copy has not ended. A share that does not answer delays a new
+  package on the workers and stops no running node: tell the operator it is the share.
 - **Mounting the share is the infra's work, never yours and never the product's:** the operator
   mounts the same NFS export, by the same name (`host:/export`), at `/var/lib/fluxbee/blob` on the
   motherbee and on every worker, with the motherbee's blob copied into it first. You cannot do it
