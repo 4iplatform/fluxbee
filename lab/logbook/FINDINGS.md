@@ -1515,6 +1515,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
     `blob_store.dist`. One look runs at a time: a share that does not answer holds that one and no other call.
 - **Left for the next cut:** Syncthing off for a whole installation (the DMZ's dist and `blob/public`, the service on
   a worker that carries no folder, the vendored binary), and a join on a shared store (point 2 to 4 above).
+- **The operator's direction for the end of the change (2026-12-28, their message read 23:25Z):** "El ingress y el
+  egress siguen por Syncthing" is fine to change step by step, not as the final state: with the NAS there is no
+  reason to keep it. So the next cut's goal is no Syncthing anywhere on a shared store. To bring to that talk, not
+  decided: the ingress is in the DMZ and today never peers the blob's `active/` (it takes `blob/public` and its dist
+  alone); a mount of the NAS there is a network opening from the DMZ to the storage, so what the ingress mounts
+  (a read-only export of `public` and its dist alone, or another way in) is the point to put to the operator.
 
 ### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch, CI green on its head `e2325a1c`; not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
