@@ -16428,6 +16428,25 @@ router reviews.
   the system disks does not hang on that question. The four hung VMs were hard-stopped on their word;
   the deletion of VM 102's snapshot `pre-0-1-232` then FAILED (`qemu-img snapshot -d … exit code 1`),
   and everything stopped there: its reason is in the task's output, the operator's to read.
+- **2026-12-28 22:37Z: the failed deletion left VM 102 LOCKED (`snapshot-delete`) with its snapshot
+  marked `delete`** (the operator's screenshot of Proxmox; the task `VM 102 - Delete Snapshot` by the
+  lab's token in red). The operator: *"es obvio que algo en los comandos para borrar los snapshots no
+  lo estas haciendo bien.. quedo con un candado y fallo el borrado"*, and asks for the exact commands.
+  What was sent, read in `lab/pve.py`: `pve.py delsnapshot 102 pre-0-1-232` is one API call, `DELETE
+  /nodes/fb-pve0012/qemu/102/snapshot/pre-0-1-232`, no `force`, nothing else (the same call as the
+  GUI's Remove); Proxmox itself sets the lock and the `delete` mark, runs `qemu-img snapshot -d` on the
+  disk file, and leaves both when that fails. **Two errors of mine, recorded:** (1) the deletion was
+  sent 19 seconds after the last hard stop and 33 seconds after VM 102's own, although the same day
+  two starts sent seconds after a hard stop had failed on the NAS's files and a wait of 5 minutes was
+  my own proposal: the wait was not applied to the snapshot deletion (the likely cause, not proven:
+  qemu-img's message is in the task's output); (2) the report said *"its status shows no lock"*:
+  `pve.py status` prints `name, status, qmpstatus, uptime, maxmem, cpus, ha, agent` and never a lock,
+  so that read could not show one, and the VM was locked. **Rules from it:** no operation on a VM's
+  files on the NAS (a start, a snapshot deletion) within minutes of a hard stop; a lock is never
+  reported from `pve.py status` (the tool has no read of it: say "not readable"). The lock of
+  2026-12-23 (snapshot `pre-0-1-228`, taken on a hung VM, never completed) was another case: a
+  snapshot's creation that hung; its way out was the operator's `qm unlock 102` + `qm delsnapshot 102
+  pre-0-1-228 --force`. Nothing more run on the infra; VMs 100, 101, 103 keep their snapshot untouched.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
