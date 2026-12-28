@@ -315,6 +315,8 @@
     deploy clean on the four hives, the standing EDs' five nodes healthy on 0.1.232.
   - **Its size:** 25 turns of the two EDs (Tania 13, Nora 12) in 26 min (told before: about 25 turns and 20
     minutes).
+- **Closed 2026-12-28 00:56Z:** `main` = `daily_merge` = `efaa190a`, GitHub CI on main green (rust-tests 5.1
+  min and the two guards).
 
 ## 0.1.231 — A-554, A-553, A-552, A-551: the ED decides what is its own, a case that cannot be done goes back, and nobody reads "you cannot decide it"
 
