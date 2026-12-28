@@ -1425,7 +1425,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number), code on A-558's branch (`0922b384`, CI running); not installed (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number), code on A-558's branch (`0922b384`, CI green); not installed (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
   uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
@@ -16394,6 +16394,15 @@ router reviews.
   clean health. **Not proven: that the hang is gone.** The proof is the next reconnection to the NAS,
   or a NAS restart on purpose with the hives up (the operator's call). The way back: the storage's
   NFS Version to Default and the same unmount.
+- **2026-12-28 22:20Z: a NAS restart on purpose, on version 3 (the operator's hands): the four hive
+  VMs did not come back.** NAS silent 22:03:37Z to 22:08:37Z; `ops disks` 3 and 12 minutes after its
+  return: no VM's agent answers (596), as on 4.0. So the version alone does not make a VM survive
+  five minutes without the NAS. **Not known: where it dies**, the server's NFS client (its requests
+  unanswered after the return) or each guest's own disk timeout (a SCSI disk's 30 s per command, then
+  resets and the disk offline: VM 103's console showed I/O errors earlier this day). To tell: the
+  server's kernel nfs lines since the test and a hung VM's console, the operator's to read. The fixes
+  differ: the first is the NAS's or the mount's; the second is the guests' disk timeout or the disk's
+  bus, whatever the NFS version.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
