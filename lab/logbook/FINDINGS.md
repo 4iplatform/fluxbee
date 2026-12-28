@@ -16277,6 +16277,17 @@ router reviews.
   file that is there. The thread's own example is an NFS storage that is not there at the start. What made the read fail here was not read: only the task's
   last line was shown; its log is in Proxmox's task list. The file is the VM's own cloud-init disk: nothing is to delete. Put to the operator: one more
   `pve.py start 101`, the same routine command, on their word; a second failure = stop again.
+- **2026-12-28 19:14Z, the recovery goes on, on the operator's word (*"si, reintentá el start de la 101 y seguí con las otras"*); stopped again at a second
+  failed start.** The ping log before it: the NAS and both servers answer with no loss since 17:51Z. VM 101: `pve.py start 101` at 19:14:32Z, 73 minutes
+  after its hard stop: started, running; its disk answers at 19:15Z (2.5 s). VM 102: `pve.py stop 102 --force` 19:14:44Z, stopped; `pve.py start 102`
+  19:14:53Z, 3 s after the stop ended: `task failed: disk image '/mnt/pve/fluxbee-blob/images/102/vm-102-cloudinit.raw' already exists`, the same message
+  as VM 101's first start; VM 102 stays `stopped`. Stopped at once: no retry, VM 103 not touched (still hung, HTTP 596). One read after it (`ops disks`,
+  19:15:15Z to 19:15:29Z): motherbee 3.0 s, worker1 2.5 s, ingress1 not running, egress1 does not answer. **What the starts say, and no more:** a start
+  within seconds of the hard stop worked once (VM 100, 13 s after) and failed twice (VM 101 10 s after, VM 102 3 s after); the one start made long after
+  the stop (VM 101, 73 min) worked. It fits "the first read of a VM's files on the NAS right after its process is killed does not answer in time" (B-30's
+  hung writes are still owed on those files), which is NOT read anywhere: the tasks' logs were not read, and four starts prove no rule. Put to the
+  operator: one more `pve.py start 102` (the retry that worked for VM 101), and for VM 103 the hard stop, a wait of some minutes, then its start; a
+  failure = stop again.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
