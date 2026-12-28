@@ -139,7 +139,7 @@ no change required
   idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
   shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
   (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
-- A-558 🟡 TO DECIDE with the operator (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
+- A-558 🟡 IN PROGRESS, stage 1 written on `coa/a558-blob-shared-store` (CI pending), stage 2 to write (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
   funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
   in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
   must give (the mount); the first decision put: where the mode is chosen. Nothing built.
@@ -1465,7 +1465,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
   the nodes' programs run from the NAS or from a local copy.
 
-### A-558 🟡 TO DECIDE with the operator [the orchestrator: the blob's topology and its Syncthing folders] — The blob on a shared store (an NFS mount) in Syncthing's place: what is missing
+### A-558 🟡 IN PROGRESS: stage 1 written, on its branch, CI pending; stage 2 to write [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
@@ -1547,6 +1547,38 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   puede arrancar nada si tiene configurado el NFS, si esta el syncthing no necesita NFS y deberia arrancar tenga o
   no"). In shared mode a hive with no share starts none of its nodes; in replicated mode a hive starts whether a share
   is there or not. The document's §6 says so. Stage 1's code is next.
+- **Stage 1 written (2026-12-28, pushed 19:29Z as `f393d81d` on `coa/a558-blob-shared-store`; not compiled on the
+  Mac, GitHub's CI is its compiler; not installed).** What it holds:
+  - the AI SDK: `BlobStore`, `InstallationBlob {store, source}`, the file's `blob` (absent = replicated);
+  - the orchestrator's start: the store read from the hive's installation file (no file = replicated; a file no
+    reader can use = the store applied last, from `config-applied.json`), the share checked from
+    `/proc/self/mountinfo` alone, and the wait while it is not there (`wait_for_shared_blob_store`: before any
+    directory, connection or node; a log each minute; one alert per reason, `blob_store_absent`);
+  - on a shared store, on a hive that keeps the blob: `fluxbee-blob`, `fluxbee-dist-agent-assets` and
+    `fluxbee-dist-people` are removed from Syncthing's config and never declared or offered; the motherbee alone
+    sets the owners; the sync hint of channel `blob` answers ok;
+  - the write: one change a write (`ai` or `blob`), the other section kept; `write.blob` takes `store` alone and
+    the motherbee fills the share from its own mount, which must be NFS (`BLOB_STORE_NOT_SHARED`,
+    `BLOB_STORE_NOT_MOUNTED`); each version recorded with its store;
+  - the apply: a hive that keeps the blob checks its share and refuses when it is not there (nothing restarts,
+    nothing recorded); a hive whose store changes restarts its orchestrator after the answer (`sy-orchestrator`
+    among the `restarted`);
+  - `/versions`: `blob_store {keeps_blob, path, store, source, mount}` per hive, for SY.admin's check in stage 2;
+  - the old hive.yaml keys: the start's warning and `SUPERSEDED_HIVE_YAML_KEYS` are deleted; two tests keep the
+    join and the shipped files from writing them.
+- **Decided alone while writing, to confirm with the operator (in the document, §2 and §6):**
+  - over a hand edit (`replace_hand_edit`) the section a write does not change is the last recorded version's, never
+    the edited file's: neither the engine nor the store changes by the way;
+  - **§6's way out by hand**, needed because a waiting motherbee can write no version: the infra mounts what there
+    is (or nothing); on each waiting hive, sy-orchestrator stopped, the file's `blob` edited to what is there, started;
+    then `set_installation_blob_store` with `replace_hand_edit: true` records that store as the next version;
+  - the document's §6 said a waiting orchestrator "keeps answering its own system messages": the code waits before
+    it connects, so it answers nothing. Corrected in the document.
+- **Still open, in the document's §11:** what starts the SY nodes and Syncthing at a boot; who writes `blob/public`
+  and what makes the motherbee's Syncthing see a new file there on NFS; the NAS's export (root squash, NFS version).
+- **Left for the deploy:** the script that takes the seven keys out of 8.x's four hive.yaml files (shown to the
+  operator first, key names only); the handbook's "Downgrading from 0.1.117" paragraph, which still says the older
+  hives keep the keys.
 
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
