@@ -139,7 +139,7 @@ no change required
   idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
   shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
   (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
-- A-558 🟡 IN PROGRESS, stage 1 written on `coa/a558-blob-shared-store` (CI pending), stage 2 to write (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
+- A-558 🟡 IN PROGRESS, stage 1 written on `coa/a558-blob-shared-store` (`f393d81d`, CI green), stage 2 being written (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
   funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
   in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
   must give (the mount); the first decision put: where the mode is chosen. Nothing built.
@@ -1465,7 +1465,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
   the nodes' programs run from the NAS or from a local copy.
 
-### A-558 🟡 IN PROGRESS: stage 1 written, on its branch, CI pending; stage 2 to write [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 🟡 IN PROGRESS: stage 1 written, on its branch, CI green (`f393d81d`); stage 2 being written [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
