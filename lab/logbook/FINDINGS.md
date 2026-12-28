@@ -135,6 +135,10 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
+- A-558 🟡 TO DECIDE with the operator (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
+  funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
+  in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
+  must give (the mount); the first decision put: where the mode is chosen. Nothing built.
 - A-557 🟡 PARKED, the operator's to open (named 2026-12-28). **The general review of hierarchies,
   responsibilities and capabilities (the operating practices).** How an ED decides, escalates and hands a
   matter on is settled by fixed rules and general mechanisms, not by one more test or one more sentence: the
@@ -1416,6 +1420,57 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-558 🟡 TO DECIDE with the operator [the orchestrator: the blob's topology and its Syncthing folders] — The blob on a shared store (an NFS mount) in Syncthing's place: what is missing
+
+- **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
+  porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
+  al IO.slack". Earlier the same day: "quiero ver de activar replicacion por NFS, no synchring y dejar el blob en
+  disco nas". B-30 holds the first two reads of the code (the hive.yaml keys ignored since 0.1.117, the toolkit still
+  a path).
+- **Today (read in the code, 2026-12-28):** the blob's topology is the release's by role (`src/release_settings.rs`:
+  every role's tool `syncthing`). `blob/active` goes motherbee and workers both ways (`fluxbee-blob`), `blob/public`
+  motherbee to ingress (`fluxbee-blob-public`), and two dist folders live under the blob's root, motherbee to workers:
+  `blob/agent-assets` and `blob/people`. Dist itself (core, vendor, runtimes, policy, the installation file) is
+  Syncthing's and is not the blob. The orchestrator owns the directories at each start (`ensure_dirs`): `blob/` root
+  and the Syncthing user's group, 0750; `blob/staging` root's alone; `blob/active` and `blob/public` the Syncthing
+  user's where served; a worker makes `agent-assets` and `people` the Syncthing user's. The SDK's toolkit is a path:
+  it stages in `staging/`, moves to `active/` with a rename, gives a file to `active/`'s owner, and a reader waits by
+  retry.
+- **What a shared store lacks in the product (all in the orchestrator, but the last):** (1) where the mode is chosen:
+  today a constant by role; the installation file (the operator's settings, through Archi, one value for the
+  installation) or each hive's `hive.yaml` (where the old keys still sit): the decision put. (2) Three folders off in
+  that mode and out of Syncthing's config: `fluxbee-blob`, agent-assets, people; today the reconcile only adds a
+  folder, it never takes one out (`reconcile_syncthing_folders_xml`), so a hive that had them would keep syncing a
+  directory two hives now share. (3) The ownership passes: a worker making `agent-assets` and `people` the Syncthing
+  user's would re-own the shared trees at each start; in that mode they stay root's. (4) A guard: with the mode on and
+  the path not a mount, every write lands on the local disk with no word; the orchestrator must refuse to start its
+  nodes and say so, and its unit must wait for the mount. (5) `SYSTEM_SYNC_HINT` of channel `blob` answers the error
+  `SYNC_DISABLED`; SY.admin's publish asks for it as a nudge and logs a warning each time: in that mode it answers
+  that nothing is to sync. (6) The path: most nodes use the fixed `/var/lib/fluxbee/blob` (`BlobConfig::default`,
+  `send_normalization`); only the orchestrator, SY.admin, SY.architect, SY.identity and SY.deploy read `blob.path`. So
+  the share is mounted AT that path and `blob.path` is left alone (a `blob.path` other than the default is already
+  inconsistent today: a note, not this item's work).
+- **What does not change:** dist stays on Syncthing (every update and package); `blob/public` still goes to the
+  ingress by Syncthing (the DMZ never mounts the blob; its switch is separate, `public_sync_enabled`); the cleanup of
+  `active/` runs on the motherbee alone and a spoke's hourly staging pass now walks a staging every hive shares (same
+  rule from each, harmless); a factory reset and `remove_hive` never delete the blob (read: `fluxbee-factory-reset`,
+  `remove_hive_cleanup_script`).
+- **What the infra must give (not the product's):** the share mounted on the motherbee and each worker at
+  `/var/lib/fluxbee/blob`, `hard`; an export that lets root write as root (the nodes and the orchestrator run as root
+  and the directories are root's: with root squashed the chowns fail and the staging pass refuses to run); with this
+  NAS, not NFS 4.0 (B-30: v3 can be asked by the client even if the NAS shows no choice; not tried).
+  `lookupcache=positive` is worth setting (a reader on another hive must not keep a cached "no such file").
+- **The problems.** (a) **Every hive depends on the NAS:** with Syncthing each hive works on its own copy; on a shared
+  store a NAS that does not answer stops every node that reads or writes a blob, the orchestrator's own passes, and a
+  hive's start. With this NAS's record that is the real risk, and no code removes it. (b) B-30's loss applies to the
+  blob as it does to a VM's disk if the mount is 4.0: a process hung for good. (c) The data of today is not carried
+  over (pre-beta: recreated): `active/` is test attachments; that `agent-assets` and `people` are written again at a
+  start was not verified. (d) Not verified: whether the Buffalo's export squashes root; the Syncthing user's uid on
+  each VM (it matters only for `public/`, on the motherbee alone).
+- **Size (estimated):** one binary (sy-orchestrator), its tests, the docs (`hive-config-update-v1.md` §2, the blob's
+  specs, the handbook's mount); one small release. Its gate on 8.x needs the share mounted on VMs 100 and 101: the
+  infra's, the operator's call after what the NAS does now.
 
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
@@ -16114,6 +16169,11 @@ router reviews.
     restarts every write waits, and the reconnection after is the moment 4.0 loses writes in flight: shut them down first, or read each one after. Asked of them
     after the update: the NFS mode and versions in the NAS's settings, the "Services Restarted After" value, the NAS's log at the five instants, the firmware
     version before and after. Nothing touched on the infra.
+- **2026-12-28 (written 17:04Z), the operator after the firmware update:** the NAS is a **Buffalo TeraStation TS5410RD56 (TS5410R)**; its settings offer no NFS
+  version to choose; they also removed its antivirus ("puede que eso sea lo que jode"). Their decision: **"veamos a partir de ahora que pasa con el NAS y si
+  falla de vuelta, no queda mas que cambiar los discos, ahora no hagas nada"**: nothing is done on the infra now; a new hang = the hive's disks to the servers'
+  local disks (their rule of 2026-12-27, both confirm, steps written first). Not read by me: the VMs' state after the NAS's restart (their word was to do
+  nothing); the firmware's version before and after. The blob on a shared store is A-558.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
