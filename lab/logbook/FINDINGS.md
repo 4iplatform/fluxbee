@@ -1458,7 +1458,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **A-558's gate cannot pass before this is settled:** its core step (written on the worker, read
   on the motherbee) fails on the owner.
 
-### A-559 🟡 TO TALK with the operator [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
+### A-559 🟠 IN PROGRESS: the first cut written (the workers' dist by the share), on A-558's branch [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
 
 - **Asked (the operator, 2026-12-28):** "revisa que significa mudar todo lo compartido a NFS, porque la idea es
   prescindir del syncthing, ej en esta infra funcionaria mucho mejor con NFS (si no se colgara, pero eso lo
@@ -1497,6 +1497,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Put to the operator (written 17:17Z):** two steps: A-558 first (the blob's three trees, one small release, proves
   the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
   the nodes' programs run from the NAS or from a local copy.
+- **The operator's word, 2026-12-28 ~22:50Z** (after the day's storage hangs; every VM off, the storage's NFS version
+  back to Default, both servers reset by them): *"ahora enfocate en hacer que el NAS se use para blob y herramientas que
+  gestionaba syncthing y sin problemas de que se rompa todo, hacerlo andar.. sin muchas pruebas, total nada anda..
+  programa los cambios mientras esperamos que vuelvan los servers"*.
+- **The first cut, written the same hour on `coa/a558-blob-shared-store` (`b2688490`), design in
+  docs/blob-shared-store-v1.md §12. Decided by me from their two constraints, theirs to veto before the install:**
+  - *Nothing runs from the share.* Every hive keeps `dist/` on its own disk; the share is the transport in Syncthing's
+    place. A share that does not answer delays a new package and stops no running node. (Point 1 above, answered by
+    "sin problemas de que se rompa todo".)
+  - On the share `<blob root>/dist/<tree>`: `core-worker`, `vendor`, `policy`, `installation`, `runtimes`. The motherbee
+    gives (every 20 s, reads its own disk; a changed tree copied exactly, its stamp `.fb-tree` taken away first and
+    written last); a worker takes (reads the stamp; copies a stamped tree it has not copied; never removes by it).
+  - A worker's Syncthing declares no dist folder and takes out those it held. The motherbee still serves them (a hive
+    that joins gets its first dist, the installation file with it, by Syncthing). The ingress and the egress as before.
+  - The `dist` hint and an update that finds a worker behind ask for the next look; `/versions` shows
+    `blob_store.dist`. One look runs at a time: a share that does not answer holds that one and no other call.
+- **Left for the next cut:** Syncthing off for a whole installation (the DMZ's dist and `blob/public`, the service on
+  a worker that carries no folder, the vendored binary), and a join on a shared store (point 2 to 4 above).
 
 ### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch, CI green on its head `e2325a1c`; not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
