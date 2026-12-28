@@ -16266,6 +16266,17 @@ router reviews.
   Error 596: Broken pipe)" within 6 to 7 s. The motherbee had answered at 17:38Z: it stopped with the reset. Stopped at that one read, nothing touched. Not
   read: VMs 104, 300, 301 (on the same NAS) and 110; whether a VM comes back by itself later (in every earlier hang none did). Put to the operator: the hard
   stop and start of the four, one by one, on their word.
+- **2026-12-28 18:00Z to 18:02Z, the recovery on the operator's word: the motherbee is back, worker1's START FAILED, stopped there.** The operator: "si no
+  arrancaron solos hay que hacer hard reset a las VM". `ops disks` again (17:59:45Z to 18:00:11Z): the four still do not answer, 8 minutes after the NAS's
+  return: none came back by itself. VM 100: `pve.py stop 100 --force` (18:00:24Z, stopped), `pve.py start 100` (18:00:37Z, running). VM 101: `pve.py stop 101
+  --force` (18:01:14Z, stopped), `pve.py start 101` (18:01:24Z): **`task failed: disk image '/mnt/pve/fluxbee-blob/images/101/vm-101-cloudinit.raw' already
+  exists`**; the VM stays `stopped`. Stopped at once: no retry, VMs 102 and 103 not touched (still hung). One read after it, `ops disks` (18:02:03Z to
+  18:02:21Z): the motherbee's disk answers (3.2 s); worker1 "VM 101 is not running"; ingress1 and egress1 as before (HTTP 596). What the message means, from
+  Proxmox's own patch thread (lore.proxmox.com, "cloud-init: query volume size via vdisk_list()", and its follow-up that activates the volume early): at a
+  start Proxmox reads the size of the VM's cloud-init disk; when that read fails it takes the disk for missing and tries to create it, which stops on the
+  file that is there. The thread's own example is an NFS storage that is not there at the start. What made the read fail here was not read: only the task's
+  last line was shown; its log is in Proxmox's task list. The file is the VM's own cloud-init disk: nothing is to delete. Put to the operator: one more
+  `pve.py start 101`, the same routine command, on their word; a second failure = stop again.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
