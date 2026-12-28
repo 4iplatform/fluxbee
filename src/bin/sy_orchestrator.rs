@@ -8635,16 +8635,16 @@ struct SharedDistRecord {
 }
 
 fn shared_dist_record() -> std::sync::MutexGuard<'static, SharedDistRecord> {
-    static RECORD: OnceLock<StdMutex<SharedDistRecord>> = OnceLock::new();
+    static RECORD: OnceLock<std::sync::Mutex<SharedDistRecord>> = OnceLock::new();
     RECORD
-        .get_or_init(|| StdMutex::new(SharedDistRecord::default()))
+        .get_or_init(|| std::sync::Mutex::new(SharedDistRecord::default()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// One look runs at a time. A look that waits on a share that does not answer holds this until the
 /// share is back; every other look says so and leaves, so no second one piles up behind it.
-static SHARED_DIST_LOOK: StdMutex<()> = StdMutex::new(());
+static SHARED_DIST_LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What wakes the loop before its next tick: an update that finds this hive's dist behind.
 fn shared_dist_wake() -> &'static tokio::sync::Notify {
