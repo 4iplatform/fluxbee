@@ -1425,7 +1425,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-560 🟡 PENDING, to talk with the operator (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number), code on A-558's branch (`0922b384`, CI running); not installed (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
   uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
@@ -1449,6 +1449,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the numbers changed, what the old numbers own re-owned, nodes started); (b) blob files readable
   by others: every local user of a hive reads every blob, not proposed; (c) the export maps every
   client to one user: the NAS's side, and it breaks the modes the SDK sets, not proposed.
+- **Decided (the operator, 2026-12-28): way (a).** Written on `coa/a558-blob-shared-store`
+  (`0922b384`): the number is 600 (`FLUXBEE_USER_ID`), given by the package's postinst, the
+  ingress join and the spoke orchestrator's first start; `/versions` shows each hive's
+  (`blob_store.user`); a shared store is refused while a hive that keeps the blob holds another
+  (`409 BLOB_STORE_USER_DIFFERS`). No update renumbers an existing user: 8.x's four hives get a
+  one-time lab step at the deploy (shown to the operator first).
 - **A-558's gate cannot pass before this is settled:** its core step (written on the worker, read
   on the motherbee) fails on the owner.
 
