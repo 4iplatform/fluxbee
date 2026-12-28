@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.232** | 2026-12-27 | `6dbbea40` | motherbee + spokes (core): A-553, a fixed text of every AI node: the alarm tool's card (`task_add`) says what an alarm is not for (to ask again what was already refused none is set: the result goes back to whom the case is for, as a result and not a question to them, and the case closes); what to write in `what` and the date's format are said by their inputs alone, to fit the card's 1024 characters | ✅ live since 00:22Z of 2026-12-28 (21:22 ART of the 27th); smoke 24/24, the standing EDs 9/9 and their files; gate (`a553_gate.py`) IN PROGRESS | snapshots `pre-0-1-232` (each machine at 0.1.231), or `apt install fluxbee=0.1.231` + the installation's update |
 | **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; gate (`a554_gate.py`, 19:53Z to 22:18Z): A-551 and A-552 met, A-554's limits met; A-554's clash NOT met (4 of 4) and A-553 NOT met (2 of 2), both to talk; A-555 and A-556 found | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
 | **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate (60 PASS, 0 FAIL, after two runs of its first scenario that the test's own premise stopped): two EDs exchanged 24 messages on one matter and the 21st and 23rd went; a matter neither could move went up to their boss 75 to 124 s after its start in four runs (one over a vacant position, one with the boss silent 49 min); A-549's gate again, no loop near the brake; to talk: A-552, A-553 | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
 | **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
@@ -241,6 +242,58 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.232 — A-553: the alarm tool's card says what an alarm is not for
+
+- **Date:** 2026-12-27 (2026-12-28 00:19Z; 21:19 ART of the 27th) · **Previous version:** 0.1.231 ·
+  **Commit:** `6dbbea40` (the code is `f35dfa32`, branch `coa/a553-alarm-card`, joined by fast-forward; a
+  notes commit on it).
+- **Scope:** motherbee and the three spokes (core). The AI SDK (`tasks_tools.rs`) and so `ai.generic` (every
+  AI node). No package changes; no order of Cloud's changes; no ED needs an order; nothing stored changes.
+- **Why:** FINDINGS A-553, not met in 0.1.231's gate (two runs of two): with `case_close`'s sentence alone,
+  two EDs each ordered to accept no other day still ended with an alarm each to insist and no word to their
+  persons. The talk of 2026-12-27 had left this step for that result. The operator, 2026-12-27 23:53Z: *"si,
+  como lo planteas es (a), imagino qye saldran situaciones mas compleja, pero por ahora es eso.. charlemos
+  A-554 cuando termine el gate"*, read as the word to build it, install it alone and run its gate (the reading
+  told in the chat before any work). One change alone in the release, by that word.
+- **What changed:**
+  - **`task_add`'s card:** after *"When nobody said when, the next day at the same time."* it says *"An alarm
+    waits for what can change by then. To ask again what was already refused, set none: tell whom the case is
+    for what came of it (a result, not a question to them) and close it (case_close)."*
+  - **To fit the card's 1024 characters** (a provider's bound for one tool's description; the card had 8
+    left): the date's format is said by `due`'s description alone (the limit keeps the bounds, in
+    `task_move`'s card too), and what to write in `what` ("the facts, names and numbers: the conversation's
+    memory does not come back with it") by `what`'s description alone. The description is 1014 of 1024. Told
+    to the operator in the chat before the install.
+- **What it does to what was there:** nothing stored changes. Every ED reads the new card from its next turn.
+- **Verified before:** GitHub CI green on `f35dfa32` (rust-tests 5.8 min: fmt, clippy with warnings denied,
+  the tests of both workspaces with the card's bound and the catalog's parity; the two guards; go-tests not
+  triggered, no Go change). `fb-check` on the build box did not run for this release.
+- **The control, on 0.1.231** (00:01Z, `a553_gate.py look`, reads only): pruebas as 0.1.231's gate left it, no
+  test ED with a case open with an alarm. The scenes' control is 0.1.231's own gate: `orders1` and `soft`
+  there, not met.
+- **Build:** 00:05:26Z to 00:18:13Z, 12 min 47 s (0.1.231: 12 min 56 s); published 00:18Z in 7 s (the repo
+  dropped 0.1.222, `dist/` dropped 0.1.231's .deb).
+- **The deploy:** `ops deploy 0.1.232 --snapshot pre-0-1-232 --drop pre-0-1-231`, 00:19:48Z to 00:22:57Z, 189
+  s in all (0.1.231: 186 s), after `ops disks` (four answers, 2.5 s to 4.2 s) and `ops health` (clean since
+  00:00Z): the snapshots 45.6 s (the four VMs new, each `pre-0-1-231` dropped), apt install on the motherbee
+  51.2 s (54.4), the motherbee's admin on the version 26.4 s (25.5), the spokes answering 10.2 s (9.7),
+  `update_installation` answered in 10.1 s (partial, `upd-1798417323593`; 25.3 s last time), then: the
+  motherbee on target at +4.4 s, egress1 and ingress1 +18.4 s, worker1 +36.9 s (35.6). Core
+  `9b2669846e64077b`.
+- **The slow phases, named:** worker1 again the last hive (A-547, a sixth time): by its own record its
+  restarts ran from +12.1 s to +15.2 s and it settled at +32.3 s. Nothing off the normal in the run: no
+  refusal, no hang, no retry.
+- **After it:** the four hives on 0.1.232 (`9b2669846e64077b`), `failed=0` and no denial or drop on each at
+  the deploy's end; the edge's certificate and the web exposure as before. Each VM's one snapshot is
+  `pre-0-1-232`. The installed `ai_node_runner` holds each new text once, and the date's format in the limit
+  no more (`a553_texts.sh` on VM 101, 00:23:25Z; counted, never run).
+- **The standing EDs (9 PASS and their files):** before (00:19Z) their five nodes on 0.1.231; a mail sent to
+  each during the deploy (00:21:04Z) answered once; after, the five on 0.1.232 with new processes (from
+  00:22:12Z), each mailbox `connected`; a new mail answered in 7.2 s by Pedro Prueba and in 14.9 s by Laura
+  Buzon; the PDF and the sheet asked of Pedro Prueba attached.
+- **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (00:25:55Z to 00:26:43Z).
+- **The gate (`a553_gate.py`, tenant pruebas, from 00:27Z):** IN PROGRESS.
 
 ## 0.1.231 — A-554, A-553, A-552, A-551: the ED decides what is its own, a case that cannot be done goes back, and nobody reads "you cannot decide it"
 
