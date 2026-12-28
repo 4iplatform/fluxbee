@@ -16018,6 +16018,29 @@ router reviews.
     orchestrator's ordinary writes. **A hypothesis, not shown:** a discard that the NFS mount turns into a request this NAS never answers. What would tell:
     the mount's NFS version and options on fb-pve0012 (`/proc/mounts`), that server's kernel log at 01:54Z (a blocked task's trace names the NFS call that
     never came back), and the NAS's own log at that time. The two first are root's reads on the server: the operator's.
+- **2026-12-28, the server's own mount and its kernel log at worker1's hang, run by the operator on fb-pve0012 as root and pasted in the chat (two reads).**
+  - `grep fluxbee-blob /proc/mounts`: `192.168.8.251:/mnt/array1/fluxbee-blob /mnt/pve/fluxbee-blob nfs4 rw,relatime,vers=4.0,rsize=262144,wsize=262144,
+    namlen=255,hard,fatal_neterrors=none,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.168.8.12,local_lock=none,addr=192.168.8.251`. So: **NFS 4.0**
+    (the client asks for the newest version first, so 4.0 is what the NAS gave), a `hard` mount (a request waits for ever), TCP, 60 s per wait.
+  - `journalctl -k --since "2026-12-28 01:40 UTC" --until "2026-12-28 02:10 UTC"` (the server's clock is UTC-5), three lines: `Dec 27 20:54:49 … nfs: server
+    192.168.8.251 OK` (01:54:49Z), and twice `Dec 27 20:57:52 … nfs: server 192.168.8.251 not responding, still trying` (01:57:52Z).
+  - **Read from them:** each "not responding" line is one request, written about three minutes after it was sent: two requests sent at about 01:54:50Z were
+    never answered (no `OK` follows up to 02:10Z). worker1's last line on disk is 01:54:18Z and its filesystem commits every 30 s (`commit=30`): the commit of
+    about 01:54:48Z is the one that hung, so those two requests are worker1's, to the second (the log names no file: likely, not shown). **Three seconds
+    before, an `OK`:** a request that had been reported as unanswered before 01:40Z (its own "not responding" line is outside the window) got its answer at
+    01:54:49Z. It is the first `OK` line ever seen in this problem. So the hang did not come in a calm moment: something changed between the server and the
+    NAS at 01:54:49Z, an old request was answered and two new ones were lost in the same seconds.
+  - **Why one lost request hangs a machine for good, on 4.0:** by NFSv4's rules a server must not drop a request while its connection is up, and a client
+    must not send a request twice on the same connection; the Linux client re-sends only after the connection breaks (the kernel list's threads and RFC 3530
+    §3.1.1 as quoted there; read on the web, not in the RFC's own text). So a request the NAS leaves unanswered on a live connection waits for ever, while
+    every other request on that connection goes on: B-30's picture, whole. It also reads the fourth time's "one server stuck on one file" (a read of that
+    file's attributes through that server waits behind its own unanswered write).
+  - **The discard hypothesis of this morning, as put, is out:** NFS 4.0 has no request to free space (that came with 4.2), so a guest's discard does not
+    travel to the NAS as a request of its own.
+  - **Not known:** what happened at 01:54:49Z (a reconnection to the NAS is the usual moment an old request is answered: not shown); which kind of request
+    is left unanswered; how often the connection is made again; the NAS's model, its NFS server and its own log and scheduled tasks at that minute. **Put to
+    the operator, two more reads on the server:** the mount's counters (`/proc/self/mountstats`: unanswered requests by kind, the connection's count of
+    reconnections, sends against receives) and every NFS line of the kernel log since the server's start, in UTC; and on the NAS, its log at that minute.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
