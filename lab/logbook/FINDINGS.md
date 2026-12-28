@@ -1501,7 +1501,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   back to Default, both servers reset by them): *"ahora enfocate en hacer que el NAS se use para blob y herramientas que
   gestionaba syncthing y sin problemas de que se rompa todo, hacerlo andar.. sin muchas pruebas, total nada anda..
   programa los cambios mientras esperamos que vuelvan los servers"*.
-- **The first cut, written the same hour on `coa/a558-blob-shared-store` (`b2688490`), design in
+- **The first cut, written the same hour on `coa/a558-blob-shared-store` (`b2688490` + `325c69ac`, CI GREEN on `325c69ac`), design in
   docs/blob-shared-store-v1.md §12. Decided by me from their two constraints, theirs to veto before the install:**
   - *Nothing runs from the share.* Every hive keeps `dist/` on its own disk; the share is the transport in Syncthing's
     place. A share that does not answer delays a new package and stops no running node. (Point 1 above, answered by
