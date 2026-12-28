@@ -16098,6 +16098,22 @@ router reviews.
     storage's entry in `/etc/pve/storage.cfg` on the server; the NAS's log at the five instants (server's time, UTC-5: 12-24 11:13:27, 12-25 04:42:01, 12-25
     08:26:41, 12-26 05:46:24, 12-27 20:54:49) for what breaks the connection. For prod the hive's disks to the .12's own disks stays my recommendation, whatever
     the NAS does.
+- **2026-12-28 (written 16:19Z), the NAS is a Buffalo TeraStation and the operator is updating its firmware.** They pasted the firmware's notes (the TS5010 /
+  TS3010 / TS3020 family's, up to 6.14 of 2026-10-26; the unit's model and its version before were not said): "estoy actualizando el firmware y despues me fijo
+  en las opciones que tenemos".
+  - **In the notes, on NFS:** only 2.10 (NFS added), 3.00 (two fixes: the rule window, folder names with multibyte characters) and 5.72 (NFS stayed reachable
+    after being disabled). Nothing on NFS versions or on the NFS server's behaviour: the update by itself is not expected to change the loss at a reconnection.
+  - **In the notes, on what may break the connection (a candidate, not proven):** 3.12 "the option for delaying the restart of network services that occurs by
+    triggering the LAN port's link up/down", with 4.80 and 4.82 adding 100 and 1000 seconds to "Services Restarted After": on this NAS a link change on a LAN
+    port restarts its network services. Also 3.30 "[Network] Fixed a bug where the connection became randomly disconnected", 5.72 a NIC offload setting, and the
+    standing note that the NAS's MTU must be smaller than the switch's.
+  - **From a web search's summary of a TeraStation manual (the manual's own pages could not be read: two refused, one timed out; NOT verified):** the NFS
+    setting has a mode, user (the default) or kernel, and Buffalo requires kernel mode for a folder used as a VMware ESX disk, the same use as a VM's disk here.
+    Which mode this unit runs and which NFS versions it offers is for the operator to read in its settings.
+  - **Told to the operator first, between 16:17Z and 16:20Z:** the eight VMs were running (`pve.py list`, 16:16:57Z) with their disks on that NAS; while it
+    restarts every write waits, and the reconnection after is the moment 4.0 loses writes in flight: shut them down first, or read each one after. Asked of them
+    after the update: the NFS mode and versions in the NAS's settings, the "Services Restarted After" value, the NAS's log at the five instants, the firmware
+    version before and after. Nothing touched on the infra.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
