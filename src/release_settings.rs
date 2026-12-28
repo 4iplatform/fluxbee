@@ -318,31 +318,6 @@ pub fn check_system_nodes(role: HiveRole, nodes: &[&str], wait_for: &[&str]) -> 
     Ok(())
 }
 
-/// The keys a hive.yaml held for what the release defines now. An existing file that still holds
-/// them parses as before, and they are ignored: the orchestrator names the ones it finds once, at
-/// its start. The join and `packaging/hive.yaml.example` no longer write them.
-pub const SUPERSEDED_HIVE_YAML_KEYS: [&str; 7] = [
-    "system_nodes",
-    "blob.enabled",
-    "blob.sync.enabled",
-    "blob.sync.public_enabled",
-    "blob.sync.tool",
-    "dist.sync.enabled",
-    "dist.sync.tool",
-];
-
-/// Which of `SUPERSEDED_HIVE_YAML_KEYS` a parsed hive.yaml holds, in that order.
-pub fn superseded_hive_yaml_keys(hive: &serde_yaml::Value) -> Vec<&'static str> {
-    SUPERSEDED_HIVE_YAML_KEYS
-        .into_iter()
-        .filter(|key| {
-            key.split('.')
-                .try_fold(hive, |value, part| value.get(part))
-                .is_some()
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,15 +641,37 @@ dist:
         assert_eq!(service_name(" SY.config.routes "), "sy-config-routes");
     }
 
+    /// The keys a hive.yaml held for what the release defines now, which no file this code ships
+    /// or writes may hold: those `hive` has, in this order.
+    fn release_defined_keys(hive: &serde_yaml::Value) -> Vec<&'static str> {
+        [
+            "system_nodes",
+            "blob.enabled",
+            "blob.sync.enabled",
+            "blob.sync.public_enabled",
+            "blob.sync.tool",
+            "dist.sync.enabled",
+            "dist.sync.tool",
+        ]
+        .into_iter()
+        .filter(|key| {
+            key.split('.')
+                .try_fold(hive, |value, part| value.get(part))
+                .is_some()
+        })
+        .collect()
+    }
+
+    /// The check the next test stands on finds the keys where an old file holds them.
     #[test]
-    fn the_superseded_keys_are_found_where_a_hive_yaml_holds_them() {
+    fn the_release_s_keys_are_found_where_a_hive_yaml_holds_them() {
         let old: serde_yaml::Value = serde_yaml::from_str(&format!(
             "hive_id: worker1\nrole: worker\n{}{}",
             JOINS_BLOB_DIST[1].1, EXAMPLE_SYSTEM_NODES
         ))
         .expect("an old worker hive.yaml");
         assert_eq!(
-            superseded_hive_yaml_keys(&old),
+            release_defined_keys(&old),
             vec![
                 "system_nodes",
                 "blob.enabled",
@@ -686,12 +683,12 @@ dist:
         );
         let ingress: serde_yaml::Value =
             serde_yaml::from_str(JOINS_BLOB_DIST[3].1).expect("an old ingress section");
-        assert!(superseded_hive_yaml_keys(&ingress).contains(&"blob.sync.public_enabled"));
+        assert!(release_defined_keys(&ingress).contains(&"blob.sync.public_enabled"));
         let own: serde_yaml::Value = serde_yaml::from_str(
             "hive_id: w\nrole: worker\nblob:\n  path: /b\n  sync:\n    api_port: 8384\ndist:\n  path: /d\n",
         )
         .expect("a hive.yaml of its own");
-        assert!(superseded_hive_yaml_keys(&own).is_empty());
+        assert!(release_defined_keys(&own).is_empty());
     }
 
     /// The shipped files hold only the hive's own: what the release defines is here.
@@ -705,11 +702,7 @@ dist:
             ("config/hive.yaml", include_str!("../config/hive.yaml")),
         ] {
             let hive: serde_yaml::Value = serde_yaml::from_str(raw).expect(name);
-            assert_eq!(
-                superseded_hive_yaml_keys(&hive),
-                Vec::<&str>::new(),
-                "{name}"
-            );
+            assert_eq!(release_defined_keys(&hive), Vec::<&str>::new(), "{name}");
             assert!(hive["blob"]["path"].is_string(), "{name}: blob.path stays");
             assert!(hive["dist"]["path"].is_string(), "{name}: dist.path stays");
         }

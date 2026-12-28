@@ -1,6 +1,7 @@
 # The blob on a shared store, v1
 
-- **Item:** FINDINGS A-558. **State:** design from the code, 2026-12-28. Nothing built.
+- **Item:** FINDINGS A-558. **State:** stage 1 written (the SDK and the orchestrator, §10); stage 2
+  to write. Not installed.
 - **Decided by the operator (2026-12-28):** the mode is chosen in the installation file, through
   Archi; the old `hive.yaml` keys leave the files; two steps, the blob first. All of dist on a
   shared store with Syncthing off is another item (A-559) and is not in this document.
@@ -41,16 +42,27 @@
 - **Readers on an older SDK** ignore a key they do not know: the file's `schema_version` stays 1.
 - **One value for the installation**, one version on every hive, as `ai` is. A hive does not have
   a mode of its own.
+- **The share is an NFS mount.** At the write the motherbee's blob root must be one
+  (`BLOB_STORE_NOT_SHARED` for a local device, `BLOB_STORE_NOT_MOUNTED` for nothing mounted): of a
+  local device, the same name on two hives says nothing of the same store.
+- **Every hive mounts it by the same name.** The check compares the source as text: a share
+  mounted by its address on one hive and by its host name on another is two shares to it.
+- **One change a write:** `ai` or `blob`, never both. The section a write does not change is kept
+  as the file holds it. Over a hand edit (`replace_hand_edit`) it is the last recorded version's,
+  whatever the edited file says, so neither the engine nor the store changes by the way.
 
 ## 3. The store's check
 
 - **What a hive checks:** the blob's root is a mount point, and its source is the file's `source`.
-- **How:** from `/proc/self/mountinfo` alone. Nothing is read from the share, so the check never
-  waits on a server that does not answer.
+- **How:** from `/proc/self/mountinfo` alone, the path compared as text. Nothing is read from the
+  share, so the check never waits on a server that does not answer.
 - **Who checks:** the roles that use the blob, the motherbee and the workers. The ingress and the
   egress have nothing to check.
-- **Each hive's `/versions`** shows what it found: the blob's root, its mount (source and file
-  system type, or none), and the mode it runs with.
+- **Each hive's `/versions`** shows what it found, as `blob_store`:
+  `{keeps_blob, path, store, source, mount}`. `mount` is `{source, fs_type}` or null when nothing
+  is mounted at the blob's root; `store` and `source` are what its orchestrator runs on;
+  `mount_error` says why the mount list could not be read. An ingress and an egress answer
+  `{keeps_blob: false}`.
 
 ## 4. A hive in shared mode
 
@@ -80,11 +92,14 @@ All in the orchestrator, read at its start.
   - to `replicated`: no two hives may hold the same share at the blob's root; else it refuses
     (Syncthing would then replicate one directory onto itself).
 - **The write** goes to the motherbee's orchestrator, the only writer, as for `ai`: the next
-  version, recorded with its values, `ai` kept as it is.
-- **The apply** on each hive is `SYSTEM_UPDATE` category `config`, as today. A hive checks its own
-  store again and refuses when it is not there. A hive whose mode changes records it and restarts
-  its orchestrator, whose start settles the folders and the owners (§4). Nodes keep running across
-  that restart.
+  version, recorded with its values (the store too), `ai` kept as it is. `write.blob` takes
+  `store` alone: the share is never one the request names. The same store again is
+  `INSTALLATION_UNCHANGED` (no `blob` section and `replicated` are the same store).
+- **The apply** on each hive is `SYSTEM_UPDATE` category `config`, as today. A hive that keeps the
+  blob checks its own store again and refuses when it is not there: nothing restarts and the
+  update is not recorded. A hive whose store changes records it and restarts its orchestrator
+  once the update is answered (`sy-orchestrator` among the `restarted`); its start settles the
+  folders and the owners (§4). Nodes keep running across that restart.
 
 ## 6. A hive whose store is not there
 
@@ -93,11 +108,25 @@ not mounted, or its source is another one).
 
 - **Decided (the operator, 2026-12-28):** with the shared store configured, nothing starts
   without it; with Syncthing, a hive needs no share and starts whether one is there or not.
-- **In shared mode:** the orchestrator starts none of its nodes, raises an alert, keeps answering
-  its own system messages, checks again every minute and goes on with its start when the store
+- **In shared mode:** the orchestrator's start waits before it creates a directory, connects to
+  the router or starts a node. It says why in its log at once and at each look, raises one alert
+  per reason (`blob_store_absent`), looks again every minute and goes on by itself when the store
   is there. Nothing is written under the mount point.
+  - While it waits it answers nothing: no `/versions`, no update, no action on that hive.
   - On the motherbee this means no SY.admin and no Archi until the infra brings the mount back.
 - **In replicated mode:** §3's check decides nothing at a start.
+- **Where a start reads the mode:** the hive's own copy of the installation file, read again at
+  each look. No file is a replicated blob. A file no reader can use says nothing: the store the
+  hive applied last stands (`config-applied.json`), with an error in the log.
+- **The way out by hand,** when the share is gone for good or comes back under another name
+  (a waiting motherbee can write no version):
+  1. the infra mounts what there is now at the blob's root, or nothing, to go back to a
+     replicated blob;
+  2. on each hive that waits, sy-orchestrator stopped, the installation file's `blob` is edited
+     to what is there (`source` as the kernel names the mount, or the section removed), and
+     sy-orchestrator started: it reads the file and goes on;
+  3. `set_installation_blob_store` with `replace_hand_edit: true` writes that store as the next
+     version, with the `ai` of the last recorded one, and every hive applies it.
 - **Left out:** starting the nodes all the same (every blob written would land on the local disk
   under the mount point, unseen by the other hives and hidden once the mount returns), and
   failing each blob write in every SDK (not in this step).
@@ -110,6 +139,7 @@ not mounted, or its source is another one).
   is set, and at each boot before the orchestrator starts.
 - `hard`; an export that does not squash root; not NFS 4.0 against a server that discards a
   repeated request (B-30).
+- An NFS mount, by the same source name on every hive (§2).
 - Who mounts is the infra (`fstab`), never the product.
 
 ## 8. The transition of a running installation
@@ -131,11 +161,13 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
 
 - `system_nodes`, `blob.enabled`, `blob.sync.enabled`, `blob.sync.public_enabled`,
   `blob.sync.tool`, `dist.sync.enabled`, `dist.sync.tool`: unwritten by the join and by
-  `hive.yaml.example` since 0.1.117, ignored, and named once at an orchestrator's start.
+  `hive.yaml.example` since 0.1.117, and ignored.
 - They were kept in the files of the hives joined before, for a way back below 0.1.117. That no
   longer applies.
-- **With this release:** they are taken out of the files of 8.x's four hives at the deploy, and
-  `SUPERSEDED_HIVE_YAML_KEYS` with its report is deleted from the code.
+- **With this release:** they are taken out of the files of 8.x's four hives at the deploy. The
+  orchestrator's start no longer names them: its report and the list it read are deleted from the
+  code (stage 1). A file that still holds them loads, and they change nothing. Two tests keep the
+  join and the shipped files from writing them again.
 
 ## 10. The build
 
@@ -159,6 +191,10 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
 
 ## 11. Open
 
-- What starts the SY nodes at a boot (systemd by itself or the orchestrator): to read in stage 1,
-  since §6 holds only for what the orchestrator starts.
+- What starts the SY nodes and Syncthing at a boot (systemd by itself or the orchestrator): not
+  read yet. §6 holds only for what the orchestrator starts, and §6's way out needs step 2 on
+  every hive whose Syncthing does not run while its orchestrator waits.
+- Who writes `blob/public`, and what makes the motherbee's Syncthing see a new file there when the
+  tree is on NFS (a write by another host is not seen by the folder's watcher): to read in
+  stage 2.
 - Whether the export of 8.x's NAS squashes root, and which NFS version its guests can mount.

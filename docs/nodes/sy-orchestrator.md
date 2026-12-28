@@ -40,8 +40,11 @@ Source: `src/bin/sy_orchestrator.rs`. Packaging: `packaging/build-deb.sh`, `pack
 2. Reads `/etc/fluxbee/hive.yaml`; a missing or invalid file ends the process with an error. Its
    `ai` section is read untyped, so no `ai` ends the start. Its role's SY nodes and the blob's and
    dist's topology are the release's, in the code ([System nodes per role](#system-nodes-per-role)):
-   a hive.yaml that still holds those keys loads, and one warning at the start names the ones it
-   ignores (`warn_superseded_hive_keys`). Creates its directories (`ensure_dirs`), `dist/installation`
+   a hive.yaml that still holds those keys loads, and they change nothing. With the
+   installation's blob on a shared store, a hive that keeps the blob waits here until the share
+   is mounted at the blob's root, before it creates a directory or starts a node
+   (`wait_for_shared_blob_store`; docs/blob-shared-store-v1.md §6). Creates its directories
+   (`ensure_dirs`), `dist/installation`
    among them. On the motherbee, writes the installation file's first version when its dist holds
    none, and records the values of the version its file holds when its record has none
    (`record_current_version_values_at_start`; [The installation file](#the-installation-file)).
@@ -1552,12 +1555,10 @@ The `fluxbee-blob` folder exists only where the blob store is on, so the ingress
 sync keeps Syncthing running, as its dist sync does.
 
 These keys of an older hive.yaml (`system_nodes`, `blob.enabled`,
-`blob.sync.enabled|public_enabled|tool`, `dist.sync.enabled|tool`) are ignored; the start names the
-ones it finds in one warning (`warn_superseded_hive_keys`). Keep them while the hive may go back to
-0.1.116 or earlier: that orchestrator does not start without `system_nodes`, and reads the blob's
-and dist's flags from the file, with defaults that differ by role (a missing `blob.sync.enabled` is
-off). A hive whose hive.yaml never had them, joined by 0.1.117 or later, goes back below 0.1.117
-only after they are put back by hand (lab/logbook/HANDBOOK.md, "The rollback").
+`blob.sync.enabled|public_enabled|tool`, `dist.sync.enabled|tool`) are ignored, and no file holds
+them any more: the join and `hive.yaml.example` have not written them since 0.1.117, and they
+were taken out of the older files (docs/blob-shared-store-v1.md §9). How the installation keeps
+its blob, by Syncthing or on a shared store, is the installation file's `blob`.
 
 Environment: `JSR_LOG_LEVEL`; `JSR_ORCH_SYSTEM_FORWARD_TIMEOUT_SECS` and
 `JSR_ORCH_CORE_ROLLBACK_FORWARD_TIMEOUT_SECS` (forward timeouts);

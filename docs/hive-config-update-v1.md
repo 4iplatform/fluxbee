@@ -98,10 +98,10 @@ worker (A-219, [edge-egress-nat-spec](edge-egress-nat-spec.md) §15). Three case
   - No orchestrator ever judges another release's settings.
   - Nothing is merged into a file at the install.
   - **One way across stage 2 (0.1.117):** an orchestrator of 0.1.116 or earlier reads the list
-    and the topology from `hive.yaml`, and does not start without `system_nodes`. The hives
-    joined before keep those keys (ignored, not removed), so they go back as before. A hive
-    joined by 0.1.117 or later has none: going back below 0.1.117 needs them put back by hand
-    first (HANDBOOK, "The rollback").
+    and the topology from `hive.yaml`, and does not start without `system_nodes`. No hive.yaml
+    holds those keys any more (a hive joined by 0.1.117 or later never had them, and they were
+    taken out of the older files, docs/blob-shared-store-v1.md §9): going back below 0.1.117
+    needs them put back by hand first (HANDBOOK, "The rollback").
 - **A node a release drops** is stopped, disabled and removed by the core update, unit and
   binary. The backup generation keeps both, so a rollback brings it back. A rollback stops a node
   it removes before deleting its binary (D-4, P-16, A-9, T-8).
@@ -234,8 +234,7 @@ Nothing changes in behavior: version 1 holds the values every reader ran on.
   - SY.admin and the orchestrator never fail their start on it. SY.admin warns, and its executor
     answers with the reason; the orchestrator reports the file in `/versions`.
 - **hive.yaml's `ai`, once a hive holds a file,** is ignored. Each orchestrator's start names it
-  once, as stage 2 names the superseded keys. Keep it while the hive may go back to a release
-  whose readers read it.
+  once. Keep it while the hive may go back to a release whose readers read it.
 - **`/versions`** (§7): each hive's `config` is `{file, version, sha256, state}`, with `error` for
   an invalid file.
   - Each hive's orchestrator reports its own copy (`installation_file_state`).

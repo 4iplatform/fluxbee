@@ -35083,6 +35083,7 @@ mod tests {
                 )
                 .expect("ai"),
             ),
+            blob: None,
         }
         .render()
         .expect("renders");
@@ -46870,6 +46871,7 @@ mod tests {
                 schema_version: fluxbee_ai_sdk::INSTALLATION_SCHEMA_VERSION,
                 version,
                 ai: Some(ai),
+                blob: None,
             }
             .render()
             .expect("renders");

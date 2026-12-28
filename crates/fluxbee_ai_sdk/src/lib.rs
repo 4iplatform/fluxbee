@@ -86,9 +86,9 @@ pub use immediate_memory::{
 };
 pub use installation::{
     ai_settings, ai_settings_at, installation_file_path, installation_file_state,
-    read_installation_file, sha256_hex, AiSettings, AiSettingsSource, InstallationFile,
-    InstallationFileState, InstalledSettings, INSTALLATION_FILE_IN_DIST, INSTALLATION_FILE_PATH,
-    INSTALLATION_SCHEMA_VERSION,
+    read_installation_file, sha256_hex, AiSettings, AiSettingsSource, BlobStore, InstallationBlob,
+    InstallationFile, InstallationFileState, InstalledSettings, INSTALLATION_FILE_IN_DIST,
+    INSTALLATION_FILE_PATH, INSTALLATION_SCHEMA_VERSION,
 };
 pub use llm::{
     build_output_schema_fallback_instruction, create_function_calling_model,

@@ -7011,6 +7011,7 @@ mod tests {
                 )
                 .expect("ai"),
             ),
+            blob: None,
         }
         .render()
         .expect("renders");

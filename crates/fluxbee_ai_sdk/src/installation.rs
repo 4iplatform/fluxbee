@@ -1,7 +1,8 @@
 //! The installation file (docs/hive-config-update-v1.md §4): the operator's settings for the whole
-//! installation, today `ai`. The motherbee's orchestrator writes it, the only writer, and every hive
-//! receives it through dist, so every hive reads the same version. A hive whose dist does not hold
-//! it yet reads `ai` from its own hive.yaml, as before.
+//! installation: `ai`, and where the blob is kept (`blob`, docs/blob-shared-store-v1.md §2). The
+//! motherbee's orchestrator writes it, the only writer, and every hive receives it through dist, so
+//! every hive reads the same version. A hive whose dist does not hold it yet reads `ai` from its own
+//! hive.yaml, as before, and keeps its blob replicated.
 //!
 //! The format is read by every hive's readers, ai.generic runtimes on an older SDK among them: a
 //! new `schema_version` waits until all of them read it.
@@ -28,6 +29,49 @@ pub fn installation_file_path(dist_root: &Path) -> PathBuf {
     dist_root.join(INSTALLATION_FILE_IN_DIST)
 }
 
+/// How an installation keeps its blob (docs/blob-shared-store-v1.md §2).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlobStore {
+    /// Each hive holds its own copy, and Syncthing carries the blobs between them.
+    Replicated,
+    /// The motherbee and the workers mount one network share at the blob's root.
+    Shared,
+}
+
+impl BlobStore {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlobStore::Replicated => "replicated",
+            BlobStore::Shared => "shared",
+        }
+    }
+}
+
+/// The installation's blob store: one value for every hive.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallationBlob {
+    pub store: BlobStore,
+    /// A shared store's share, as the motherbee's kernel names its mount (`host:/export`): each
+    /// hive checks that the blob's root is a mount of it. None for a replicated store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl InstallationBlob {
+    /// A shared store names its share, and a replicated one names none.
+    pub fn check(&self) -> std::result::Result<(), String> {
+        match (self.store, self.source.as_deref()) {
+            (BlobStore::Shared, Some(source)) if !source.trim().is_empty() => Ok(()),
+            (BlobStore::Shared, _) => Err("store shared names no source, its share".to_string()),
+            (BlobStore::Replicated, None) => Ok(()),
+            (BlobStore::Replicated, Some(_)) => {
+                Err("store replicated names a source, and only a shared store has one".to_string())
+            }
+        }
+    }
+}
+
 /// The operator's settings, one version for the whole installation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstallationFile {
@@ -38,12 +82,28 @@ pub struct InstallationFile {
     /// (`HiveAiConfig::fallback`), as a hive.yaml without `ai`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<HiveAiConfig>,
+    /// Where the blob is kept. None: replicated, as before the setting existed. A reader on an
+    /// older SDK does not know the key and ignores it, so `schema_version` stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<InstallationBlob>,
 }
 
 impl InstallationFile {
-    /// What every reader needs of it: this release's schema, a version of 1 or more, and an `ai`
+    /// The share of a shared blob store; None while the blob is replicated.
+    pub fn shared_blob_source(&self) -> Option<&str> {
+        match &self.blob {
+            Some(InstallationBlob {
+                store: BlobStore::Shared,
+                source,
+            }) => source.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// What every reader needs of it: this release's schema, a version of 1 or more, an `ai`
     /// whose default provider has its model (`HiveAiConfig::effective`) and whose every provider
-    /// named has a model of its own, since an ai.generic node may pick any of them.
+    /// named has a model of its own, since an ai.generic node may pick any of them, and a `blob`
+    /// whose shared store names its share (`InstallationBlob::check`).
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != INSTALLATION_SCHEMA_VERSION {
             return Err(invalid(format!(
@@ -68,6 +128,10 @@ impl InstallationFile {
                     return Err(invalid(format!("its ai: providers.{name}.model is empty")));
                 }
             }
+        }
+        if let Some(blob) = &self.blob {
+            blob.check()
+                .map_err(|why| invalid(format!("its blob: {why}")))?;
         }
         Ok(())
     }
@@ -238,6 +302,7 @@ mod tests {
             schema_version: INSTALLATION_SCHEMA_VERSION,
             version: 1,
             ai: Some(both_providers()),
+            blob: None,
         };
         let bytes = file.render().expect("renders");
         assert!(bytes.ends_with(b"}\n"));
@@ -246,6 +311,7 @@ mod tests {
             schema_version: INSTALLATION_SCHEMA_VERSION,
             version: 3,
             ai: None,
+            blob: None,
         };
         let bytes = no_ai.render().expect("renders");
         assert!(!String::from_utf8_lossy(&bytes).contains("\"ai\""));
@@ -273,6 +339,7 @@ mod tests {
             schema_version: INSTALLATION_SCHEMA_VERSION,
             version: 0,
             ai: None,
+            blob: None,
         };
         assert!(zero.render().is_err(), "the writer cannot write one either");
     }
@@ -303,6 +370,7 @@ mod tests {
             schema_version: INSTALLATION_SCHEMA_VERSION,
             version: 4,
             ai: Some(both_providers()),
+            blob: None,
         };
         let bytes = file.render().expect("renders");
         std::fs::write(&path, &bytes).expect("written");
@@ -333,6 +401,61 @@ mod tests {
             other => panic!("expected Invalid, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn a_shared_blob_store_names_its_share_and_older_files_read_as_replicated() {
+        // No `blob` key, every file written before the setting: replicated.
+        let before =
+            InstallationFile::parse(br#"{"schema_version":1,"version":2}"#).expect("parses");
+        assert_eq!(before.blob, None);
+        assert_eq!(before.shared_blob_source(), None);
+        let shared = InstallationFile {
+            schema_version: INSTALLATION_SCHEMA_VERSION,
+            version: 5,
+            ai: Some(both_providers()),
+            blob: Some(InstallationBlob {
+                store: BlobStore::Shared,
+                source: Some("nas.example:/export/fluxbee-blob".to_string()),
+            }),
+        };
+        let bytes = shared.render().expect("renders");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("\"store\": \"shared\""), "{text}");
+        let read = InstallationFile::parse(&bytes).expect("parses");
+        assert_eq!(read, shared);
+        assert_eq!(
+            read.shared_blob_source(),
+            Some("nas.example:/export/fluxbee-blob")
+        );
+        let replicated = InstallationFile {
+            blob: Some(InstallationBlob {
+                store: BlobStore::Replicated,
+                source: None,
+            }),
+            ..shared.clone()
+        };
+        let bytes = replicated.render().expect("renders");
+        assert!(!String::from_utf8_lossy(&bytes).contains("source"));
+        assert_eq!(
+            InstallationFile::parse(&bytes)
+                .expect("parses")
+                .shared_blob_source(),
+            None
+        );
+        // A shared store with no share, and a replicated one with a share, are files no reader
+        // can use.
+        for raw in [
+            r#"{"schema_version":1,"version":1,"blob":{"store":"shared"}}"#,
+            r#"{"schema_version":1,"version":1,"blob":{"store":"shared","source":"  "}}"#,
+            r#"{"schema_version":1,"version":1,"blob":{"store":"replicated","source":"nas:/x"}}"#,
+            r#"{"schema_version":1,"version":1,"blob":{"store":"nfs"}}"#,
+        ] {
+            let err = InstallationFile::parse(raw.as_bytes()).expect_err(raw);
+            assert!(err.to_string().contains("installation file"), "{err}");
+        }
+        assert_eq!(BlobStore::Shared.as_str(), "shared");
+        assert_eq!(BlobStore::Replicated.as_str(), "replicated");
     }
 
     #[test]

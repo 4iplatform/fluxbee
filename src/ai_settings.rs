@@ -203,6 +203,7 @@ pub fn parse_operator_ai(value: &serde_json::Value) -> Result<HiveAiConfig, Stri
         schema_version: INSTALLATION_SCHEMA_VERSION,
         version: 1,
         ai: Some(ai.clone()),
+        blob: None,
     }
     .validate()
     .map_err(|err| plain_error(&err))?;
@@ -484,6 +485,7 @@ mod tests {
             schema_version: INSTALLATION_SCHEMA_VERSION,
             version: 1,
             ai: Some(both_providers()),
+            blob: None,
         }
         .render()
         .expect("renders");
@@ -638,6 +640,7 @@ mod tests {
                 schema_version: INSTALLATION_SCHEMA_VERSION,
                 version,
                 ai: Some(ai),
+                blob: None,
             }
             .render()
             .expect("renders")
