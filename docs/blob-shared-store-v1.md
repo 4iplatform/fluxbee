@@ -4,7 +4,7 @@
 - **Decided by the operator (2026-12-28):** the mode is chosen in the installation file, through
   Archi; the old `hive.yaml` keys leave the files; two steps, the blob first. All of dist on a
   shared store with Syncthing off is another item (A-559) and is not in this document.
-- **Put to the operator, not decided:** what a hive does when its store is not there (§6).
+- **Also decided (2026-12-28):** a hive in shared mode whose store is not there starts nothing (§6).
 
 ## 1. What changes and what does not
 
@@ -86,22 +86,23 @@ All in the orchestrator, read at its start.
   its orchestrator, whose start settles the folders and the owners (§4). Nodes keep running across
   that restart.
 
-## 6. A hive whose store is not there — PUT TO THE OPERATOR
+## 6. A hive whose store is not there
 
 The case: the mode is `shared` and a hive starts with no mount at the blob's root (the share was
 not mounted, or its source is another one).
 
-- **(a) Proposed:** the orchestrator starts none of its nodes, raises an alert, keeps answering its
-  own system messages, checks again every minute and goes on with its start when the store is
-  there. Nothing is written under the mount point.
+- **Decided (the operator, 2026-12-28):** with the shared store configured, nothing starts
+  without it; with Syncthing, a hive needs no share and starts whether one is there or not.
+- **In shared mode:** the orchestrator starts none of its nodes, raises an alert, keeps answering
+  its own system messages, checks again every minute and goes on with its start when the store
+  is there. Nothing is written under the mount point.
   - On the motherbee this means no SY.admin and no Archi until the infra brings the mount back.
-- **(b)** It starts its nodes all the same: every blob written then lands on the local disk under
-  the mount point, unseen by the other hives and hidden once the mount returns.
-- **(c)** The nodes start and every blob write fails until the store is back: it needs the check
-  in every SDK, Rust and Go, and in every published runtime. Not in this step.
-- **Not covered by any of them:** a share that is mounted and does not answer (B-30). The nodes
-  that read or write a blob wait on it. That is the store's risk, and no check in the product
-  removes it.
+- **In replicated mode:** §3's check decides nothing at a start.
+- **Left out:** starting the nodes all the same (every blob written would land on the local disk
+  under the mount point, unseen by the other hives and hidden once the mount returns), and
+  failing each blob write in every SDK (not in this step).
+- **Not covered:** a share that is mounted and does not answer (B-30). The nodes that read or
+  write a blob wait on it. That is the store's risk, and no check in the product removes it.
 
 ## 7. What the infra gives
 
@@ -158,7 +159,6 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
 
 ## 11. Open
 
-- §6, the operator's.
 - What starts the SY nodes at a boot (systemd by itself or the orchestrator): to read in stage 1,
-  since §6 (a) holds only for what the orchestrator starts.
+  since §6 holds only for what the orchestrator starts.
 - Whether the export of 8.x's NAS squashes root, and which NFS version its guests can mount.

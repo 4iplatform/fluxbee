@@ -1543,6 +1543,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   start: (a) it starts none of its nodes, alerts, and goes on when the store is there, proposed (on the motherbee: no
   SY.admin and no Archi until the mount is back); (b) it starts all the same and blobs land on the local disk unseen;
   (c) writes fail in every SDK, not in this step. Nothing built.
+- **Decided (the operator, 2026-12-28, written 17:39Z): a hive whose store is not there starts nothing** ("si, no
+  puede arrancar nada si tiene configurado el NFS, si esta el syncthing no necesita NFS y deberia arrancar tenga o
+  no"). In shared mode a hive with no share starts none of its nodes; in replicated mode a hive starts whether a share
+  is there or not. The document's §6 says so. Stage 1's code is next.
 
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
@@ -16246,6 +16250,12 @@ router reviews.
   falla de vuelta, no queda mas que cambiar los discos, ahora no hagas nada"**: nothing is done on the infra now; a new hang = the hive's disks to the servers'
   local disks (their rule of 2026-12-27, both confirm, steps written first). Not read by me: the VMs' state after the NAS's restart (their word was to do
   nothing); the firmware's version before and after. The blob on a shared store is A-558.
+- **2026-12-28 17:38Z, after the NAS's firmware update: three hive VMs do not answer.** The operator asked for a check. Routine reads: both servers online and
+  the eight VMs `running` (17:37:41Z); `ops disks` (17:37:46Z to 17:38:09Z): the motherbee's disk answers (3.0 s); worker1 (VM 101), ingress1 (VM 102) and
+  egress1 (VM 103) each "DISK DOES NOT ANSWER: its guest agent does not answer (HTTP Error 596: Broken pipe)" within 6 to 7 s. Stopped there, one read, nothing
+  else touched. Not known: since when (the NAS restarted for its firmware with the VMs running, which was warned at 16:19Z; whether they dropped then or later
+  was not read); the state of VMs 104, 300, 301 and 110, which this check does not cover. Put to the operator: the hard stop and start of the three, on their
+  word.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
