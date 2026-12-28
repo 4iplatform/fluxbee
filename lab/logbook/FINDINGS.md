@@ -15989,6 +15989,35 @@ router reviews.
     error on a `soft` one: not tried with this NAS. And every message with a file would need the NAS at run time, where today each hive holds its own copy.
   - **Put to the operator:** the two as separate steps: the machines' disks to fb-pve0012's local disks now (no code; Syncthing as it is); the store shared
     over NFS as a design talk of its own.
+- **2026-12-28, the blob's code read to the bottom on the operator's word, and one more fact for the hang (13:30Z to 13:34Z; reads only).** The operator:
+  *"revisa el tema del blob un poco mas en profundidad … viste el mecanismo que activa la config del hive.yaml ? ahi podes poner el metodo syncthing y NFS … y
+  si es tanto problema esto de los discos, entonces hay que ir por revisar config, y detectar que pasa con el NAS, porque no es normal que se cuelgue"*.
+  - **The hive.yaml mechanism existed and its keys are still in the file, ignored.** worker1's hive.yaml today holds `blob.enabled: true`,
+    `blob.sync.enabled: true`, `blob.sync.tool: syncthing`, `dist.sync.enabled: true`, `dist.sync.tool: syncthing` (its `blob` and `dist` blocks read, nothing
+    else). The orchestrator read them up to 0.1.116. Since 0.1.117 (docs/hive-config-update-v1.md §2 and §3, A-181's stage 2, commit `57ce362e`) the blob's
+    and dist's topology is the release's, by role, in the code (`src/release_settings.rs`); the orchestrator names the old keys once at its start and ignores
+    them (`warn_superseded_hive_keys`), and reads from hive.yaml `blob.path`, Syncthing's port and home, and `blob.gc` alone (`blob_runtime_from_hive`).
+    `tool` never had a second value built: before 0.1.116 too, anything but `syncthing` answered "unsupported sync.tool". The NFS way of the 2026-02 spec was
+    `sync.enabled: false` with `blob.path` on the shared disk.
+  - **What of that way is still in the code:** the SDK's blob toolkit works on a path and nothing else (`BlobConfig.blob_root`): it writes in `staging/` and
+    moves to `active/` with a plain rename, makes its directories and sets modes, takes the owner from `active/` itself and not from a named user, and its
+    readers wait for a file by trying again, never by asking Syncthing. The orchestrator's switches are still there: the `fluxbee-blob` folder is declared
+    only when `blob.enabled && blob.sync_enabled && tool is syncthing` (`reconcile_syncthing_folders_xml`, `peer_shares_active_blob`,
+    `report_blob_folder_errors`). The cleanup of `active/` runs on the motherbee alone (A-188).
+  - **What is missing or came after:** (1) the switch has no source but the role's constant; (2) two folders under `blob/` that do not hang from it,
+    `agent-assets` and `people`, sent as dist folders from the motherbee to the workers: on a shared `blob.path` Syncthing would run over one directory from
+    several hives; (3) `blob/public` goes on to the ingress by Syncthing, from wherever the motherbee's blob is; (4) dist (core, vendor, packages, OPA, the
+    installation file) is not the blob and stays on Syncthing either way; (5) a sync confirmation of the `blob` channel answers `SYNC_DISABLED` as an error.
+    So a shared store is a small change (where the switch is chosen, three folders off in that way, their tests) and one decision (A-181 put the topology in
+    the release: a choice per installation goes in the installation file or back in hive.yaml). Not verified: the join's making of the blob's directories on
+    a mount, and the export's handling of root.
+  - **One more fact for the hang (worker1, read in the guest):** its root is mounted with `discard` (`/dev/sda1 ext4 rw,relatime,discard,errors=remount-ro,
+    commit=30`, the cloud image's fstab), and every machine's disk has `discard=on` (read 2026-12-22). So each deletion in the guest goes down as a discard to
+    the qcow2 file on the NAS, over NFS. The weekly fstrim is not the moment: it ran at 00:35:21Z on 2026-12-28 (22.8 GiB in one second) and the disk hung
+    at 01:54:18Z; its earlier runs (12-07, 12-14, 12-21 00:18Z) match no hang of worker1. The last lines before the hang show nothing but the nodes' and the
+    orchestrator's ordinary writes. **A hypothesis, not shown:** a discard that the NFS mount turns into a request this NAS never answers. What would tell:
+    the mount's NFS version and options on fb-pve0012 (`/proc/mounts`), that server's kernel log at 01:54Z (a blocked task's trace names the NFS call that
+    never came back), and the NAS's own log at that time. The two first are root's reads on the server: the operator's.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
