@@ -16041,6 +16041,63 @@ router reviews.
     is left unanswered; how often the connection is made again; the NAS's model, its NFS server and its own log and scheduled tasks at that minute. **Put to
     the operator, two more reads on the server:** the mount's counters (`/proc/self/mountstats`: unanswered requests by kind, the connection's count of
     reconnections, sends against receives) and every NFS line of the kernel log since the server's start, in UTC; and on the NAS, its log at that minute.
+- **2026-12-28 (written 15:43Z), the mount's counters and every NFS line of the server's kernel log since its start (the operator's two reads on fb-pve0012,
+  pasted; the counters taken about 15:28Z by the mount's age of 471 396 s): the loss is a chain, one link per reconnection to the NAS, and only WRITEs are
+  lost.** The operator's word with them: "el nas tiene un firmware medio viejo, pero el NFS fue montado para este proxmox, si es necesario lo hacemos de
+  vuelta".
+  - **The log (UTC, the server's start 2026-12-23 04:31Z; these are all its `nfs:` lines):** 12-24 16:16:27 not responding, twice; 12-25 09:42:01 OK, twice;
+    12-25 09:45:02 not responding, once; 12-25 13:26:41 OK, once; 12-25 13:29:42 not responding, twice; 12-26 10:46:24 OK, twice; 12-26 10:49:25 not responding,
+    once; 12-28 01:54:49 OK, once; 12-28 01:57:52 not responding, twice. A "not responding" line comes 180 s after its request was sent (the first major
+    timeout: `timeo=600`, `retrans=2`), so the lost requests were sent at 12-24 16:13:27 (two: **the motherbee's hang, to the second**), 12-25 09:42:02 (one),
+    12-25 13:26:42 (two), 12-26 10:46:25 (one) and 12-28 01:54:52 (two: worker1's, still unanswered at the read). **Five loss moments; each of the last four
+    comes one to three seconds after the earlier ones got their `OK`.**
+  - **The counters:** `xprt: tcp 981 0 12 0 3 6335072 6335025 0 160524014 0 285 28493693 25438115` (connect_count 12; 6 335 072 sends, 6 335 025 receives, 47
+    apart; no bad xid). `WRITE: 5784203 5784245 2406 74045379160 393327236 443680944 9856402 453699447 2` (5 784 203 writes, 42 re-sends, **2 406 major
+    timeouts**, queue 443 680 944 ms, round trip 9 856 402 ms = 1.7 ms a write, 2 ended with an error). Every other kind of request has 0 timeouts (READ 365
+    843; GETATTR 104 429 with one re-send; STATFS 47 158; COMMIT 25 537; RENEW 7 672; SETCLIENTID 2); lease 90 s, `lease_expired=0`. The per-op columns are ops,
+    sends, major timeouts, bytes out, bytes in, queue ms, round trip ms, execute ms, errors; the `xprt: tcp` ones are port, binds, connect_count, connect time,
+    idle time, sends, receives, bad xids and five more.
+  - **What they say together.** (1) The six requests answered late waited 62 914 s (two), 13 479 s, 76 782 s (two) and 140 904 s; at one major timeout each 180
+    s that is 349 + 349 + 74 + 426 + 426 + 782 = **2 406, the WRITE counter exactly**: all six were WRITEs, and nothing else ever timed out on this mount since
+    the server's start. The NAS is fast the rest of the time. (2) Their waits (433 775 s) sit in the WRITE's queue time (443 681 s; what is left is 1.7 ms a
+    write) and not in its round trip: the kernel counts the queue from a request's start to its LAST send and the round trip from the last send to the answer,
+    so each of the six was answered within milliseconds of being sent AGAIN; and this client sends a request again only when the connection was made again. So
+    **each `OK` moment is a reconnection to the NAS: the stuck writes are sent again and answered, and the writes in flight at that instant are the next ones
+    lost.** (3) `connect_count` 12: the kernel adds one where a connection starts and one where it is established, which makes six connections: the first and
+    five reconnections, the log's five moments. Not fully confirmed (see the code read); at the most eleven reconnections in 5.5 days. A healthy mount connects
+    once. (4) 47 sends with no receive = the 43 re-sends plus the two unanswered writes sent twice each (before the break and after it): it fits. (5) 42 WRITE
+    re-sends over five reconnections is about eight writes in flight at each, against 0.02 at a random instant (12 writes a second, 1.7 ms each): the connection
+    breaks in a burst of writes or with the NAS slow, not at random.
+  - **The code read for this (Linux v6.8 through two page fetches; the server's own kernel version not read).** Quoted from the files:
+    `rpc_count_iostats_metrics` (`net/sunrpc/stats.c`: the queue is `rq_xtime - tk_start`, the timeouts are the task's, the errors are tasks ended below zero);
+    `xs_tcp_send_request` sets `rq_xtime` at each send; `xprt_lookup_rqst` sets the round trip from it; `xprt_request_need_retransmit` is true only when the
+    connection's cookie changed or it is not connected; `connect_count` is added in `xs_stream_start_connect` and in `xs_tcp_state_change` at `TCP_ESTABLISHED`.
+    From the fetch's summary or from memory, not quoted: that the TCP connect path calls `xs_stream_start_connect`; that a v4 mount sets the
+    no-re-send-on-timeout flag and `rpc_task_need_encode` obeys it; that a major timeout does not disconnect (the log itself says so: worker1's two have timed
+    out each three minutes for hours with no answer). On the server's side, Linux's own NFS server: `nfsd_cache_lookup` (`fs/nfsd/nfscache.c`) gives `RC_DROPIT`
+    for a repeat whose original is still `RC_INPROG`, `nfsd_dispatch` then returns 0 and `svc_process_common` takes `dropit`: no answer and no close of the
+    connection; a cache entry lives 120 s. From memory, not re-read: that cache is used for a 4.0 WRITE and not for READ or GETATTR, and not at all with 4.1's
+    sessions. The 2014 patch cited earlier today could not be read again (the page refused): nothing here rests on it.
+  - **The reading (fits every number above; NOT proven: the NAS's model, system and log are not known).** When the connection is made again the client repeats
+    what was in flight. A server that keeps a cache of requests in progress discards the repeat of a write it is still working on, with no answer, and sends the
+    original's answer to the old connection, which is gone. On 4.0 the client then waits until the next reconnection, when the repeat finds nothing in progress
+    and is answered. That only WRITEs are lost fits a cache kept for writes and not for reads. It is not an old firmware's fault by itself: Linux's NFS server
+    does it today.
+  - **Not known:** what breaks the connection (the NAS closing it, its NFS service, its network); the NAS's model, firmware and NFS server, and which NFS
+    versions it offers; whether 4.0 was chosen in the storage's options or is what the NAS gave; whose the three losses of 12-25 and 12-26 were: no hive VM and
+    not the mail VM, which all worked through 12-27 while one write stayed unanswered from 12-26 10:46Z to 12-28 01:54Z (Cloud's VMs 300 and 301 are on this
+    storage and are not mine to read; a write left by a stopped VM's old process is the other candidate).
+  - **A risk that follows (inferred; no damage seen).** A stopped VM's unanswered writes stay in the server's kernel and are sent again at the next
+    reconnection: the motherbee's two of 12-24 16:13Z were answered on 12-25 09:42:01Z, 15 h 40 min after its hard stop and start (their timeout count shows
+    they kept waiting until then). If the NAS writes a repeat when it comes, hours-old data lands on a disk its machine has been using since. worker1's two of
+    12-28 01:54Z are in that state now. Whether the NAS applies such a repeat is not known (two WRITEs ended with an error: which ones is not known); both
+    machines started clean and their health is clean. One more reason to take the hive's disks off this path.
+  - **Put to the operator (nothing touched; a change of the mount is theirs, planned and explained first: every VM on the storage stopped while it is mounted
+    again, on each server):** making the NFS again with another version is worth it: 4.1 or newer if the NAS offers it (a session keeps each request's answer),
+    else v3 (the client asks again on its own): a lost answer becomes a pause, not a hang. Asked: the NAS's model, firmware and the NFS versions it offers; the
+    storage's entry in `/etc/pve/storage.cfg` on the server; the NAS's log at the five instants (server's time, UTC-5: 12-24 11:13:27, 12-25 04:42:01, 12-25
+    08:26:41, 12-26 05:46:24, 12-27 20:54:49) for what breaks the connection. For prod the hive's disks to the .12's own disks stays my recommendation, whatever
+    the NAS does.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
