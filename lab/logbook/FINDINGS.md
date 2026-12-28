@@ -16338,6 +16338,17 @@ router reviews.
   operator: one more `pve.py start 102` (the retry that worked for VM 101), and for VM 103 the hard stop, a wait of some minutes, then its start; a
   failure = stop again.
 
+- **2026-12-28 19:58Z, on the operator's word ("si, reintentá el start de la 102"):** `pve.py start 102` answered
+  `task failed: VM 102 already running`; its status read `running`, uptime 258 s: it was started at about
+  19:54Z, not by this session (40 min after its hard stop, so the pattern holds: a start long after the stop
+  works). Stopped there: no disks read after it, nothing on VM 103.
+- **VM 103 seen from its console (the operator's screenshot, same hour):** systemd logs, every few seconds,
+  `sy-opa-rules.service: Failed to spawn executor: Input/output error` and the same for
+  `fluxbee-syncthing.service`, with a login prompt under them; the guest's kernel clock reads 487 479 s
+  (5 d 15 h: up since fb-pve0012's reboot of 2026-12-23). Read: systemd cannot read its own helper program
+  from the VM's disk (an I/O error on the read), so the two services it restarts fail before any Fluxbee
+  code runs; what is in memory keeps running, which is why the machine looks alive. It is the hang seen from
+  inside the guest, not a product fault. Its recovery is the same hard stop and start, on the operator's word.
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
 **The operator's plan, 2026-12-20** (after B-28): *"la idea es que se use el pve0011 para dev y pve0012 para prod, yo diría de dejar las máquinas de compilación en el 11 y pasar las de fluxbee y cloud al 12, tal vez hacer eso antes y después publicar, pero no más que eso"*. Read on the cluster the same day, nothing changed:
