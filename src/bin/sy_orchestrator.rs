@@ -8520,6 +8520,9 @@ struct InstallationCopy {
     /// A valid one's `ai` values, the ones its readers run on (`ai_settings::ai_values`): what
     /// SY.admin's `get_installation` shows of the motherbee's file (stage 3c).
     ai: Option<HiveAiConfig>,
+    /// A valid one's `blob`, where it says how the blob is kept (docs/blob-shared-store-v1.md §2);
+    /// None for a replicated blob written with no section.
+    blob: Option<InstallationBlob>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8550,6 +8553,7 @@ impl InstallationCopy {
                 sha256: None,
                 error: None,
                 ai: None,
+                blob: None,
             },
             Ok(InstallationFileState::Valid(installed)) => Self {
                 file: InstallationCopyFile::Valid,
@@ -8557,6 +8561,7 @@ impl InstallationCopy {
                 sha256: Some(installed.sha256),
                 error: None,
                 ai: Some(ai_settings::ai_values(installed.file.ai.as_ref())),
+                blob: installed.file.blob.clone(),
             },
             Ok(InstallationFileState::Invalid { sha256, error }) => Self {
                 file: InstallationCopyFile::Invalid,
@@ -8564,6 +8569,7 @@ impl InstallationCopy {
                 sha256: Some(sha256),
                 error: Some(error),
                 ai: None,
+                blob: None,
             },
             Err(err) => Self {
                 file: InstallationCopyFile::Invalid,
@@ -8571,6 +8577,7 @@ impl InstallationCopy {
                 sha256: None,
                 error: Some(ai_settings::plain_error(&err)),
                 ai: None,
+                blob: None,
             },
         }
     }
@@ -8597,6 +8604,9 @@ impl InstallationCopy {
             ai: value
                 .get("ai")
                 .and_then(|ai| serde_json::from_value(ai.clone()).ok()),
+            blob: value
+                .get("blob")
+                .and_then(|blob| serde_json::from_value(blob.clone()).ok()),
         })
     }
 
@@ -8611,6 +8621,9 @@ impl InstallationCopy {
         }
         if let Some(ai) = &self.ai {
             out["ai"] = serde_json::to_value(ai).unwrap_or(serde_json::Value::Null);
+        }
+        if let Some(blob) = &self.blob {
+            out["blob"] = serde_json::to_value(blob).unwrap_or(serde_json::Value::Null);
         }
         out
     }
@@ -53031,6 +53044,7 @@ blob:
                 sha256: sha256.map(str::to_string),
                 error: None,
                 ai: None,
+                blob: None,
             }
         };
         use InstallationCopyFile::{Absent, Invalid, Valid};
@@ -53158,6 +53172,7 @@ blob:
             sha256: Some("a".repeat(64)),
             error: None,
             ai: Some(ai.clone()),
+            blob: None,
         };
         let listed = |section: &serde_json::Value| -> Vec<u64> {
             section["versions"]

@@ -6399,7 +6399,8 @@ const PROGRAMMER_QUERY_ALLOWED_ACTIONS: &[&str] = &[
     "hive_status",
     "list_versions",
     "get_versions",
-    // The installation's current ai and expected_version, which a set_installation_ai step names.
+    // The installation's current ai, how it keeps its blob and its expected_version, which a
+    // set_installation_ai or set_installation_blob_store step names.
     "get_installation",
     // The installation's update: what is left of it before an update_installation step.
     "get_installation_update",
@@ -13115,12 +13116,18 @@ const EXECUTOR_HIVE_JOIN_WAIT_SECS: u64 = 35 * 60;
 /// does, with a margin.
 const EXECUTOR_WF_RULES_WAIT_SECS: u64 = 90;
 
-/// What Archi waits for SY.admin's executor per change of the installation's `ai` in a plan
-/// (docs/hive-config-update-v1.md §4, stage 3c): SY.admin's ceiling for `set_installation_ai`
-/// (`admin_action_timeout` in sy_admin.rs: the node check and the write, 30 s each, then every
-/// hive's apply at once, up to 90 s of sync_pending and an update's last answer, 60 s, 210 s in
-/// all), with a margin.
+/// What Archi waits for SY.admin's executor per change of the installation file in a plan, its
+/// `ai` or how it keeps its blob (docs/hive-config-update-v1.md §4, stage 3c;
+/// docs/blob-shared-store-v1.md §5): SY.admin's ceiling for `set_installation_ai` and
+/// `set_installation_blob_store` (`admin_action_timeout` in sy_admin.rs: the change's check and the
+/// write, 30 s each, then every hive's apply at once, up to 90 s of sync_pending and an update's
+/// last answer, 60 s, 210 s in all), with a margin.
 const EXECUTOR_INSTALLATION_WAIT_SECS: u64 = 240;
+
+/// SY.admin's changes of the installation file: each writes its next version on the motherbee and
+/// applies it on every hive, and answers `partial` while a hive has not applied it.
+const INSTALLATION_CHANGE_ACTIONS: [&str; 2] =
+    ["set_installation_ai", "set_installation_blob_store"];
 
 /// What Archi waits for SY.admin's executor per installation update in a plan
 /// (docs/hive-config-update-v1.md §6, stage 4): SY.admin's ceiling for `update_installation`
@@ -13171,9 +13178,12 @@ fn plan_steps_named(plan: Option<&Value>, action: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The steps of an executor plan that change the installation's `ai`.
+/// The steps of an executor plan that change the installation file (`INSTALLATION_CHANGE_ACTIONS`).
 fn plan_installation_changes(plan: Option<&Value>) -> u64 {
-    plan_steps_named(plan, "set_installation_ai")
+    INSTALLATION_CHANGE_ACTIONS
+        .iter()
+        .map(|action| plan_steps_named(plan, action))
+        .sum()
 }
 
 /// The steps of an executor plan that run the installation's update.
@@ -13711,8 +13721,10 @@ fn translate_scmd(
                 &["limit", "cursor", "versions_limit", "versions_before"],
             ),
         }),
-        // The installation's ai, its versions and every hive's copy (docs/hive-config-update-v1.md
-        // §4, stage 3c). Its change, set_installation_ai, is closed to the mesh: Archi stages it.
+        // The installation's ai, how it keeps its blob, its versions and every hive's copy
+        // (docs/hive-config-update-v1.md §4, stage 3c; docs/blob-shared-store-v1.md §3). Its changes,
+        // set_installation_ai and set_installation_blob_store, are closed to the mesh: Archi stages
+        // them.
         ("GET", ["installation"]) => Ok(AdminTranslation {
             admin_target,
             action: "get_installation".to_string(),
@@ -24568,14 +24580,16 @@ fn executor_step_events<'a>(execution_report: &'a Value, action: &str) -> Vec<&'
     answered.into_values().collect()
 }
 
-/// The hives a change of the installation's `ai` in the run has not reached yet
-/// (docs/hive-config-update-v1.md §4, stage 3c). SY.admin writes the version and answers `partial`,
-/// naming each hive whose apply is not ok (sync_pending at its bound, an error, or no answer): a
-/// change Archi made is done only once every hive applied it. Each `set_installation_ai` step's
-/// last answer is read, as a deploy's is (`wf_deploys_left_not_running`).
+/// The hives a change of the installation file in the run has not reached yet, its `ai` or how it
+/// keeps its blob (docs/hive-config-update-v1.md §4, stage 3c). SY.admin writes the version and
+/// answers `partial`, naming each hive whose apply is not ok (sync_pending at its bound, an error,
+/// or no answer): a change Archi made is done only once every hive applied it. Each step's last
+/// answer is read (`INSTALLATION_CHANGE_ACTIONS`), as a deploy's is
+/// (`wf_deploys_left_not_running`).
 fn installation_changes_not_applied(execution_report: &Value) -> Vec<String> {
-    executor_step_answers(execution_report, "set_installation_ai")
-        .into_iter()
+    INSTALLATION_CHANGE_ACTIONS
+        .iter()
+        .flat_map(|action| executor_step_answers(execution_report, action))
         .filter(|answer| answer.get("status").and_then(Value::as_str) != Some("ok"))
         .map(|answer| {
             let payload = answer.get("payload");
@@ -33517,6 +33531,31 @@ mod tests {
             change("s1", "ok", Value::Null),
         ]));
         assert!(verdict.verified_success, "{}", verdict.reason);
+
+        // The change of how the installation keeps its blob answers the same way
+        // (docs/blob-shared-store-v1.md §5), and is read the same way.
+        let store_change = |status: &str, pending: Value| {
+            json!({
+                "step_id": "s2", "step_action": "set_installation_blob_store",
+                "tool_name": "set_installation_blob_store", "status": "done",
+                "result_preview": { "status": status, "action": "set_installation_blob_store",
+                    "payload": { "version": 4, "pending": pending } }
+            })
+        };
+        let verdict = verify_execution_result(&report(vec![store_change("ok", Value::Null)]));
+        assert!(verdict.verified_success, "{}", verdict.reason);
+        let verdict = verify_execution_result(&report(vec![store_change(
+            "partial",
+            json!(["worker1 (error)"]),
+        )]));
+        assert!(!verdict.verified_success, "{}", verdict.reason);
+        assert!(
+            verdict
+                .reason
+                .contains("the installation's version 4 is not applied on worker1 (error)"),
+            "{}",
+            verdict.reason
+        );
     }
 
     /// One hive's place in SY.admin's view of an installation update.
@@ -33847,6 +33886,23 @@ mod tests {
         assert!(system_get_may_run("GET", &translated.action));
         assert!(PROGRAMMER_QUERY_ALLOWED_ACTIONS.contains(&"get_installation"));
         assert!(!admin_action_allows_ai_write("set_installation_ai"));
+        // The change of how the installation keeps its blob is waited for as the ai's is, each
+        // step its own wait, and is no more Archi's to run itself.
+        assert_eq!(
+            architect_admin_action_timeout(
+                "executor_execute_plan",
+                &request(&["get_installation", "set_installation_blob_store"])
+            ),
+            base + Duration::from_secs(240)
+        );
+        assert_eq!(
+            architect_admin_action_timeout(
+                "executor_execute_plan",
+                &request(&["set_installation_ai", "set_installation_blob_store"])
+            ),
+            base + Duration::from_secs(480)
+        );
+        assert!(!admin_action_allows_ai_write("set_installation_blob_store"));
 
         // The installation's update (stage 4): SY.admin's ceiling for each update_installation
         // step (550 s) with a margin, and its read, Archi's in its chat and while it compiles a

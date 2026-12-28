@@ -103,8 +103,9 @@ fails with `missing_ai_api_key`.
   `UNAUTHORIZED` and the `*_PROTECTED` codes 403, the `*_NOT_FOUND` codes 404, state conflicts
   (`HIVE_EXISTS`, `JOIN_IN_PROGRESS`, `KEY_TAKEN`, `TENANT_HAS_NODES`, ...) 409, `COMPILE_ERROR`
   422, `TIMEOUT` 504, any code not in the list 500. A forwarded answer with status `accepted` or
-  `sync_pending` becomes 202 (`build_admin_http_response`), and so do `set_installation_ai`'s and
-  `update_installation`'s `partial` ([The installation's ai](#the-installations-ai),
+  `sync_pending` becomes 202 (`build_admin_http_response`), and so do `set_installation_ai`'s,
+  `set_installation_blob_store`'s and `update_installation`'s `partial`
+  ([The installation's ai](#the-installations-ai),
   [The installation's update](#the-installations-update)).
 - **Unknown route.** `404 UNKNOWN_ROUTE`, or `405 METHOD_NOT_ALLOWED` with `allowed_methods` when
   the path exists with another method; both carry `"see": "GET /admin/actions"`
@@ -292,7 +293,7 @@ caller and the action; a command with no stamped caller is refused too.
 | Caller | May ask for | Checked in |
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
-| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`, and the writes of a tenant's legal entity and a person's data, `set_legal_entity`, `set_position`, `remove_position`, `update_person`; `MeshAccess::Cloud`); it reads the legal entity (`get_legal_entity`) | `authorize_llm_usage_scope` |
+| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `set_installation_blob_store`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`, and the writes of a tenant's legal entity and a person's data, `set_legal_entity`, `set_position`, `remove_position`, `update_person`; `MeshAccess::Cloud`); it reads the legal entity (`get_legal_entity`) | `authorize_llm_usage_scope` |
 | `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders, an ED's settings, and a tenant's legal entity and a person's data among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts`, `refuse_cloud_identity_write` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document (`set_capability_document`, its alone), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`), its tenant's keys (`vault_list`, `vault_assign`) and an ED's system mailbox (`ed_mailbox_status`, `ed_mailbox_make`, `ed_mailbox_delete`, the last two its alone); nothing else ([SY.deploy's orders](#sydeploys-orders), [The EDs' system mailboxes](#the-eds-system-mailboxes)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
@@ -331,7 +332,8 @@ caller and the action; a command with no stamped caller is refused too.
   have no HTTP route; their read, `get_legal_entity`, is the operator's, Archi's and SY.cloud's
   ([A tenant's legal entity](#a-tenants-legal-entity)).
 - **Closed to the whole mesh,** Archi included: `cognition_clear`, `reset_base_runtime`,
-  `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress` and
+  `set_installation_ai`, `set_installation_blob_store`, `update_installation`, `set_hive_egress`,
+  `clear_hive_egress` and
   `close_all_exposures` (`MeshAccess::Nobody`). The operator asks for them on loopback, or Archi
   stages them in a plan the operator confirms and the executor runs
   ([A hive's cognition](#a-hives-cognition-the-clear),
@@ -491,6 +493,7 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `update`, `sync_hint` | `SY.orchestrator@<hive>` | `SYSTEM_UPDATE` (`category` runtime, core, vendor or config; default runtime), `SYSTEM_SYNC_HINT` |
 | `get_installation` | `SY.orchestrator@motherbee` | `list_versions` (`msg_type: admin`), shown as the installation's view (`installation_view`) |
 | `set_installation_ai` | `SY.orchestrator@motherbee` for its `/versions`, the nodes' configs (A-11), the write and the scan; then every connected hive's `SY.orchestrator` at once | `get_versions`, `list_nodes`, `get_node_config` (`msg_type: admin`); `SYSTEM_UPDATE` category config with `write`; `SYSTEM_SYNC_HINT` of `fluxbee-dist-installation`; `SYSTEM_UPDATE` category config ([The installation's ai](#the-installations-ai)) |
+| `set_installation_blob_store` | `SY.orchestrator@motherbee` for every hive's `/versions`, the write and the scan; then every connected hive's `SY.orchestrator` at once | `list_versions` (`msg_type: admin`); `SYSTEM_UPDATE` category config with `write` (`blob`); `SYSTEM_SYNC_HINT` of `fluxbee-dist-installation`; `SYSTEM_UPDATE` category config ([The installation's ai](#the-installations-ai)) |
 | `update_installation` (and its background task) | `SY.orchestrator@motherbee` for each hive's `/versions`; then each hive's `SY.orchestrator` | `get_versions` (`msg_type: admin`); `SYSTEM_UPDATE` category core, then category config ([The installation's update](#the-installations-update)) |
 | `get_installation_update` | answered by SY.admin from its record | |
 | `opa_*` writes | `SY.opa.rules@motherbee`, then waits for every hive's answer | `CONFIG_CHANGED`, subsystem `opa` (`send_opa_config_changed`) |
@@ -520,7 +523,8 @@ Timeouts (`admin_action_timeout`; seconds, with environment overrides): `add_hiv
 (`JSR_ADMIN_ADD_HIVE_TIMEOUT_SECS`; the join itself runs in the background), `update` 60,
 `set_installation_ai` 210, its ceiling (twice the 30 of an orchestrator's answer, for the node
 check and the write, plus each hive's 90 of `sync_pending`,
-`JSR_ADMIN_INSTALLATION_APPLY_TIMEOUT_SECS`, plus an update's 60), `update_installation` 550, its
+`JSR_ADMIN_INSTALLATION_APPLY_TIMEOUT_SECS`, plus an update's 60), `set_installation_blob_store`
+the same 210 (every hive's `/versions` in the node check's place), `update_installation` 550, its
 ceiling (30 for the motherbee's `/versions`, then each hive's pass: 120 from the run's start for its
 answer, `JSR_ADMIN_INSTALLATION_ANSWER_TIMEOUT_SECS`, two reads of its `/versions`, 50 each,
 `JSR_ADMIN_INSTALLATION_READ_TIMEOUT_SECS`, and a core and a config update, each 90 and 60),
@@ -1482,6 +1486,51 @@ second while one runs is refused first, `409 INSTALLATION_UPDATE_RUNNING`, writi
   "error_code": null, "error_detail": null
 }
 ```
+
+**`PUT /installation/blob-store` (`set_installation_blob_store`)**, the operator's word, as
+`set_installation_ai` is: on loopback, or a step of a plan Archi stages and the operator confirms;
+closed to the whole mesh; kept in the command log
+([blob-shared-store-v1](../blob-shared-store-v1.md) §5). Body `{store, expected_version,
+replace_hand_edit?}` (`parse_installation_blob_store_change`):
+
+- `store` is `shared` (the motherbee and the workers mount one NFS share at the blob's root, and
+  Syncthing no longer carries the blob's trees) or `replicated` (each hive its own copy); another
+  value is `422 INVALID_BLOB_STORE`. The share is never in the body (`400 INVALID_REQUEST`): the
+  motherbee's orchestrator writes the one mounted at its own blob root;
+- `expected_version` and `replace_hand_edit` are `set_installation_ai`'s. Over a hand edit the new
+  version's `ai` is the last recorded version's.
+
+What it does (`handle_set_installation_blob_store`):
+
+1. **One explicit run at a time** and **the hives it reaches**, as `set_installation_ai`
+   (`INSTALLATION_UPDATE_RUNNING`, `HIVE_REGISTRY_UNREADABLE`).
+2. **Where every hive keeps the blob** (`blob_store_change_check`), from the motherbee's
+   `/versions` of every hive (`list_versions`), each hive's `blob_store`: `{keeps_blob}` alone for
+   an ingress or an egress, else `{keeps_blob, path, store, source, mount, mount_error?}`, `mount`
+   being what the kernel lists at the blob's root (`{source, fs_type}`, or null). Refused before
+   anything is written, each with what every hive holds (`payload.hives`):
+   - `503 HIVES_NOT_CHECKED`: a hive whose `/versions` failed, whose list of mounts could not be
+     read, or whose orchestrator reports no `blob_store` (an older release);
+   - to `shared`: `409 BLOB_STORE_NOT_MOUNTED` (nothing is mounted at the motherbee's blob root),
+     `409 BLOB_STORE_NOT_SHARED` (a mount that is not NFS), `409 BLOB_STORE_NOT_ON_EVERY_HIVE` (a
+     hive that keeps the blob holds nothing there, or a mount of another source: each named with
+     what it holds; sources are compared as text);
+   - to `replicated`: `409 BLOB_STORE_STILL_SHARED` while two hives hold the same NFS share at
+     their blob root, naming them.
+3. **The write and every hive's apply** are `set_installation_ai`'s own
+   (`write_installation_change`): the write's body is `{blob: {store}, expected_version,
+   replace_hand_edit}`, and the orchestrator's refusals pass through (`INSTALLATION_UNCHANGED`
+   when the installation keeps its blob that way already, `INSTALLATION_EDITED_BY_HAND`,
+   `VERSION_CONFLICT`, `JOIN_IN_PROGRESS`, `INSTALLATION_NOT_WRITTEN`). A hive that keeps the blob
+   checks its own mount again at its apply and refuses when the share is not there; a hive whose
+   store changes answers, then restarts its orchestrator (`restarted` names `sy-orchestrator`).
+4. **The answer** is `set_installation_ai`'s, with `store_check` in `node_check`'s place: `{ran,
+   store, share, hives: {<hive>: {keeps_blob, mount}}, skipped}`. The installation's update it
+   opens carries its name (`origin`), and each hive's claim reads `set_installation_blob_store's
+   apply`.
+
+`GET /installation` shows the file's `blob` under `motherbee` (`{store, source}`; absent for a
+replicated installation that never changed it) and each hive's `blob_store` under `hives`.
 
 **`POST /hives/{hive}/update` with category `config`** (`handle_hive_update_command`) applies one
 version on one hive: `{"category": "config", "manifest_version": <n>, "manifest_hash": "<sha256>"}`,
@@ -2614,6 +2663,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `get_versions` | `GET /hives/{hive}/versions` | Read core and runtime versions for one hive, and its installation file. |
 | `get_installation` | `GET /installation` | Read the installation file: the motherbee's (its version, hash, state and ai: the default provider and each provider's model), the versions recorded with their values (the newest 20 unless asked), and each hive's copy with the config update it applied last. |
 | `set_installation_ai` | `PUT /installation/ai` | Change the installation's ai (the default provider and each provider's model) on every hive: the motherbee's orchestrator writes the next version of the installation file, and each hive restarts only the readers whose engine changed. Closed to the mesh, confirmed by the operator ([The installation's ai](#the-installations-ai)). |
+| `set_installation_blob_store` | `PUT /installation/blob-store` | Set how the installation keeps its blob on every hive: shared (one NFS share mounted at the blob's root of the motherbee and of every worker) or replicated (each hive its own copy, carried by Syncthing). Refuses a shared store that a hive keeping the blob does not hold, and names each. |
 | `update_installation` | `POST /installation/update` | Bring every hive to what the motherbee holds, its core and its installation file: one update at a time, kept on disk and resumed after SY.admin restarts. Closed to the mesh, confirmed by the operator ([The installation's update](#the-installations-update)). |
 | `get_installation_update` | `GET /installation/update` | Read the installation's update: the current or last one, its target, and each hive's state, last outcome and next step; with history, the closed ones. |
 | `list_runtimes` | `GET /hives/{hive}/runtimes` | List runtimes for one hive. |

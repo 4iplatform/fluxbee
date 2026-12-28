@@ -1,7 +1,7 @@
 # The blob on a shared store, v1
 
-- **Item:** FINDINGS A-558. **State:** stage 1 written (the SDK and the orchestrator, §10); stage 2
-  to write. Not installed.
+- **Item:** FINDINGS A-558. **State:** stage 1 (the SDK and the orchestrator) and stage 2
+  (SY.admin's action, Archi's side, the docs) written (§10). Not installed, not gated.
 - **Decided by the operator (2026-12-28):** the mode is chosen in the installation file, through
   Archi; the old `hive.yaml` keys leave the files; two steps, the blob first. All of dist on a
   shared store with Syncthing off is another item (A-559) and is not in this document.
@@ -86,11 +86,27 @@ All in the orchestrator, read at its start.
 - **The operator's action:** `set_installation_blob_store` (`store`, `expected_version`), in
   SY.admin, reachable by Archi with a plan the operator confirms, as `set_installation_ai` is.
   `get_installation` shows the current value and each hive's check.
-- **Before anything is written,** SY.admin reads every blob hive's check (§3):
-  - to `shared`: every one must hold a mount at the blob's root with the motherbee's source; else
-    it refuses and names the hive and what it found;
-  - to `replicated`: no two hives may hold the same share at the blob's root; else it refuses
-    (Syncthing would then replicate one directory onto itself).
+- **Before anything is written,** SY.admin reads every hive's check (§3) from the motherbee's
+  `/versions` of every hive, for each hive the change reaches (the motherbee and every connected
+  hive; `blob_store_change_check`). An ingress or an egress keeps no blob and is never asked for
+  a mount.
+  - A hive not read refuses either store: `503 HIVES_NOT_CHECKED`, naming it and why (its
+    `/versions` failed, its list of mounts could not be read, or its orchestrator is older than
+    this release).
+  - To `shared`:
+    - the motherbee holds an NFS mount at its blob's root: else `409 BLOB_STORE_NOT_MOUNTED`
+      (nothing there) or `409 BLOB_STORE_NOT_SHARED` (a disk of its own);
+    - every other hive that keeps the blob holds a mount of the same source there: else `409
+      BLOB_STORE_NOT_ON_EVERY_HIVE`, naming each hive and what it holds.
+  - To `replicated`: no two hives hold the same NFS share at the blob's root: else `409
+    BLOB_STORE_STILL_SHARED`, naming them (each one's Syncthing would then write one directory).
+    One hive may keep it.
+  - Every refusal carries what each hive holds (`payload.hives`).
+- **The body** is `{store, expected_version, replace_hand_edit?}`; anything else, a `source`
+  included, is `400 INVALID_REQUEST`, and another store `422 INVALID_BLOB_STORE`.
+- **The answer** is `set_installation_ai`'s, with `store_check` in `node_check`'s place: `{ran,
+  store, share, hives, skipped}`. The change opens the installation's update under its own name,
+  and each hive's apply is that update's pass, as for `ai`.
 - **The write** goes to the motherbee's orchestrator, the only writer, as for `ai`: the next
   version, recorded with its values (the store too), `ai` kept as it is. `write.blob` takes
   `store` alone: the share is never one the request names. The same store again is
@@ -154,6 +170,11 @@ Explicit, one time, reported. The stored blobs are not converted by the product.
 3. `set_installation_blob_store shared` through Archi. A hive with no mount, or another share, is
    named in the refusal.
 
+Between steps 2 and 3 the hives hold one directory and each one's Syncthing still declares the
+blob's folders: every hive sees the same files and has nothing to send, but two hives may index
+one file at the same moment. Step 3 follows step 2 at once, with no node writing blobs in between
+where that can be arranged.
+
 Going back: the share unmounted on all but one hive, then `set_installation_blob_store
 replicated`; Syncthing's folders are declared again and replicate what each hive holds.
 
@@ -174,11 +195,18 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
 - **Stage 1, the SDK and the orchestrator:** the file's `blob` section; the mode read at the
   start; §3's check and its place in `/versions`; §4; §6 as decided; the write and the apply of a
   `blob` change; §9's code.
-- **Stage 2, SY.admin and the docs:** `set_installation_blob_store`, `get_installation`, Archi's
-  catalog and help, §5's refusals; docs/hive-config-update-v1.md, the blob's specs, the handbook's
-  mount and transition.
-- **One release.** Three pieces change: the AI SDK's installation module, sy-orchestrator and
-  sy-admin.
+- **Stage 2, SY.admin and the docs:**
+  - sy-orchestrator: a hive's copy of the file shows its `blob` in `/versions`;
+  - sy-admin: `set_installation_blob_store` with §5's check and refusals; the write and the apply
+    it shares with `set_installation_ai` (`write_installation_change`); `get_installation` shows
+    the file's `blob` and each hive's `blob_store`;
+  - the installation's update: the change that opened an update, and the claim of each hive's
+    apply, carry the change's own name;
+  - sy-architect: a plan's wait and a run's verdict count both changes of the installation file;
+  - the docs: SY.admin's, Archi's, the handbook (§4.4.3), docs/hive-config-update-v1.md,
+    docs/control-path-hardening-v1.md.
+- **One release.** Four pieces change: the AI SDK's installation module, sy-orchestrator,
+  sy-admin and sy-architect.
 - **The gate on 8.x** needs a share mounted on the motherbee's and worker1's VMs: the infra's, on
   the operator's word. What it runs:
   - `shared` refused while worker1 has no mount, naming it;

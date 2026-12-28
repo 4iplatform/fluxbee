@@ -361,7 +361,10 @@ answers `partial` while a hive has not applied it; the run's reason then names t
 (`installation_changes_not_applied`;
 [SY.admin, the installation's ai](sy-admin.md#the-installations-ai)).
 The installation's `ai` is changed only that way: `set_installation_ai` is closed to Archi's own
-`ADMIN_COMMAND`, and its read, `get_installation`, is open to it. The installation's update
+`ADMIN_COMMAND`, and its read, `get_installation`, is open to it. How the installation keeps its
+blob (`set_installation_blob_store`, [blob-shared-store-v1](../blob-shared-store-v1.md) §5) is the
+same in each of these: staged in a plan, waited for and verified as a change of the `ai` is
+(`INSTALLATION_CHANGE_ACTIONS`). The installation's update
 (`update_installation`, since 0.1.123) is the same: Archi stages it, and its read
 `get_installation_update` (`GET /installation/update`, SCMD and the plan compiler's reads) is
 Archi's. SY.admin answers the run once every core answered, and follows the rest: before its
@@ -859,8 +862,8 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
   Admin timeouts: 120 s for the executor (`JSR_ADMIN_EXECUTOR_TIMEOUT_SECS`), and 35 min more for each `add_hive` step of the
   plan it runs, since SY.admin's executor follows each join to its end, for up to 30 min, before
   the next step; 90 s more for each workflow deploy or removal; 240 s more for each
-  `set_installation_ai` step (`EXECUTOR_INSTALLATION_WAIT_SECS`), past SY.admin's 210 s ceiling for
-  it; 580 s more for each `update_installation` step (`EXECUTOR_INSTALLATION_UPDATE_WAIT_SECS`),
+  `set_installation_ai` or `set_installation_blob_store` step (`EXECUTOR_INSTALLATION_WAIT_SECS`),
+  past SY.admin's 210 s ceiling for it; 580 s more for each `update_installation` step (`EXECUTOR_INSTALLATION_UPDATE_WAIT_SECS`),
   past SY.admin's 550 s ceiling for it, and then up to 600 s following the update to its end; 70 s
   more for each worker put behind the egress or taken back (`EXECUTOR_EGRESS_SWITCH_WAIT_SECS`);
   240 s more for each `publish_cloud_endpoint` step (`EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS`, since

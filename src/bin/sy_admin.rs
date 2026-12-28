@@ -32,7 +32,7 @@ use zip::ZipArchive;
 
 use async_trait::async_trait;
 use fluxbee_ai_sdk::{
-    create_function_calling_model, AiAccount, AiProvider, AiSettings, EffectiveAiEngine,
+    create_function_calling_model, AiAccount, AiProvider, AiSettings, BlobStore, EffectiveAiEngine,
     FunctionCallingConfig, FunctionCallingRunner, FunctionLoopItem, FunctionRunInput, FunctionTool,
     FunctionToolDefinition, FunctionToolRegistry, HiveAiConfig, ModelSettings, UsageRecorder,
     UsageWork,
@@ -5589,6 +5589,14 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         requires_target: false,
         allow_legacy_hive_id: false,
     },
+    // How the installation keeps its blob (docs/blob-shared-store-v1.md §5): the operator's change
+    // of the file's `blob`, by the same write and apply (`handle_set_installation_blob_store`).
+    InternalActionSpec {
+        action: "set_installation_blob_store",
+        route: InternalActionRoute::Installation,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
     // The installation's update (docs/hive-config-update-v1.md §6, stage 4): every hive to what the
     // motherbee holds, its core and its installation file, kept on disk (`installation_update`).
     InternalActionSpec {
@@ -6510,6 +6518,9 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // Every hive's AI engine changes, and readers restart: the operator's word
         // (docs/hive-config-update-v1.md §4, stage 3c).
         "set_installation_ai" => MeshAccess::Nobody,
+        // Every hive that keeps the blob changes where it lives, and its orchestrator restarts: the
+        // operator's word (docs/blob-shared-store-v1.md §5).
+        "set_installation_blob_store" => MeshAccess::Nobody,
         // Every hive's core and installation file move to the motherbee's: the operator's word
         // (docs/hive-config-update-v1.md §6, stage 4).
         "update_installation" => MeshAccess::Nobody,
@@ -11547,6 +11558,9 @@ async fn dispatch_internal_admin_command(
             let logged_params = admin_command_log_params(&params);
             let (status, body) = match action {
                 "set_installation_ai" => handle_set_installation_ai(ctx, client, &params).await,
+                "set_installation_blob_store" => {
+                    handle_set_installation_blob_store(ctx, client, &params).await
+                }
                 "update_installation" => {
                     installation_update::handle_update_installation(
                         ctx,
@@ -13653,6 +13667,24 @@ async fn handle_http(
                 ctx,
                 client,
                 "set_installation_ai",
+                None,
+                payload,
+                AdminOrigin::Http,
+            )
+            .await?;
+            respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
+        }
+        // How the installation keeps its blob (docs/blob-shared-store-v1.md §5).
+        ("PUT", "/installation/blob-store") => {
+            let payload = if body.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_slice(&body)?
+            };
+            let internal = dispatch_internal_admin_command(
+                ctx,
+                client,
+                "set_installation_blob_store",
                 None,
                 payload,
                 AdminOrigin::Http,
@@ -15956,6 +15988,12 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "INSTALLATION_NOT_WRITTEN"
         | "NODES_LEFT_WITHOUT_ENGINE"
         | "PROVIDER_KEYS_MISSING"
+        // set_installation_blob_store (docs/blob-shared-store-v1.md §5): what the hives hold at
+        // their blob root refuses the change; nothing was written.
+        | "BLOB_STORE_NOT_MOUNTED"
+        | "BLOB_STORE_NOT_SHARED"
+        | "BLOB_STORE_NOT_ON_EVERY_HIVE"
+        | "BLOB_STORE_STILL_SHARED"
         // A hive's copy of a version with another hash (update with category config).
         | "INSTALLATION_HASH_MISMATCH"
         // The installation's update: one explicit run at a time; a motherbee whose own core is
@@ -15970,6 +16008,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "INVALID_CONFIG"
         // An installation ai a reader cannot use (set_installation_ai).
         | "INVALID_AI_SETTINGS"
+        // A store that is neither shared nor replicated (set_installation_blob_store).
+        | "INVALID_BLOB_STORE"
         | "INVALID_PACKAGE_LAYOUT"
         | "UNSUPPORTED_APPLY_MODE"
         | "PACKAGE_PUBLISH_FAILED"
@@ -17902,6 +17942,7 @@ fn admin_action_is_read_only(action: &str) -> bool {
             | "wf_cancel_instance"
             | "cognition_clear"
             | "set_installation_ai"
+            | "set_installation_blob_store"
             | "update_installation"
             | "acme_renew"
             | "acme_test"
@@ -17983,6 +18024,8 @@ fn admin_action_requires_confirmation(action: &str) -> bool {
             | "cognition_clear"
             // Every hive's AI engine changes, and readers restart.
             | "set_installation_ai"
+            // Every hive that keeps the blob changes where it lives, and its orchestrator restarts.
+            | "set_installation_blob_store"
             // Every hive's core and installation file move to the motherbee's.
             | "update_installation"
             // A worker's default route and IPv6 change, and its agents' internet with them.
@@ -18119,6 +18162,9 @@ fn admin_action_summary(action: &str) -> &'static str {
         }
         "set_installation_ai" => {
             "Change the installation's ai (the default provider and each provider's model) on every hive: the motherbee's orchestrator writes the next version of the installation file, and each hive restarts only the readers whose engine changed. Refuses a change that leaves a node unable to resolve its engine, and names it."
+        }
+        "set_installation_blob_store" => {
+            "Set how the installation keeps its blob on every hive: shared (the motherbee and the workers mount one NFS share at the blob's root, and Syncthing no longer carries the blob's trees) or replicated (each hive its own copy, carried by Syncthing). The motherbee's orchestrator writes the next version of the installation file, and each hive whose store changes restarts its orchestrator. Refuses a shared store that a hive keeping the blob does not hold, and names each."
         }
         "update_installation" => {
             "Bring every hive to what the motherbee holds, its core and its installation file: one update at a time, kept on disk and resumed after SY.admin restarts. Each hive gets its core update first, then its config; a hive the operator rolled back keeps its core unless named in include_rolled_back, and a hand-edited copy gets no config. A hive that did not answer gets the update finished once when it answers again."
@@ -18410,6 +18456,7 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "get_versions" => vec!["GET /hives/{hive}/versions"],
         "get_installation" => vec!["GET /installation"],
         "set_installation_ai" => vec!["PUT /installation/ai"],
+        "set_installation_blob_store" => vec!["PUT /installation/blob-store"],
         "update_installation" => vec!["POST /installation/update"],
         "get_installation_update" => vec!["GET /installation/update"],
         "list_runtimes" => vec!["GET /hives/{hive}/runtimes"],
@@ -18919,6 +18966,7 @@ fn admin_action_body_required(action: &str) -> bool {
             | "vault_rotate"
             | "update"
             | "set_installation_ai"
+            | "set_installation_blob_store"
             | "set_ilk_definition"
             | "create_virtual_person"
             | "set_ilk_works_for"
@@ -19154,6 +19202,18 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
                 "ai",
                 "object",
                 "The installation's new ai, whole: {\"default_provider\": \"openai|anthropic\", \"providers\": {\"<provider>\": {\"model\": \"<model>\"}}}. Every provider listed needs its model, the default provider among them; nothing else is taken. To change one model, send the current ai (get_installation) with that model changed.",
+            ),
+            admin_action_body_field(
+                "expected_version",
+                "u64",
+                "The version of the motherbee's installation file the change was decided on: get_installation's expected_version. A change made since then refuses this one (VERSION_CONFLICT).",
+            ),
+        ],
+        "set_installation_blob_store" => vec![
+            admin_action_body_field(
+                "store",
+                "string",
+                "How the installation keeps its blob: \"shared\" (one NFS share mounted at the blob's root of the motherbee and of every worker, which the infra mounts first) or \"replicated\" (each hive its own copy, carried by Syncthing). The share is never named here: the motherbee's orchestrator writes the one mounted at its own blob root.",
             ),
             admin_action_body_field(
                 "expected_version",
@@ -19827,6 +19887,11 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             "bool",
             "True only when get_installation shows the motherbee's file edited_by_hand and the operator chose to replace the hand edit with this change (false by default: a hand edit refuses every change).",
         )],
+        "set_installation_blob_store" => vec![admin_action_body_field(
+            "replace_hand_edit",
+            "bool",
+            "True only when get_installation shows the motherbee's file edited_by_hand and the operator chose to replace the hand edit with this change (false by default: a hand edit refuses every change). The ai of the new version is then the last recorded version's.",
+        )],
         "update_installation" => vec![
             admin_action_body_field(
                 "reason",
@@ -20271,6 +20336,10 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
                     "anthropic": {"model": "claude-sonnet-5-5"}
                 }
             },
+            "expected_version": 1
+        }),
+        "set_installation_blob_store" => serde_json::json!({
+            "store": "shared",
             "expected_version": 1
         }),
         "update_installation" => serde_json::json!({
@@ -20727,6 +20796,9 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "get_installation" => "curl -X GET /installation",
         "set_installation_ai" => {
             r#"curl -X PUT /installation/ai -d '{"ai":{"default_provider":"anthropic","providers":{"openai":{"model":"gpt-5.5-mini"},"anthropic":{"model":"claude-sonnet-5-5"}}},"expected_version":1}'"#
+        }
+        "set_installation_blob_store" => {
+            r#"curl -X PUT /installation/blob-store -d '{"store":"shared","expected_version":1}'"#
         }
         "update_installation" => {
             r#"curl -X POST /installation/update -d '{"reason":"deploy 0.1.123"}'"#
@@ -21537,6 +21609,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The answer, from the motherbee's GET /versions: motherbee {file, version, sha256, state, ai, not_written}, expected_version (the version a set_installation_ai names: the file's, or the last one recorded when the file is one no reader can use), versions (the newest 20 recorded, oldest first: version, sha256, written_at_ms, source migration or operator, ai), versions_total (how many were recorded), versions_next_before (while older ones remain: pass it as versions_before to list them; versions_limit, 1 to 100, asks another count) and hives {<hive>: {state, version, sha256, applied}} (FINDINGS A-198).",
             "state is the copy against the motherbee's file: current, behind (an older version), pending (not arrived yet), edited_by_hand (on the motherbee: a hash its version was not written with, or a file no reader can use) or unknown. applied is the config update the hive applied last: {version, sha256, applied_at_ms, ai, restarted}, null before its first.",
             "To undo a change, set a previous version's ai (from versions) with set_installation_ai: it becomes the next version. A core rollback never touches the installation file.",
+            "The file also says how the installation keeps its blob (docs/blob-shared-store-v1.md): motherbee.blob is {store: shared or replicated, source: the share}, absent for a replicated installation that never changed it, and each version lists its blob; hives.<hive>.blob_store is what that hive holds: {keeps_blob} alone for an ingress or an egress, else {keeps_blob, path, store, source, mount: {source, fs_type} or null, mount_error}. set_installation_blob_store changes it.",
         ],
         "set_installation_ai" => vec![
             "Confirm with the operator first: every hive's readers take the new ai, and the ones that take it at their start restart where their engine (the default provider and its model) changed. Closed to the mesh, Archi included: Archi stages it with fluxbee_plan_compiler as one step, and the executor runs it once the operator confirms.",
@@ -21547,6 +21620,16 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Then every hive applies it, in parallel: the motherbee and each connected spoke get update with category config (a hive registry SY.admin cannot read refuses the change first, 503 HIVE_REGISTRY_UNREADABLE, nothing written: it names no hive), retried while the hive's copy has not arrived (sync_pending), up to 90 s (JSR_ADMIN_INSTALLATION_APPLY_TIMEOUT_SECS). Each restarts only its start readers whose engine changed, or that became active since the hive's record of what it applied last (nothing says what those run): SY.cognition and SY.frontdesk.gov on the motherbee, SY.cognition on a worker, none on an ingress or an egress. ai.generic nodes take it at their next request; SY.admin's executor and Archi at their next use, never restarted (either may be running this very action), rebuilding only for another engine.",
             "The answer: payload {version, sha256, previous_version, previous_sha256, hives: {<hive>: {status, restarted, unchanged, attempts, elapsed_ms, next}}, skipped, node_check, timings_ms: {check, write, scan, apply, hives, total}, update: {id, state}}. A hive's status is ok, sync_pending (its copy had not arrived at the bound), error (error_code, error_detail), not_answered, or left_to_task (another task of the installation's update held it until the apply had no more than an update's answer time, 60 s, before the change's ceiling, named in detail, so nothing was sent to it; one that lets it go sooner is waited for): never read any as not applied; its next says what finishes it, by its error_code. status is ok when every connected hive is ok; otherwise partial (202), the version written, with message and pending naming the hives: GET /versions shows each hive's copy, and update with category config, manifest_version and manifest_hash finishes a hive. skipped names each hive the registry holds whose join did not finish (its status and join phase): the change does not reach it; finish its join or remove it, then update it with category config.",
             "The change opens the installation's update (update_installation, get_installation_update) with the new version as its target: a hive that did not answer stays pending in it, and SY.admin finishes it once when the hive answers again (the automatic step).",
+        ],
+        "set_installation_blob_store" => vec![
+            "Confirm with the operator first: every hive that keeps the blob (the motherbee and the workers) changes where its blob lives, and its orchestrator restarts. Closed to the mesh, Archi included: Archi stages it with fluxbee_plan_compiler as one step, and the executor runs it once the operator confirms.",
+            "Read get_installation first: motherbee.blob is the store the installation file names ({store, source}; none: replicated), hives.<hive>.blob_store what each hive holds at its blob root ({keeps_blob, path, store, source, mount: {source, fs_type} or null}), and expected_version the version to name. A change made in between refuses this one with 409 VERSION_CONFLICT: read it again and decide again.",
+            "store shared (docs/blob-shared-store-v1.md): the infra first mounts one NFS share at the blob's root (/var/lib/fluxbee/blob) of the motherbee and of every worker, by the same name (host:/export, compared as text), with the motherbee's blob copied into it. SY.admin reads every hive's /versions and refuses, nothing written: 409 BLOB_STORE_NOT_MOUNTED (nothing is mounted at the motherbee's blob root), 409 BLOB_STORE_NOT_SHARED (a disk of its own is mounted there, not NFS), 409 BLOB_STORE_NOT_ON_EVERY_HIVE (a hive that keeps the blob holds nothing there, or another mount: each named with what it holds), 503 HIVES_NOT_CHECKED (a hive whose /versions could not be read, named). The share is never in the request: the motherbee's orchestrator writes the one it holds.",
+            "store replicated: no two hives may hold the same NFS share at their blob root (409 BLOB_STORE_STILL_SHARED, naming them): replicated, each hive's Syncthing would write the same directory. Unmount it on all but one first.",
+            "The motherbee's orchestrator, the only writer, writes the next version; a version changes one thing, so the ai is kept. It refuses, writing nothing: 409 INSTALLATION_UNCHANGED when the installation keeps its blob that way already; 409 INSTALLATION_EDITED_BY_HAND while the motherbee's file is edited by hand (replace_hand_edit: true, the operator's choice, makes this change the next version over it, with the ai of the last version recorded); 422 INVALID_BLOB_STORE for another store; and set_installation_ai's other refusals of a write (JOIN_IN_PROGRESS, INSTALLATION_NOT_WRITTEN, VERSION_CONFLICT).",
+            "Then every hive applies it, in parallel, as set_installation_ai's version is applied (update with category config). A hive that keeps the blob checks its own mount again and refuses when the share is not there (nothing restarts). A hive whose store changes answers, then restarts its orchestrator (restarted names sy-orchestrator): for a shared store it takes the blob's trees (fluxbee-blob, fluxbee-dist-agent-assets, fluxbee-dist-people) out of Syncthing, for a replicated one it declares them again. An ingress or an egress keeps no blob and restarts nothing; blob/public still reaches the ingress by Syncthing.",
+            "In shared mode a hive that keeps the blob and does not hold its share starts nothing: its orchestrator waits at its start, before any directory, connection or node, logs each minute, alerts once (blob_store_absent), and goes on by itself once the share is mounted (docs/blob-shared-store-v1.md §6).",
+            "The answer is set_installation_ai's, with store_check in node_check's place: {ran, store, share (the motherbee's, for shared), hives: {<hive>: {keeps_blob, mount}}, skipped}. The change opens the installation's update as that one does.",
         ],
         "update_installation" => vec![
             "Confirm with the operator first: every hive moves to the motherbee's core release and installation file, and a hive whose core changes restarts its services. Closed to the mesh, Archi included: Archi stages it with fluxbee_plan_compiler as one step, and the executor runs it once the operator confirms.",
@@ -28049,7 +28132,7 @@ fn installation_current_values(own: &serde_json::Value) -> Option<HiveAiConfig> 
 /// `get_installation`'s answer, from the motherbee's `/versions` (`list_versions`): the motherbee's
 /// file, `expected_version`, the versions recorded with their values (the newest 20 unless asked,
 /// with how many there are: FINDINGS A-198), and each hive's copy with the config update it
-/// applied last. A hive whose `/versions` failed is `unknown`; one on an orchestrator older than
+/// applied last and where it keeps the blob (`blob_store`, docs/blob-shared-store-v1.md §3). A hive whose `/versions` failed is `unknown`; one on an orchestrator older than
 /// the installation file reports no copy.
 fn installation_view(versions: &serde_json::Value, motherbee: &str) -> serde_json::Value {
     let mut hives = serde_json::Map::new();
@@ -28077,6 +28160,10 @@ fn installation_view(versions: &serde_json::Value, motherbee: &str) -> serde_jso
                 if let Some(error) = config.get("error") {
                     view["error"] = error.clone();
                 }
+                // Where the hive keeps the blob (docs/blob-shared-store-v1.md §3).
+                if let Some(store) = snapshot.get("blob_store") {
+                    view["blob_store"] = store.clone();
+                }
                 view
             }
             None if snapshot.get("status").and_then(serde_json::Value::as_str) == Some("error") => {
@@ -28099,6 +28186,7 @@ fn installation_view(versions: &serde_json::Value, motherbee: &str) -> serde_jso
         "sha256",
         "state",
         "ai",
+        "blob",
         "not_written",
         "error",
         "records_error",
@@ -29047,6 +29135,7 @@ fn installation_write_unanswered(detail: &str, expected_version: u64) -> String 
 /// 3. Every hive applies it at once (SYSTEM_UPDATE category config), each asked again while
 ///    `sync_pending`, up to the bound, and each restarting only its readers whose engine changed.
 ///
+/// Steps 2 and 3 are `write_installation_change`, which `set_installation_blob_store` runs too.
 /// `ok` when every hive is ok; else `partial`, the version written, naming the hives. No config
 /// update restarts SY.admin or SY.architect: either takes the new version at its next use.
 async fn handle_set_installation_ai(
@@ -29064,7 +29153,7 @@ async fn handle_set_installation_ai(
     };
     // One explicit run of the installation's update at a time (stage 4): its apply is one, so it is
     // refused, nothing written, while update_installation runs.
-    let _run = match ctx.installation_update.start_run("set_installation_ai") {
+    let _run = match ctx.installation_update.start_run(action) {
         Ok(run) => run,
         Err(running) => return installation_update::run_under_way(action, &running),
     };
@@ -29237,21 +29326,80 @@ async fn handle_set_installation_ai(
     };
     let check_ms = elapsed_ms(check_started);
 
-    // 2. The write, by the motherbee's orchestrator, and its Syncthing's scan.
+    // 2 and 3. The write and every hive's apply.
+    write_installation_change(
+        ctx,
+        client,
+        InstallationChangeRun {
+            action,
+            started,
+            hives: &hives,
+            motherbee: &motherbee,
+            write: serde_json::json!({
+                "ai": change.ai,
+                "expected_version": change.expected_version,
+                "replace_hand_edit": change.replace_hand_edit,
+            }),
+            expected_version: change.expected_version,
+            check: ("node_check", node_check),
+            check_ms,
+        },
+    )
+    .await
+}
+
+/// What an installation change hands to its write and apply (`write_installation_change`), once its
+/// own check passed.
+struct InstallationChangeRun<'a> {
+    /// The change: `set_installation_ai`, `set_installation_blob_store`.
+    action: &'a str,
+    started: Instant,
+    /// The hives it reaches (`LiveMesh::hives`).
+    hives: &'a [String],
+    /// The motherbee's own `/versions` snapshot: its core is the target core of the update the
+    /// change opens.
+    motherbee: &'a serde_json::Value,
+    /// The write's body: the section that changes (`ai` or `blob`), `expected_version` and
+    /// `replace_hand_edit`.
+    write: serde_json::Value,
+    expected_version: u64,
+    /// The change's own check, under its name in the answer (`node_check`, `store_check`).
+    check: (&'static str, serde_json::Value),
+    check_ms: u64,
+}
+
+/// An installation change's write and apply, the same for each (docs/hive-config-update-v1.md §4,
+/// stage 3c; docs/blob-shared-store-v1.md §5):
+/// - The motherbee's orchestrator writes the next version (SYSTEM_UPDATE category config with a
+///   `write`); its refusals pass through with their codes. Then its Syncthing scans the folder.
+/// - Every hive applies it at once (SYSTEM_UPDATE category config), each asked again while
+///   `sync_pending`, up to the bound, as the pass of the installation's update the change opens.
+///
+/// `ok` when every hive is ok; else `partial`, the version written, naming the hives.
+async fn write_installation_change(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    run: InstallationChangeRun<'_>,
+) -> (u16, String) {
+    let InstallationChangeRun {
+        action,
+        started,
+        hives,
+        motherbee,
+        write,
+        expected_version,
+        check: (check_key, check),
+        check_ms,
+    } = run;
+
+    // The write, by the motherbee's orchestrator, and its Syncthing's scan.
     let write_started = Instant::now();
     let written = send_system_request(
         client,
         &format!("SY.orchestrator@{}", ctx.hive_id),
         "SYSTEM_UPDATE",
         "SYSTEM_UPDATE_RESPONSE",
-        serde_json::json!({
-            "category": "config",
-            "write": {
-                "ai": change.ai,
-                "expected_version": change.expected_version,
-                "replace_hand_edit": change.replace_hand_edit,
-            },
-        }),
+        serde_json::json!({ "category": "config", "write": write }),
         admin_orchestrator_timeout(),
     )
     .await;
@@ -29272,10 +29420,10 @@ async fn handle_set_installation_ai(
             return installation_refusal(
                 action,
                 infer_transport_error_code(&detail),
-                installation_write_unanswered(&detail, change.expected_version),
+                installation_write_unanswered(&detail, expected_version),
                 serde_json::json!({
                     "write_may_still_land": true,
-                    "expected_version": change.expected_version,
+                    "expected_version": expected_version,
                 }),
             );
         }
@@ -29291,10 +29439,10 @@ async fn handle_set_installation_ai(
         .unwrap_or_default()
         .to_string();
     tracing::info!(
+        action,
         version,
         sha256 = %sha256,
-        default_provider = %change.ai.default_provider,
-        "the installation's ai changed: the motherbee wrote its next version"
+        "the installation changed: the motherbee wrote its next version"
     );
     let scan_started = Instant::now();
     scan_installation_folder(client).await;
@@ -29303,8 +29451,9 @@ async fn handle_set_installation_ai(
     // The installation's update (stage 4): the version is its target's file, the motherbee's core
     // its target's core. The apply below is its pass; a hive that does not answer stays pending in
     // it, and the automatic step finishes it once when the hive answers again.
-    let target = installation_update::target_after_write(&motherbee, version, &sha256);
-    let update_id = installation_update::open_for_installation_change(ctx, &motherbee, &target);
+    let target = installation_update::target_after_write(motherbee, version, &sha256);
+    let update_id =
+        installation_update::open_for_installation_change(ctx, motherbee, &target, action);
     if let Err(why) = &update_id {
         tracing::warn!(
             reason = %why,
@@ -29312,16 +29461,17 @@ async fn handle_set_installation_ai(
         );
     }
 
-    // 3. Every hive applies it, at once; each ends by the change's ceiling. With the update open,
+    // Every hive applies it, at once; each ends by the change's ceiling. With the update open,
     // each hive's apply is its pass: the hive claimed while it applies (a task holding it waited
     // for while the apply would keep an update's answer time before the ceiling), so no
     // background read of it is recorded meanwhile (FINDINGS A-205), and its outcome recorded as it
     // ends, with its own times (A-204).
     let apply_started = Instant::now();
+    let what = format!("{action}'s apply");
     let deadline =
         time::Instant::now() + admin_action_timeout(action).saturating_sub(started.elapsed());
     let applies = futures::future::join_all(hives.iter().map(|hive| {
-        let (update_id, target, sha256) = (&update_id, &target, &sha256);
+        let (update_id, target, sha256, what) = (&update_id, &target, &sha256, what.as_str());
         async move {
             let apply = |within: Duration| {
                 apply_installation_version(client, hive, version, sha256, within)
@@ -29335,6 +29485,7 @@ async fn handle_set_installation_ai(
                         target,
                         deadline,
                         admin_action_timeout("update"),
+                        what,
                         apply,
                     )
                     .await
@@ -29412,7 +29563,6 @@ async fn handle_set_installation_ai(
         "previous_sha256": written.get("previous_sha256"),
         "hives": lines,
         "skipped": skipped,
-        "node_check": node_check,
         "timings_ms": {
             "check": check_ms,
             "write": write_ms,
@@ -29425,6 +29575,8 @@ async fn handle_set_installation_ai(
         // it, each hive's core included; why none was opened, when none was.
         "update": update,
     });
+    // The change's own check, under its name (node_check, store_check).
+    payload[check_key] = check;
     let skipped_note = if skipped_names.is_empty() {
         String::new()
     } else {
@@ -29454,6 +29606,395 @@ async fn handle_set_installation_ai(
         pending.join(", ")
     ));
     installation_answer(action, 202, "partial", payload, None)
+}
+
+/// `set_installation_blob_store`'s body (`{store, expected_version, replace_hand_edit?}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstallationBlobStoreChange {
+    store: BlobStore,
+    expected_version: u64,
+    replace_hand_edit: bool,
+}
+
+/// The body. The share is never in it: the motherbee's orchestrator writes the one it holds. A null
+/// field is an absent one, as the executor sends an optional field a plan leaves out. The error is
+/// its code and why.
+fn parse_installation_blob_store_change(
+    params: &serde_json::Value,
+) -> Result<InstallationBlobStoreChange, (&'static str, String)> {
+    let invalid = |detail: &str| ("INVALID_REQUEST", detail.to_string());
+    let fields = params.as_object().ok_or_else(|| {
+        invalid("the body must be an object: {store, expected_version, replace_hand_edit}")
+    })?;
+    if let Some(other) = fields.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "store" | "expected_version" | "replace_hand_edit"
+        )
+    }) {
+        return Err((
+            "INVALID_REQUEST",
+            format!(
+                "set_installation_blob_store takes store, expected_version and replace_hand_edit \
+                 (got {other})"
+            ),
+        ));
+    }
+    let present = |key: &str| fields.get(key).filter(|value| !value.is_null());
+    let named = present("store").and_then(serde_json::Value::as_str);
+    let store = [BlobStore::Shared, BlobStore::Replicated]
+        .into_iter()
+        .find(|store| named == Some(store.as_str()))
+        .ok_or_else(|| {
+            (
+                "INVALID_BLOB_STORE",
+                "store is required: \"shared\" (one NFS share mounted at the blob's root of the \
+                 motherbee and of every worker) or \"replicated\" (each hive its own copy, carried \
+                 by Syncthing)"
+                    .to_string(),
+            )
+        })?;
+    let expected_version = present("expected_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            invalid(
+                "expected_version is required: get_installation's expected_version, the version \
+                 the change was decided on",
+            )
+        })?;
+    let replace_hand_edit = match present("replace_hand_edit") {
+        None => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("replace_hand_edit must be true or false"))?,
+    };
+    Ok(InstallationBlobStoreChange {
+        store,
+        expected_version,
+        replace_hand_edit,
+    })
+}
+
+/// One hive's blob store as its `/versions` tells it (`blob_store`, docs/blob-shared-store-v1.md
+/// §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HiveBlobStore {
+    /// An ingress or an egress: it keeps no blob.
+    NoBlob,
+    /// It keeps the blob: what the kernel lists as mounted at its blob root, its source and its
+    /// file system; None when nothing is mounted there.
+    Keeps(Option<(String, String)>),
+    /// Not read, with why.
+    Unread(String),
+}
+
+/// One hive's snapshot in the motherbee's `/versions` of every hive (`list_versions`).
+fn versions_snapshot_of<'a>(
+    versions: &'a serde_json::Value,
+    hive: &str,
+) -> Option<&'a serde_json::Value> {
+    versions
+        .get("hives")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|snapshot| snapshot.get("hive_id").and_then(serde_json::Value::as_str) == Some(hive))
+}
+
+/// A hive's store, from its snapshot in the motherbee's `/versions` of every hive.
+fn hive_blob_store(snapshot: &serde_json::Value) -> HiveBlobStore {
+    if snapshot.get("status").and_then(serde_json::Value::as_str) == Some("error") {
+        return HiveBlobStore::Unread(
+            snapshot
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("its /versions failed")
+                .to_string(),
+        );
+    }
+    let Some(store) = snapshot.get("blob_store") else {
+        return HiveBlobStore::Unread(
+            "its orchestrator reports no blob store: a release before the shared store".to_string(),
+        );
+    };
+    match store.get("keeps_blob").and_then(serde_json::Value::as_bool) {
+        Some(false) => return HiveBlobStore::NoBlob,
+        Some(true) => {}
+        None => {
+            return HiveBlobStore::Unread(
+                "its blob_store does not say whether it keeps the blob".to_string(),
+            )
+        }
+    }
+    if let Some(error) = store.get("mount_error").and_then(serde_json::Value::as_str) {
+        return HiveBlobStore::Unread(format!("its list of mounts could not be read: {error}"));
+    }
+    let mount = store
+        .get("mount")
+        .filter(|mount| !mount.is_null())
+        .map(|mount| {
+            let text = |key: &str| {
+                mount
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (text("source"), text("fs_type"))
+        });
+    HiveBlobStore::Keeps(mount)
+}
+
+/// The hives' stores, as the change's answer and its refusals show them.
+fn blob_stores_json(hives: &[(String, HiveBlobStore)]) -> serde_json::Value {
+    let mut shown = serde_json::Map::new();
+    for (hive, store) in hives {
+        let line = match store {
+            HiveBlobStore::NoBlob => serde_json::json!({ "keeps_blob": false }),
+            HiveBlobStore::Keeps(None) => serde_json::json!({ "keeps_blob": true, "mount": null }),
+            HiveBlobStore::Keeps(Some((source, fs_type))) => serde_json::json!({
+                "keeps_blob": true,
+                "mount": { "source": source, "fs_type": fs_type },
+            }),
+            HiveBlobStore::Unread(why) => serde_json::json!({ "unread": why }),
+        };
+        shown.insert(hive.clone(), line);
+    }
+    serde_json::Value::Object(shown)
+}
+
+/// Whether a mount is a network share (NFS), as the motherbee's orchestrator tells one
+/// (`motherbee_blob_share` in sy_orchestrator.rs).
+fn mount_is_a_share(fs_type: &str) -> bool {
+    fs_type.starts_with("nfs")
+}
+
+/// What `set_installation_blob_store` checks before any write (docs/blob-shared-store-v1.md §5),
+/// over the hives the change reaches (`hives`, each with its store as read; `motherbee` among
+/// them). A hive not read refuses either store.
+/// - `shared`: the motherbee holds an NFS share at its blob root, and every other hive that keeps
+///   the blob holds the same one, by the same name (compared as text).
+/// - `replicated`: no two hives hold the same NFS share at their blob root, which each one's
+///   Syncthing would then write.
+///
+/// The share, for `shared`; else the refusal: its code, why, and the stores read.
+fn blob_store_change_check(
+    store: BlobStore,
+    motherbee: &str,
+    hives: &[(String, HiveBlobStore)],
+) -> Result<Option<String>, (&'static str, String, serde_json::Value)> {
+    let read = || serde_json::json!({ "hives": blob_stores_json(hives) });
+    let unread: Vec<String> = hives
+        .iter()
+        .filter_map(|(hive, store)| match store {
+            HiveBlobStore::Unread(why) => Some(format!("{hive} ({why})")),
+            _ => None,
+        })
+        .collect();
+    if !unread.is_empty() {
+        return Err((
+            "HIVES_NOT_CHECKED",
+            format!(
+                "where these hives keep the blob could not be read: {}. Nothing was written; \
+                 retry once each answers",
+                unread.join(", ")
+            ),
+            read(),
+        ));
+    }
+    match store {
+        BlobStore::Shared => {
+            let own = hives
+                .iter()
+                .find(|(hive, _)| hive == motherbee)
+                .map(|(_, store)| store);
+            let share = match own {
+                Some(HiveBlobStore::Keeps(Some((source, fs_type))))
+                    if mount_is_a_share(fs_type) =>
+                {
+                    source.clone()
+                }
+                Some(HiveBlobStore::Keeps(Some((source, fs_type)))) => {
+                    return Err((
+                        "BLOB_STORE_NOT_SHARED",
+                        format!(
+                            "the motherbee's blob root holds {source} ({fs_type}), a disk of its \
+                             own and not a network share: mount the NFS share there, and at the \
+                             blob root of every worker, first. Nothing was written"
+                        ),
+                        read(),
+                    ))
+                }
+                _ => {
+                    return Err((
+                        "BLOB_STORE_NOT_MOUNTED",
+                        "nothing is mounted at the motherbee's blob root: mount the NFS share \
+                         there, and at the blob root of every worker, first. Nothing was written"
+                            .to_string(),
+                        read(),
+                    ))
+                }
+            };
+            let without: Vec<String> = hives
+                .iter()
+                .filter(|(hive, _)| hive != motherbee)
+                .filter_map(|(hive, store)| match store {
+                    HiveBlobStore::Keeps(Some((source, _))) if *source == share => None,
+                    HiveBlobStore::Keeps(Some((source, fs_type))) => {
+                        Some(format!("{hive} (its blob root holds {source}, {fs_type})"))
+                    }
+                    HiveBlobStore::Keeps(None) => {
+                        Some(format!("{hive} (nothing is mounted at its blob root)"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !without.is_empty() {
+                return Err((
+                    "BLOB_STORE_NOT_ON_EVERY_HIVE",
+                    format!(
+                        "the motherbee holds the share {share} at its blob root, and these hives \
+                         that keep the blob do not: {}. Mount the same share, by the same name, at \
+                         each one's blob root first. Nothing was written",
+                        without.join(", ")
+                    ),
+                    read(),
+                ));
+            }
+            Ok(Some(share))
+        }
+        BlobStore::Replicated => {
+            let mut holders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for (hive, source) in hives.iter().filter_map(|(hive, store)| match store {
+                HiveBlobStore::Keeps(Some((source, fs_type))) if mount_is_a_share(fs_type) => {
+                    Some((hive, source))
+                }
+                _ => None,
+            }) {
+                holders
+                    .entry(source.as_str())
+                    .or_default()
+                    .push(hive.as_str());
+            }
+            let still: Vec<String> = holders
+                .iter()
+                .filter(|(_, hives)| hives.len() > 1)
+                .map(|(source, hives)| format!("{source} (on {})", hives.join(", ")))
+                .collect();
+            if !still.is_empty() {
+                return Err((
+                    "BLOB_STORE_STILL_SHARED",
+                    format!(
+                        "hives still hold the same share at their blob root: {}. Replicated, each \
+                         one's Syncthing would write that one directory: unmount it on all but one \
+                         first. Nothing was written",
+                        still.join("; ")
+                    ),
+                    read(),
+                ));
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// `set_installation_blob_store` (docs/blob-shared-store-v1.md §5), the operator's alone:
+/// 1. Every hive's `/versions`, read through the motherbee's orchestrator: where each hive the
+///    change reaches keeps the blob (`blob_store_change_check`). A shared store that a hive keeping
+///    the blob does not hold, or a replicated one while two hives hold one share, is refused before
+///    anything is written, naming each hive.
+/// 2. The same write and apply as `set_installation_ai` (`write_installation_change`): the
+///    motherbee's orchestrator writes the next version with the share it holds, and every hive
+///    applies it; one whose store changes restarts its orchestrator after its answer.
+async fn handle_set_installation_blob_store(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    params: &serde_json::Value,
+) -> (u16, String) {
+    let action = "set_installation_blob_store";
+    let started = Instant::now();
+    let change = match parse_installation_blob_store_change(params) {
+        Ok(change) => change,
+        Err((code, detail)) => {
+            return installation_refusal(action, code, detail, serde_json::Value::Null)
+        }
+    };
+    // One explicit run of the installation's update at a time, as set_installation_ai's is.
+    let _run = match ctx.installation_update.start_run(action) {
+        Ok(run) => run,
+        Err(running) => return installation_update::run_under_way(action, &running),
+    };
+    let hives = match installation_update::LiveMesh::of(ctx).hives() {
+        Ok((hives, _)) => hives,
+        Err(why) => return installation_update::registry_unreadable(action, &why),
+    };
+
+    // 1. Where every hive keeps the blob now.
+    let check_started = Instant::now();
+    let versions = match installation_versions(ctx, client, "list_versions").await {
+        Ok(versions) => versions,
+        Err((code, detail)) => {
+            return installation_refusal(
+                action,
+                &code,
+                format!(
+                    "the motherbee's orchestrator did not give every hive's /versions ({detail}): \
+                     nothing was written"
+                ),
+                serde_json::Value::Null,
+            )
+        }
+    };
+    let stores: Vec<(String, HiveBlobStore)> = hives
+        .iter()
+        .map(|hive| {
+            let store = match versions_snapshot_of(&versions, hive) {
+                Some(snapshot) => hive_blob_store(snapshot),
+                None => {
+                    HiveBlobStore::Unread("the motherbee's /versions does not list it".to_string())
+                }
+            };
+            (hive.clone(), store)
+        })
+        .collect();
+    let share = match blob_store_change_check(change.store, &ctx.hive_id, &stores) {
+        Ok(share) => share,
+        Err((code, detail, payload)) => return installation_refusal(action, code, detail, payload),
+    };
+    let motherbee = versions_snapshot_of(&versions, &ctx.hive_id)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let store_check = serde_json::json!({
+        "ran": true,
+        "store": change.store.as_str(),
+        "share": share,
+        "hives": blob_stores_json(&stores),
+        // Workers whose join did not finish: named, not read, never a refusal. One that joins
+        // later waits for its share at its start (docs/blob-shared-store-v1.md §6).
+        "skipped": installation_skipped_hives(&hive_registry(ctx), true, None),
+    });
+    let check_ms = elapsed_ms(check_started);
+
+    // 2. The write and every hive's apply.
+    write_installation_change(
+        ctx,
+        client,
+        InstallationChangeRun {
+            action,
+            started,
+            hives: &hives,
+            motherbee: &motherbee,
+            write: serde_json::json!({
+                "blob": { "store": change.store.as_str() },
+                "expected_version": change.expected_version,
+                "replace_hand_edit": change.replace_hand_edit,
+            }),
+            expected_version: change.expected_version,
+            check: ("store_check", store_check),
+            check_ms,
+        },
+    )
+    .await
 }
 
 async fn handle_hive_sync_hint_command(
@@ -29867,7 +30408,9 @@ fn admin_action_timeout(action: &str) -> Duration {
         // each an orchestrator's answer, then every hive's apply in parallel, sync_pending retried
         // up to the bound and the last answer an update's. Each hive's apply ends by it, and
         // SY.architect waits longer for a plan that runs it (EXECUTOR_INSTALLATION_WAIT_SECS).
-        "set_installation_ai" => {
+        // set_installation_blob_store's is the same sum: every hive's /versions for its check, then
+        // the same write and apply.
+        "set_installation_ai" | "set_installation_blob_store" => {
             let orchestrator =
                 Duration::from_secs(env_timeout_secs("JSR_ADMIN_ORCH_TIMEOUT_SECS").unwrap_or(30));
             2 * orchestrator + installation_apply_bound() + admin_action_timeout("update")
@@ -45837,6 +46380,522 @@ mod tests {
                 installation_update::Standing::OnTarget
             )
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // set_installation_blob_store (docs/blob-shared-store-v1.md §5)
+    // -----------------------------------------------------------------------
+
+    const TEST_BLOB_SHARE: &str = "192.168.8.251:/mnt/array1/fluxbee-shared";
+
+    fn held(source: &str, fs_type: &str) -> HiveBlobStore {
+        HiveBlobStore::Keeps(Some((source.to_string(), fs_type.to_string())))
+    }
+
+    fn blob_stores(hives: &[(&str, HiveBlobStore)]) -> Vec<(String, HiveBlobStore)> {
+        hives
+            .iter()
+            .map(|(hive, store)| (hive.to_string(), store.clone()))
+            .collect()
+    }
+
+    /// The change of where every hive keeps the blob is the operator's, as the change of the ai is:
+    /// an action of the catalog with its route, help and example, mutating and confirmed first,
+    /// one the executor runs and Archi stages, closed to the whole mesh, with the same ceiling.
+    #[test]
+    fn set_installation_blob_store_is_the_operators_and_closed_to_the_mesh() {
+        let action = "set_installation_blob_store";
+        let spec = resolve_internal_action_spec(action).expect(action);
+        assert!(matches!(spec.route, InternalActionRoute::Installation));
+        assert!(!spec.requires_target);
+        let doc = build_admin_action_doc(spec);
+        assert_eq!(doc["read_only"], json!(false));
+        assert_eq!(doc["confirmation_required"], json!(true));
+        assert_eq!(doc["executor_available"], json!(true));
+        assert_eq!(
+            doc["path_patterns"],
+            json!(["PUT /installation/blob-store"])
+        );
+        assert_ne!(doc["summary"], json!("Admin action."));
+        assert_eq!(doc["request_contract"]["body"]["required"], json!(true));
+        assert!(admin_action_example_scmd(action).is_some());
+        assert!(admin_action_request_notes(action).len() >= 5);
+        assert_eq!(
+            admin_methods_allowed_for_path("/installation/blob-store"),
+            vec!["PUT"]
+        );
+        let schema = &doc["executor_contract"]["function_schema"];
+        assert_eq!(schema["required"], json!(["store", "expected_version"]));
+        assert_eq!(schema["properties"]["store"]["type"], json!("string"));
+        assert_eq!(
+            schema["properties"]["replace_hand_edit"]["type"],
+            json!(["boolean", "null"])
+        );
+        // The example parses as the action takes it.
+        assert_eq!(
+            parse_installation_blob_store_change(&admin_action_example_payload(action)),
+            Ok(InstallationBlobStoreChange {
+                store: BlobStore::Shared,
+                expected_version: 1,
+                replace_hand_edit: false,
+            })
+        );
+        let executor_actions: Vec<&str> = executor_visible_action_specs(None)
+            .into_iter()
+            .map(|spec| spec.action)
+            .collect();
+        assert!(executor_actions.contains(&action));
+
+        assert_eq!(mesh_access(action), Some(MeshAccess::Nobody));
+        for caller in [
+            "SY.architect@motherbee",
+            "SY.cloud@motherbee",
+            "SY.admin@motherbee",
+            "SY.orchestrator@worker1",
+            "AI.support@worker1",
+        ] {
+            assert!(
+                mesh_admits(caller, action, None, &json!({})).is_err(),
+                "{caller}"
+            );
+        }
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action));
+        assert_eq!(
+            admin_action_timeout(action),
+            admin_action_timeout("set_installation_ai")
+        );
+        for (code, status) in [
+            ("BLOB_STORE_NOT_MOUNTED", 409),
+            ("BLOB_STORE_NOT_SHARED", 409),
+            ("BLOB_STORE_NOT_ON_EVERY_HIVE", 409),
+            ("BLOB_STORE_STILL_SHARED", 409),
+            (
+                "INVALID_BLOB_STORE",
+                error_code_to_http_status("INVALID_AI_SETTINGS"),
+            ),
+            ("HIVES_NOT_CHECKED", 503),
+        ] {
+            assert_eq!(error_code_to_http_status(code), status, "{code}");
+        }
+    }
+
+    /// The body names a store and never a share: the motherbee's orchestrator writes the one it
+    /// holds.
+    #[test]
+    fn set_installation_blob_store_takes_a_store_and_never_a_share() {
+        let parsed = |body: &Value| parse_installation_blob_store_change(body);
+        assert_eq!(
+            parsed(
+                &json!({"store": "replicated", "expected_version": 4, "replace_hand_edit": true})
+            ),
+            Ok(InstallationBlobStoreChange {
+                store: BlobStore::Replicated,
+                expected_version: 4,
+                replace_hand_edit: true,
+            })
+        );
+        // A null optional field is an absent one, as the executor sends it.
+        assert_eq!(
+            parsed(&json!({"store": "shared", "expected_version": 4, "replace_hand_edit": null})),
+            Ok(InstallationBlobStoreChange {
+                store: BlobStore::Shared,
+                expected_version: 4,
+                replace_hand_edit: false,
+            })
+        );
+        for (body, code) in [
+            (
+                json!({"store": "nfs", "expected_version": 1}),
+                "INVALID_BLOB_STORE",
+            ),
+            (json!({"expected_version": 1}), "INVALID_BLOB_STORE"),
+            (json!({"store": "shared"}), "INVALID_REQUEST"),
+            (
+                json!({"store": "shared", "expected_version": 1, "source": "nas:/x"}),
+                "INVALID_REQUEST",
+            ),
+            (
+                json!({"store": "shared", "expected_version": 1, "replace_hand_edit": "yes"}),
+                "INVALID_REQUEST",
+            ),
+            (json!("shared"), "INVALID_REQUEST"),
+        ] {
+            assert_eq!(parsed(&body).map_err(|(code, _)| code), Err(code), "{body}");
+        }
+    }
+
+    /// A hive's store, from its snapshot in the motherbee's /versions of every hive; one that
+    /// cannot be told is not read, with why.
+    #[test]
+    fn a_hive_s_blob_store_is_read_from_its_versions() {
+        assert_eq!(
+            hive_blob_store(&json!({"hive_id": "ingress1", "blob_store": {"keeps_blob": false}})),
+            HiveBlobStore::NoBlob
+        );
+        assert_eq!(
+            hive_blob_store(&json!({"hive_id": "worker1", "blob_store": {
+                "keeps_blob": true, "path": "/var/lib/fluxbee/blob", "store": "replicated",
+                "source": null, "mount": null,
+            }})),
+            HiveBlobStore::Keeps(None)
+        );
+        assert_eq!(
+            hive_blob_store(&json!({"hive_id": "worker1", "blob_store": {
+                "keeps_blob": true, "mount": {"source": TEST_BLOB_SHARE, "fs_type": "nfs4"},
+            }})),
+            held(TEST_BLOB_SHARE, "nfs4")
+        );
+        for (snapshot, why) in [
+            (
+                json!({"hive_id": "egress1", "status": "error", "message": "UNREACHABLE"}),
+                "UNREACHABLE",
+            ),
+            (json!({"hive_id": "old1", "core": {}}), "a release before"),
+            (
+                json!({"hive_id": "worker1", "blob_store": {
+                    "keeps_blob": true, "mount": null, "mount_error": "mountinfo unreadable",
+                }}),
+                "could not be read: mountinfo unreadable",
+            ),
+            (
+                json!({"hive_id": "worker1", "blob_store": {}}),
+                "does not say",
+            ),
+        ] {
+            match hive_blob_store(&snapshot) {
+                HiveBlobStore::Unread(read) => assert!(read.contains(why), "{read}"),
+                other => panic!("not read: {other:?}"),
+            }
+        }
+    }
+
+    /// A shared store: the motherbee holds an NFS share at its blob root and every other hive that
+    /// keeps the blob holds the same one; each hive that does not is named with what it holds.
+    #[test]
+    fn a_shared_blob_store_needs_the_share_on_every_hive_that_keeps_the_blob() {
+        let check = |hives: &[(&str, HiveBlobStore)]| {
+            blob_store_change_check(BlobStore::Shared, "motherbee", &blob_stores(hives))
+                .map_err(|(code, detail, _)| (code, detail))
+        };
+        assert_eq!(
+            check(&[
+                ("motherbee", held(TEST_BLOB_SHARE, "nfs4")),
+                ("worker1", held(TEST_BLOB_SHARE, "nfs4")),
+                ("ingress1", HiveBlobStore::NoBlob),
+            ]),
+            Ok(Some(TEST_BLOB_SHARE.to_string()))
+        );
+        let none = check(&[
+            ("motherbee", HiveBlobStore::Keeps(None)),
+            ("worker1", held(TEST_BLOB_SHARE, "nfs4")),
+        ])
+        .expect_err("refused");
+        assert_eq!(none.0, "BLOB_STORE_NOT_MOUNTED");
+        let local = check(&[("motherbee", held("/dev/sdb1", "ext4"))]).expect_err("refused");
+        assert_eq!(local.0, "BLOB_STORE_NOT_SHARED");
+        assert!(local.1.contains("/dev/sdb1 (ext4)"), "{}", local.1);
+        let without = check(&[
+            ("motherbee", held(TEST_BLOB_SHARE, "nfs4")),
+            ("worker1", HiveBlobStore::Keeps(None)),
+            ("worker2", held("nas:/other", "nfs")),
+            ("worker3", held(TEST_BLOB_SHARE, "nfs4")),
+            ("egress1", HiveBlobStore::NoBlob),
+        ])
+        .expect_err("refused");
+        assert_eq!(without.0, "BLOB_STORE_NOT_ON_EVERY_HIVE");
+        assert!(
+            without
+                .1
+                .contains("worker1 (nothing is mounted at its blob root)"),
+            "{}",
+            without.1
+        );
+        assert!(
+            without
+                .1
+                .contains("worker2 (its blob root holds nas:/other, nfs)"),
+            "{}",
+            without.1
+        );
+        assert!(!without.1.contains("worker3"), "{}", without.1);
+        assert!(!without.1.contains("egress1"), "{}", without.1);
+        // A hive not read refuses first, whatever the others hold.
+        let unread = check(&[
+            ("motherbee", HiveBlobStore::Keeps(None)),
+            ("worker1", HiveBlobStore::Unread("UNREACHABLE".to_string())),
+        ])
+        .expect_err("refused");
+        assert_eq!(unread.0, "HIVES_NOT_CHECKED");
+        assert!(unread.1.contains("worker1 (UNREACHABLE)"), "{}", unread.1);
+    }
+
+    /// A replicated store is refused while two hives hold one NFS share at their blob root, which
+    /// each one's Syncthing would then write; one hive may keep its blob on it.
+    #[test]
+    fn a_replicated_blob_store_is_refused_while_two_hives_hold_one_share() {
+        let check = |hives: &[(&str, HiveBlobStore)]| {
+            blob_store_change_check(BlobStore::Replicated, "motherbee", &blob_stores(hives))
+                .map_err(|(code, detail, _)| (code, detail))
+        };
+        assert_eq!(
+            check(&[
+                ("motherbee", held(TEST_BLOB_SHARE, "nfs4")),
+                ("worker1", HiveBlobStore::Keeps(None)),
+                ("ingress1", HiveBlobStore::NoBlob),
+            ]),
+            Ok(None)
+        );
+        // A local disk by the same device name on two hives is two disks.
+        assert_eq!(
+            check(&[
+                ("motherbee", held("/dev/sdb1", "ext4")),
+                ("worker1", held("/dev/sdb1", "ext4")),
+            ]),
+            Ok(None)
+        );
+        let still = check(&[
+            ("motherbee", held(TEST_BLOB_SHARE, "nfs4")),
+            ("worker1", held(TEST_BLOB_SHARE, "nfs4")),
+            ("worker2", HiveBlobStore::Keeps(None)),
+        ])
+        .expect_err("refused");
+        assert_eq!(still.0, "BLOB_STORE_STILL_SHARED");
+        assert!(
+            still
+                .1
+                .contains(&format!("{TEST_BLOB_SHARE} (on motherbee, worker1)")),
+            "{}",
+            still.1
+        );
+        let unread = check(&[
+            ("motherbee", HiveBlobStore::Keeps(None)),
+            ("worker1", HiveBlobStore::Unread("UNREACHABLE".to_string())),
+        ])
+        .expect_err("refused");
+        assert_eq!(unread.0, "HIVES_NOT_CHECKED");
+    }
+
+    /// get_installation shows the store the file names and what each hive holds at its blob root.
+    #[test]
+    fn get_installation_shows_the_blob_s_store_and_each_hive_s() {
+        let mut versions = versions_after_a_change();
+        versions["hives"][0]["config"]["blob"] =
+            json!({"store": "shared", "source": TEST_BLOB_SHARE});
+        versions["hives"][0]["blob_store"] = json!({
+            "keeps_blob": true, "path": "/var/lib/fluxbee/blob", "store": "shared",
+            "source": TEST_BLOB_SHARE, "mount": {"source": TEST_BLOB_SHARE, "fs_type": "nfs4"},
+        });
+        versions["hives"][1]["blob_store"] = json!({"keeps_blob": true, "mount": null});
+        let view = installation_view(&versions, "motherbee");
+        assert_eq!(view["motherbee"]["blob"]["store"], json!("shared"));
+        assert_eq!(view["motherbee"]["blob"]["source"], json!(TEST_BLOB_SHARE));
+        assert_eq!(
+            view["hives"]["motherbee"]["blob_store"]["mount"]["fs_type"],
+            json!("nfs4")
+        );
+        assert_eq!(
+            view["hives"]["worker1"]["blob_store"],
+            json!({"keeps_blob": true, "mount": null})
+        );
+        assert!(view["hives"]["egress1"].get("blob_store").is_none());
+        // An installation that never changed it names no blob: replicated.
+        let plain = installation_view(&versions_after_a_change(), "motherbee");
+        assert!(plain["motherbee"].get("blob").is_none());
+    }
+
+    /// Answers one request the change of the blob's store sends, by what it asks: every hive's
+    /// /versions, the write, the scan and each hive's apply. Returns what it was asked.
+    async fn answer_blob_store_change(
+        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
+        every_hive: &Value,
+        write_answer: &Value,
+    ) -> Message {
+        let sent = harness
+            .next_outgoing_within(Duration::from_secs(5))
+            .await
+            .expect("a request of the change");
+        let answer = if sent.meta.msg_type == "admin" {
+            assert_eq!(sent.meta.action.as_deref(), Some("list_versions"));
+            let mut answer = reply_to(&sent, "", every_hive.clone());
+            answer.meta.msg_type = "admin".to_string();
+            answer.meta.msg = None;
+            answer
+        } else {
+            match (sent.meta.msg.as_deref(), sent.payload.get("write")) {
+                (Some("SYSTEM_UPDATE"), Some(_)) => {
+                    reply_to(&sent, "SYSTEM_UPDATE_RESPONSE", write_answer.clone())
+                }
+                (Some("SYSTEM_UPDATE"), None) => reply_to(
+                    &sent,
+                    "SYSTEM_UPDATE_RESPONSE",
+                    json!({
+                        "status": "ok",
+                        "category": "config",
+                        "restarted": ["sy-orchestrator"],
+                        "unchanged": ["sy-cognition", "sy-frontdesk-gov"],
+                    }),
+                ),
+                (Some("SYSTEM_SYNC_HINT"), _) => {
+                    reply_to(&sent, "SYSTEM_SYNC_HINT_RESPONSE", json!({"status": "ok"}))
+                }
+                other => panic!("an unexpected request: {other:?}"),
+            }
+        };
+        harness.inject(answer).await.unwrap();
+        sent
+    }
+
+    /// The change: every hive's /versions read, the store checked, the write to the motherbee's
+    /// orchestrator with the store alone, its scan, and the apply on every hive, as the pass of
+    /// the installation's update it opens under its own name.
+    #[tokio::test]
+    async fn set_installation_blob_store_checks_every_hive_then_writes_and_applies() {
+        let (ctx, mut harness) = opa_test_admin("installation-blob-store");
+        let every_hive = json!({"status": "ok", "hives": [{
+            "hive_id": "motherbee",
+            "role": "motherbee",
+            "core": {"status": "ok", "manifest_hash": "abc", "components": {
+                "sy-admin": {"service": "sy-admin", "version": "0.1.123", "build_id": "1", "sha256": "x"},
+            }},
+            "config": versions_after_a_change()["hives"][0]["config"].clone(),
+            "blob_store": {
+                "keeps_blob": true, "path": "/var/lib/fluxbee/blob", "store": "replicated",
+                "source": null, "mount": {"source": TEST_BLOB_SHARE, "fs_type": "nfs4"},
+            },
+        }]});
+        let written = json!({
+            "status": "ok",
+            "version": 3,
+            "sha256": "ccc",
+            "previous_version": 2,
+            "previous_sha256": "bbb",
+        });
+        let run = dispatch_internal_admin_command(
+            &ctx,
+            &ctx.rpc,
+            "set_installation_blob_store",
+            None,
+            json!({"store": "shared", "expected_version": 2}),
+            AdminOrigin::Http,
+        );
+        let drive = async {
+            let mut asked = Vec::new();
+            for _ in 0..4 {
+                asked.push(answer_blob_store_change(&mut harness, &every_hive, &written).await);
+            }
+            asked
+        };
+        let (ran, asked) = tokio::join!(run, drive);
+        let ran = ran.expect("answered");
+        assert_eq!(ran.http_status, 200, "{}", ran.envelope);
+        assert_eq!(ran.envelope["status"], json!("ok"));
+        let payload = &ran.envelope["payload"];
+        assert_eq!(payload["version"], json!(3));
+        assert_eq!(payload["store_check"]["ran"], json!(true));
+        assert_eq!(payload["store_check"]["store"], json!("shared"));
+        assert_eq!(payload["store_check"]["share"], json!(TEST_BLOB_SHARE));
+        assert_eq!(
+            payload["store_check"]["hives"]["motherbee"]["mount"]["fs_type"],
+            json!("nfs4")
+        );
+        assert!(payload.get("node_check").is_none());
+        assert_eq!(payload["hives"]["motherbee"]["status"], json!("ok"));
+        assert_eq!(
+            payload["hives"]["motherbee"]["restarted"],
+            json!(["sy-orchestrator"])
+        );
+        for timing in ["check", "write", "scan", "apply", "total"] {
+            assert!(payload["timings_ms"][timing].is_u64(), "{timing}");
+        }
+
+        // The write names the store alone: the share is the motherbee's orchestrator's to write.
+        let write = &asked[1];
+        assert_eq!(dst_of(write), json!("SY.orchestrator@motherbee"));
+        assert_eq!(write.payload["category"], json!("config"));
+        assert_eq!(
+            write.payload["write"],
+            json!({"blob": {"store": "shared"}, "expected_version": 2, "replace_hand_edit": false})
+        );
+        assert_eq!(
+            asked[2].payload["folder_id"],
+            json!("fluxbee-dist-installation")
+        );
+        assert_eq!(
+            asked[3].payload,
+            json!({"category": "config", "manifest_version": 3, "manifest_hash": "ccc"})
+        );
+        // The change is the operator's: the audit log keeps it.
+        let logged = read_recent_admin_commands(
+            &ctx.state_dir,
+            &AdminCommandLogQuery {
+                limit: 10,
+                action: Some("set_installation_blob_store".to_string()),
+                ..AdminCommandLogQuery::default()
+            },
+        )
+        .rows;
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        // The installation's update it opened carries its name, and is done.
+        assert_eq!(payload["update"]["state"], json!("done"));
+        let done = ctx
+            .installation_update
+            .read(|file| file.closed.first().cloned())
+            .expect("the update, closed");
+        assert_eq!(done.origin, "set_installation_blob_store");
+        assert_eq!(
+            done.target.config,
+            Some(installation_update::ConfigTarget {
+                version: 3,
+                sha256: "ccc".to_string()
+            })
+        );
+    }
+
+    /// A shared store that a worker does not hold is refused before anything is written, naming
+    /// the worker and what it holds.
+    #[tokio::test]
+    async fn set_installation_blob_store_refuses_a_share_a_worker_does_not_hold() {
+        let (ctx, mut harness) = opa_test_admin("installation-blob-store-refused");
+        let registry = ctx.state_dir.parent().expect("root").join("hives");
+        fs::create_dir_all(registry.join("worker1")).expect("registry");
+        fs::write(
+            registry.join("worker1").join("info.yaml"),
+            "hive_id: worker1\nrole: worker\nstatus: connected\n",
+        )
+        .expect("worker1");
+        let every_hive = json!({"status": "ok", "hives": [
+            {"hive_id": "motherbee", "blob_store": {
+                "keeps_blob": true, "mount": {"source": TEST_BLOB_SHARE, "fs_type": "nfs4"},
+            }},
+            {"hive_id": "worker1", "blob_store": {"keeps_blob": true, "mount": null}},
+        ]});
+        let run = handle_set_installation_blob_store(
+            &ctx,
+            &ctx.rpc,
+            &json!({"store": "shared", "expected_version": 2}),
+        );
+        let no_write = Value::Null;
+        let answer = answer_blob_store_change(&mut harness, &every_hive, &no_write);
+        let ((status, body), _) = tokio::join!(run, answer);
+        assert_eq!(status, 409, "{body}");
+        let body: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(body["error_code"], json!("BLOB_STORE_NOT_ON_EVERY_HIVE"));
+        assert!(
+            body["error_detail"].as_str().is_some_and(
+                |detail| detail.contains("worker1 (nothing is mounted at its blob root)")
+            ),
+            "{body}"
+        );
+        assert_eq!(
+            body["payload"]["hives"]["worker1"],
+            json!({"keeps_blob": true, "mount": null})
+        );
+        // Nothing was written, and no run is left under way.
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+        assert!(ctx.installation_update.start_run("http").is_ok());
     }
 
     /// Stage 4: a hive that does not answer the change stays pending in the update it opened, its

@@ -497,7 +497,8 @@ pub(crate) struct UpdateRecord {
     pub(crate) opened_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) closed_at_ms: Option<u64>,
-    /// Who opened it: `http` (loopback), `executor` (a confirmed plan), `set_installation_ai`.
+    /// Who opened it: `http` (loopback), `executor` (a confirmed plan), or the installation's change
+    /// that wrote its target (`set_installation_ai`, `set_installation_blob_store`).
     pub(crate) origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
@@ -3282,7 +3283,8 @@ pub(crate) fn record_config_applied(
     }
 }
 
-/// What `set_installation_ai`'s apply did with one hive of the update it opened.
+/// What an installation change's apply (`set_installation_ai`, `set_installation_blob_store`) did
+/// with one hive of the update it opened.
 #[derive(Debug)]
 pub(crate) enum ChangeApply {
     /// Applied, whatever it answered, and recorded: its apply and how long it took.
@@ -3292,8 +3294,9 @@ pub(crate) enum ChangeApply {
     LeftToTask(String),
 }
 
-/// One hive's apply of `set_installation_ai`'s version, the pass of the update the change opened:
-/// the hive claimed ([`claim_for_run`]), so no background read of it is recorded while it applies
+/// One hive's apply of an installation change's version, the pass of the update the change opened:
+/// the hive claimed ([`claim_for_run`], as `what`: the change's name and "'s apply"), so no
+/// background read of it is recorded while it applies
 /// (FINDINGS A-205); the version applied (`apply`, given the time left before `deadline`, the
 /// change's ceiling); and its outcome recorded as it ends, with its own start and end (A-204),
 /// before the claim is released. A task holding the hive, reading it or acting on it, is waited
@@ -3309,6 +3312,7 @@ pub(crate) async fn apply_change_on_hive<F, Fut>(
     target: &Target,
     deadline: tokio::time::Instant,
     call: Duration,
+    what: &str,
     apply: F,
 ) -> ChangeApply
 where
@@ -3318,15 +3322,7 @@ where
     let wait_until = deadline
         .checked_sub(call.max(Duration::from_secs(10)))
         .unwrap_or_else(tokio::time::Instant::now);
-    let Some(_claim) = claim_for_run(
-        updates,
-        hive,
-        "set_installation_ai's apply",
-        id,
-        WaitFor::Anyone,
-        wait_until,
-    )
-    .await
+    let Some(_claim) = claim_for_run(updates, hive, what, id, WaitFor::Anyone, wait_until).await
     else {
         return ChangeApply::LeftToTask(left_to_holder(updates, id, hive));
     };
@@ -4638,8 +4634,9 @@ pub(crate) fn handle_get_installation_update(ctx: &AdminContext, params: &Value)
     }
 }
 
-/// `set_installation_ai`'s update (§4, step 3): the target its write made, opened (a run with
-/// another target), with the motherbee's core on it, the reference. Its explicit pass is the
+/// An installation change's update (§4, step 3): the target its write made, opened by the change
+/// (`opened_by`: `set_installation_ai`, `set_installation_blob_store`; a run with another target),
+/// with the motherbee's core on it, the reference. Its explicit pass is the
 /// stage 3c apply, each hive applied and recorded by [`apply_change_on_hive`]; once that apply
 /// ended, the caller wakes the background task, which reads the other hives' cores (before, it
 /// would read the hives the apply is about to claim). Its id; why none was opened, when the hive
@@ -4648,6 +4645,7 @@ pub(crate) fn open_for_installation_change(
     ctx: &AdminContext,
     motherbee: &Value,
     target: &Target,
+    opened_by: &str,
 ) -> Result<String, String> {
     if motherbee_rolled_back(motherbee) {
         return Err(
@@ -4660,7 +4658,7 @@ pub(crate) fn open_for_installation_change(
     let (hives, skipped) = LiveMesh::of(ctx).hives()?;
     let now = now_epoch_ms();
     let (id, opening) = updates.change(|file| {
-        let opened = file.open_or_resume(target, "set_installation_ai", None, now);
+        let opened = file.open_or_resume(target, opened_by, None, now);
         file.refresh_hives(&opened.0, &hives, skipped);
         opened
     });
@@ -4669,12 +4667,14 @@ pub(crate) fn open_for_installation_change(
             update = %id,
             superseded = %previous,
             target = %target.describe(),
-            "installation update: opened by set_installation_ai, the open one superseded"
+            opened_by,
+            "installation update: opened by an installation change, the open one superseded"
         ),
         _ => tracing::info!(
             update = %id,
             target = %target.describe(),
-            "installation update: opened by set_installation_ai"
+            opened_by,
+            "installation update: opened by an installation change"
         ),
     }
     updates.note_run_update(&id);

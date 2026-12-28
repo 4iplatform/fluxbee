@@ -2968,6 +2968,7 @@ async fn the_change_s_apply_holds_each_hive_it_applies() {
         &the_target,
         deadline,
         call,
+        "set_installation_ai's apply",
         move |_within| async move {
             recheck(
                 updates_ref,
@@ -3029,6 +3030,7 @@ async fn the_change_s_apply_holds_each_hive_it_applies() {
             &the_target,
             deadline,
             call,
+            "set_installation_ai's apply",
             move |within| async move {
                 assert!(let_go_ref.load(Ordering::SeqCst), "{hive}: it let go first");
                 assert!(within >= Duration::from_secs(10), "{hive}: {within:?}");
@@ -3069,6 +3071,7 @@ async fn the_change_s_apply_holds_each_hive_it_applies() {
                 &the_target,
                 ceiling,
                 call,
+                "set_installation_ai's apply",
                 move |_within| async move {
                     unreachable!("nothing is sent to a hive another task holds")
                 },
@@ -3237,6 +3240,7 @@ async fn the_change_records_each_hive_s_own_time() {
             &the_target,
             deadline,
             quick().update_call,
+            "set_installation_ai's apply",
             taking(Duration::from_millis(10)),
         ),
         apply_change_on_hive(
@@ -3246,6 +3250,7 @@ async fn the_change_records_each_hive_s_own_time() {
             &the_target,
             deadline,
             quick().update_call,
+            "set_installation_ai's apply",
             taking(Duration::from_millis(300)),
         ),
     );

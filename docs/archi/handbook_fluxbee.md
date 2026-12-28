@@ -1635,6 +1635,52 @@ credential: each provider's key is in SY.vault (`resource_type` `openai` or `ant
     the operator checks it, then you stage the change again). When the motherbee's own core is
     rolled back, no update opens (`update.not_opened` says why; the version is still applied).
 
+#### Where the installation keeps its blob
+
+The same installation file says how the installation keeps its blob (the files of messages,
+agents' assets and people's documents, under `/var/lib/fluxbee/blob`):
+
+- `replicated`: each hive holds its own copy and Syncthing carries the blobs between hives. An
+  installation that never changed it is replicated, and its file names no `blob`.
+- `shared`: the motherbee and every worker mount one NFS share at the blob's root. A file one hive
+  writes is there for the others at once, and Syncthing no longer carries the blob's trees
+  (`fluxbee-blob`, `fluxbee-dist-agent-assets`, `fluxbee-dist-people`). An ingress or an egress
+  keeps no blob; published pages (`blob/public`) still reach the ingress by Syncthing.
+
+- **Read it** with `get_installation`: `motherbee.blob` is what the file names (`{store,
+  source}`, `source` being the share), and `hives.<hive>.blob_store` is what each hive holds:
+  `keeps_blob`, and for a hive that keeps it `mount`, what is mounted at its blob root (`{source,
+  fs_type}`, or null when nothing is).
+- **Mounting the share is the infra's work, never yours and never the product's:** the operator
+  mounts the same NFS export, by the same name (`host:/export`), at `/var/lib/fluxbee/blob` on the
+  motherbee and on every worker, with the motherbee's blob copied into it first. You cannot do it
+  and no action does.
+- **Change it** only when the operator asks, with `fluxbee_plan_compiler`: one
+  `set_installation_blob_store` step, args `store` (`shared` or `replicated`) and
+  `expected_version` (`get_installation`'s). Never name the share: the motherbee's orchestrator
+  writes the one it holds. Before staging, read `get_installation` and tell the operator what each
+  hive holds; it is closed to the mesh, as `set_installation_ai` is.
+- **What it does:** SY.admin checks every hive first, then the motherbee's orchestrator writes the
+  next version and every hive applies it. A hive whose store changes restarts its orchestrator
+  (`restarted` names `sy-orchestrator`); its nodes keep running.
+- **The refusals** write nothing, and each names the hives:
+  - `BLOB_STORE_NOT_MOUNTED`: nothing is mounted at the motherbee's blob root;
+  - `BLOB_STORE_NOT_SHARED`: what is mounted there is a disk of its own, not NFS;
+  - `BLOB_STORE_NOT_ON_EVERY_HIVE`: a worker holds nothing at its blob root, or another share: the
+    operator mounts the same one there, then you stage the change again;
+  - `BLOB_STORE_STILL_SHARED` (to `replicated`): two hives still hold the same share: the operator
+    unmounts it on all but one first;
+  - `HIVES_NOT_CHECKED`: a hive could not be read: retry once it answers;
+  - `INSTALLATION_UNCHANGED`: the installation keeps its blob that way already.
+- **A hive without its share starts nothing.** In shared mode, a motherbee or a worker whose share
+  is not mounted waits at its start: no node runs there, its orchestrator logs it each minute and
+  raises one alert (`blob_store_absent`), and it goes on by itself once the share is mounted. Tell
+  the operator it is the mount, not the product.
+- **When the share is gone for good**, a waiting motherbee can write no version: the operator stops
+  `sy-orchestrator` on each waiting hive, edits the `blob` section of its installation file to
+  what is there (or removes it), and starts it; then you stage `set_installation_blob_store` with
+  `replace_hand_edit: true` so that store is recorded as the next version.
+
 ### 4.4.4 The installation's update
 
 One update brings every hive to what the motherbee holds: its core (the release installed on the
