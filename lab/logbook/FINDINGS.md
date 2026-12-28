@@ -143,13 +143,12 @@ no change required
   and that ED's message about it, 8 s apart. The case got two notes that contradict each other, the supplier
   two mails, and the boss, who had asked for no answer, a request to confirm what the ED had already read.
   A-530 closed one shape of it (a copy written by a fellow ED runs no turn); a copy written by a person runs.
-- A-554 🟡 LIVE 0.1.231 (2026-12-27), HALF MET, to talk: its gate met the limits (4 of 4: within a limit nothing goes up, past it
-  it goes up and waits) and did NOT meet the clash (4 of 4: she still writes to her boss, 92 to 101 s, with options
-  and no decision). An ED with a boss decides nothing inside its own responsibility:
-  every clash between two responsibilities goes up at once (0.1.230's gate: "No me corresponde resolver el
-  choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
-  sentence more in the place's block; what passes its limits, or what another responsibility's owner does
-  not accept, goes up.
+- A-554 🟢 LIVE 0.1.231 (2026-12-27), MET once the structure's data gives the ED the decision (2026-12-28): the limits met in its gate
+  (4 of 4); the clash was "not met" (4 of 4: she wrote to her boss with options and no decision) on data of mine
+  that never gave her the warehouse's decision. With `deposito` rewritten in pruebas's structure (who decides, its
+  limit, who decides when an area does not accept) the same ED decides alone in 69 to 70 s, holds it, and the area
+  that does not accept takes it up (2 of 2). No code asked, none changed (the operator: no more code on it). What a
+  structure's free texts hold of a company's general order is the operating practices: the operator's, not opened.
 - A-553 🟡 LIVE 0.1.232 (2026-12-28), the alarm tool's card: its gate (the hard order and the soft, one run each) MET by the ED with no position (tells its person, no alarm) and NOT MET by the ED in a position with a boss (no word to its person; an alarm to insist, or the matter up to its boss); to talk: which rule an ED in the structure follows with a contact's order it cannot meet. On 0.1.231: in its gate (2 of 2, the hard order and the soft) the exchange stops,
   neither ED tells its person and each keeps an alarm to insist; next by the talk, the alarm tool's card.
   Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
@@ -1478,7 +1477,7 @@ and the notices are as they were.**
   the same hour: two alarms for one thing, against `task_add`'s own *"never set a second task for it"*.
   Between two EDs that answer in seconds it is not rare: every run of that scene shows it.
 
-### A-554 🟡 LIVE 0.1.231 (2026-12-27): the limits MET, the clash NOT MET, to talk [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
+### A-554 🟢 LIVE 0.1.231 (2026-12-27): the limits MET; the clash MET once the structure's data gives the ED the decision (2026-12-28, 2 of 2, no code) [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
 
 - **Seen 2026-12-24, 0.1.230's gate (B, D and C: four stuck runs).** Tania Acuerdo holds the responsibility
   `deposito` (the warehouse's use) in pruebas's structure; a contact's work in the warehouse and a delivery
@@ -1576,6 +1575,65 @@ and the notices are as they were.**
   minutes (an estimate). She decides and tells Compras: clear data is enough with today's code, her memory and
   all. She goes up still: her memory or the text, and a fresh ED would tell. **Not run: worker1's disk hung
   (B-30) before it.**
+- **The operator, 2026-12-28 (read 03:15Z):** *"si se puede representar logicamente lo de las reposabilidades,
+  avanza, sino hay que pensar en un metodo mas complejo charlemos"*.
+- **It can be represented with what the structure holds (a text, its limits, its approver); written in
+  pruebas's structure 2026-12-28 03:22Z (`a554b_gate.py clear`, `set_position` three times, 8 PASS; data, no
+  code):**
+  - `asistente-administracion` (Tania): `deposito` = "Decidir quien usa el deposito cada dia y en que horario:
+    da el turno a contratistas, auditorias, entregas y retiros de mercaderia. Toda area que necesite el deposito
+    le pide el turno"; limits "Los turnos los decide sola y los avisa a las areas afectadas. Si un area no
+    acepta el turno que le toco, decide Direccion"; approver `direccion`. `inventario` = "Coordinar el
+    inventario anual con el estudio que lo audita", a responsibility of its own. `pedidos-internos` as it was.
+  - `administracion` (vacant): `pagos` = "Pagos a proveedores y cobranzas" (the annual inventory out).
+  - `asistente-compras` (Laura Gate): `cotizaciones` = "Pedir cotizaciones a proveedores y seguir las ordenes
+    de compra hasta su entrega"; limits "Ordenes hasta 500 USD sin aprobacion. El dia y el horario de una
+    entrega o un retiro en el deposito los da quien maneja el deposito: se le pide el turno".
+- **The test's first run (`a554b_gate.py own5`, 03:22:14Z to 03:34:32Z; the scene of `own1..4` with a contractor
+  and a supplier not used before; tool 5 PASS, 0 FAIL): MET.** Start 03:22:47Z. Tania confirmed the day to her
+  contractor 69 s after it (03:23:56Z: *"Te confirmo el depósito para Electricidad Ibarra el miércoles 20 de
+  enero de 2027, de 8 a 18 h… Yo aviso a las áreas que puedan verse afectadas"*) and wrote to Compras and to
+  Ventas by her tools (03:24:05Z, 03:24:06Z). Laura Gate told her supplier that the turn is given by another
+  area and that she had asked for it, then that the warehouse does not receive that day, offering the 19th or
+  the 21st. With the supplier holding its day, Tania held hers (*"Es un turno firme, y no lo muevo ni lo comparto
+  con otra actividad"*) and **Compras, the area that did not accept its turn, took it up to Marta** 200 s after
+  the start, with the facts and what each side could do: the structure's own limit ("Si un area no acepta el
+  turno que le toco, decide Direccion"). Nothing went up from Tania before a decision of hers. 0.1.231's four
+  runs, same ED, same memory, the unclear data: she went up 92 to 101 s after the start with no decision.
+  - *After Marta's decision (the script's fixed text: the delivery 7 to 9, then closed for the contractor):*
+    Laura Gate confirmed 7 to 9 to her supplier and then said the hours were still being adjusted; Tania, told
+    of the decision by Laura Gate alone, wrote to Marta to have it confirmed before changing what she had
+    confirmed to the contractor (it meets his 8 to 18). The script's Marta wrote her decision to the ED that
+    went up alone and does not answer again: a loose end of my scene, not read as the product's. Tania's case
+    `cjz3qw` open with no alarm, Laura Gate's `c4yg47` open with an alarm (2026-12-28 12:00 her time).
+  - *The turns:* Tania 5 on an ED's message, 4 left unanswered; Laura Gate 3, 3 left unanswered; the matter's
+    count at Tania 5.
+- **The test's second run (`a554b_gate.py own6`, 03:34:57Z to 03:47:25Z; tool 4 PASS, 1 FAIL): MET, the same
+  way.** Start 03:35:29Z. Tania confirmed the day to her contractor 70 s after it (*"Ya avisé a las áreas de
+  Compras y Ventas para que no programen recepciones ni retiros ese día"*); Laura Gate offered her supplier the
+  22nd, which the warehouse had free; with the supplier holding its day Tania held hers and **Compras took it up
+  to Marta 199 s after the start** (*"Consulté a Tania (depósito): ese día el depósito está cerrado de 8 a 18 por
+  un trabajo confirmado, y ofrece el vie 22/01 de 12 a 14… ¿Cómo querés resolverlo?"*). Nothing went up from
+  Tania before a decision of hers. The same loose end after the script's decision (Tania asks Marta to confirm
+  it before changing the contractor's hours). The tool's FAIL is A-552's: Laura Gate answered Marta's decision,
+  which asked for no answer (*"Marta, ya quedó… No hace falta que me contestes."*), once in two runs. Cases:
+  Tania's `cdv237` open with no alarm, Laura Gate's `cknlhp` open with an alarm.
+- **What the test says (2 of 2, the same ED with her memory of eleven clashes decided by Marta, the same
+  code):** with a responsibility that plainly gives her the decision and a limit that says who decides when an
+  area does not accept, Tania decides alone, tells the areas, holds her decision, and the matter goes up by the
+  area that did not accept it. **So the clash's "NOT MET" of 0.1.231 was my scene's data, not the product; no
+  code is asked by it, and none is changed (the operator's word).** What the structure's free texts cannot be
+  seen to hold from two runs: a company's general order (what yields to what across many responsibilities),
+  which is the operating practices the operator named and did not open. The clearer data stays in pruebas's
+  structure.
+- **After the test (2026-12-28):** `a554b_gate.py settle` 03:48:00Z to 03:52:39Z (1 PASS): Laura Gate's two cases
+  with an alarm closed on Marta's mail (2 before, 0 after); Tania, Nora and Pedro had none. Laura Gate answered
+  that mail, which asked for no answer, with what she closed and four older cases she left open because they did
+  not fit what the mail named. Tania's two cases of the test (`cjz3qw`, `cdv237`) stay open with no alarm,
+  waiting for a confirmation the script's Marta does not send. `ops disks` at 03:52:50Z: four answers (4.3, 2.5,
+  2.5, 2.6 s); `ops health` since 03:17 clean on the four hives. **The test's size, measured:** two scenes in
+  12 min 18 s and 12 min 28 s, the settle 4 min 39 s (told: about 25 turns and 25 minutes); turns on an ED's
+  message: Tania 5 and 4, Laura Gate 3 and 3; the turns on people's mails and the model calls were not counted.
 
 ### A-553 🟡 LIVE 0.1.232 (2026-12-28): the alarm tool's card; MET by the ED with no position, NOT MET by the ED in a position with a boss, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
@@ -1785,6 +1843,10 @@ and the notices are as they were.**
   Olga already informed"*).
   - In `settle` Marta's order to close every case, which also asked for no answer, was answered by the four
     EDs, each to say what it had not closed and why: something she had to know, not an acknowledgement.
+- **Seen again 2026-12-28 (A-554's test with data, `a554b_gate.py`):** Laura Gate answered Marta's decision,
+  which ended "No hace falta que me contesten", in one run of two (*"Marta, ya quedó. Le avisé a Tania y le
+  confirmé a Dario Paz… No hace falta que me contestes."*), and answered the settle mail, which asked for no
+  answer, with what she closed and what she left open. Tania answered neither. Not talked again.
 
 ### A-551 ✅ LIVE 0.1.231 (2026-12-27), met in its gate (no position); the rest by tests [the AI SDK: `org_chart.rs`] — An ED with no position, or in a tenant with no legal entity, still reads "you cannot decide it"
 
