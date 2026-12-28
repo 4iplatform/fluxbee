@@ -139,7 +139,7 @@ no change required
   idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
   shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
   (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
-- A-558 🟡 IN PROGRESS, stages 1 and 2 written on `coa/a558-blob-shared-store` (stage 1 `f393d81d`, CI green; stage 2 `5880ca4a`, CI to read); not installed, not gated (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
+- A-558 🟡 IN PROGRESS, stages 1 and 2 written on `coa/a558-blob-shared-store`, CI green on its head `e2325a1c`; not installed, not gated: the release and its gate are next, on the operator's word (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
   funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
   in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
   must give (the mount); the first decision put: where the mode is chosen. Nothing built.
@@ -1465,7 +1465,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the switch, the mount guard and the NAS), then this item as its own design once the NAS holds, starting with whether
   the nodes' programs run from the NAS or from a local copy.
 
-### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch (stage 1 `f393d81d` CI green; stage 2 `5880ca4a` CI to read); not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch, CI green on its head `e2325a1c`; not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
@@ -1597,6 +1597,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - docs: the design doc (§5 as built, §8's window between the mounts and the change, §10), SY.admin's and
     Archi's node docs, the handbook's §4.4.3 ("Where the installation keeps its blob"), the control-path line.
   - The handbook's text holds §6's way out by hand, which is still to confirm with the operator.
+- **CI (2026-12-28):** `5880ca4a` red in `rust-tests` at the Clippy step (one `E0716` in a new sy_admin test, a
+  `json!` temporary borrowed by a future); fixed by a new commit, `e2325a1c`; on it `admin-catalog-guard`,
+  `posture-guards`, `router-dispatcher-guards` and `rust-tests` (5.9 min) all passed, read at 20:04Z.
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
 **Named 2026-12-28 by the operator, at the end of the talk on what the gates of 0.1.230 to 0.1.232 left open.
