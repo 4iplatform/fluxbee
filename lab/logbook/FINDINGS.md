@@ -1425,6 +1425,33 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-560 🟡 PENDING, to talk with the operator (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+
+- **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
+  uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
+- **Why, in the code:** the motherbee's user is made by the .deb (`packaging/deb-postinst`:
+  `adduser --system --group`), a spoke's by the orchestrator's bootstrap
+  (`src/bin/sy_orchestrator.rs`: `useradd --system --user-group`). Each takes the next free
+  system number of its own machine.
+- **Why it matters only now:** the blob SDK writes files 0640 and directories 0750
+  (`crates/fluxbee_sdk/src/blob/safe_fs.rs`, `blob/mod.rs`): owner and group, nothing for others.
+  Over NFS (`sec=sys`) an owner travels as its number. A file `fluxbee` wrote on worker1
+  (999:988) is no one's on the motherbee, and the motherbee's `fluxbee` (110:114) cannot open it;
+  the same the other way. With Syncthing each hive holds its own copy under its own numbers, so
+  it never showed.
+- **What is in the blob today (same read):** motherbee 32 MB, 225 files, owners at two levels
+  `fluxbee:fluxbee`, `root:fluxbee`, `root:root`; worker1 32 MB, 220 files, nearly all
+  `fluxbee:fluxbee`. The blob's root is `root:fluxbee` 750 on both.
+- **Also needed of the export:** root not squashed (root writes there too): not read yet (§11 of
+  docs/blob-shared-store-v1.md).
+- **Ways (nothing decided):** (a) one fixed uid and gid for `fluxbee`, the same in the .deb and in
+  the bootstrap, and on a hive that already has the user a one-time explicit step (nodes stopped,
+  the numbers changed, what the old numbers own re-owned, nodes started); (b) blob files readable
+  by others: every local user of a hive reads every blob, not proposed; (c) the export maps every
+  client to one user: the NAS's side, and it breaks the modes the SDK sets, not proposed.
+- **A-558's gate cannot pass before this is settled:** its core step (written on the worker, read
+  on the motherbee) fails on the owner.
+
 ### A-559 🟡 TO TALK with the operator [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
 
 - **Asked (the operator, 2026-12-28):** "revisa que significa mudar todo lo compartido a NFS, porque la idea es
