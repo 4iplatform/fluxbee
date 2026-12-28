@@ -16422,6 +16422,12 @@ router reviews.
   disk moved to `local-lvm` without deleting the source, the cloud-init drive removed and added on
   `local-lvm`, started and read, then the old disk removed); the move is theirs in the window
   (`pve.py` has no disk move).
+- **2026-12-28 22:31Z: the operator doubts version 3 brought the storage back, and a fact is on their
+  side: VM 104 answered after the test, on the same NAS through the same five minutes, while the four
+  hive VMs did not** (as before: the disk works for some machines and not for others). The move of
+  the system disks does not hang on that question. The four hung VMs were hard-stopped on their word;
+  the deletion of VM 102's snapshot `pre-0-1-232` then FAILED (`qemu-img snapshot -d … exit code 1`),
+  and everything stopped there: its reason is in the task's output, the operator's to read.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
