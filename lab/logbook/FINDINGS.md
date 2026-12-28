@@ -1527,6 +1527,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   which no longer applies. Plan, with this item's release: the seven keys out of the four files (a script through `ops
   run` at the deploy, on the operator's word, key names shown only), and the constant with its report deleted from the
   code.
+- **Two steps, decided (the operator, 2026-12-28, written 17:30Z):** "si, vamos en dos pasos, arrancá con el blob".
+  This item is step 1; A-559 is step 2.
+- **The design, from the code: `docs/blob-shared-store-v1.md`.** The size is larger than first said ("one binary"):
+  with the mode in the installation file it is three pieces, the AI SDK's installation module (a `blob` section),
+  sy-orchestrator (the mode read at the start, the check from `/proc/self/mountinfo`, the three folders out of
+  Syncthing's config, the owners set by the motherbee alone, the hint, the write and the apply) and sy-admin
+  (`set_installation_blob_store` through Archi, refusing before any write when a hive's store is not the motherbee's).
+  Read on the way: the write takes `ai` whole today (`parse_installation_write`); a config update restarts the AI
+  readers and records what it applied (`apply_config_update_local`, `ConfigAppliedRecord`);
+  `schedule_orchestrator_self_restart` exists; the egress is already the case of "blob not replicated, dist
+  replicated"; agent assets are written when made and never again at a start (`store_prepared_agent_asset`), so the
+  transition must carry `agent-assets/` and `people/` into the share.
+- **Put to the operator (written 17:30Z):** what a hive does when the mode is shared and its store is not there at its
+  start: (a) it starts none of its nodes, alerts, and goes on when the store is there, proposed (on the motherbee: no
+  SY.admin and no Archi until the mount is back); (b) it starts all the same and blobs land on the local disk unseen;
+  (c) writes fail in every SDK, not in this step. Nothing built.
 
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
