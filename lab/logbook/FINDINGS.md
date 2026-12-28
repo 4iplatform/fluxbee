@@ -16256,6 +16256,16 @@ router reviews.
   else touched. Not known: since when (the NAS restarted for its firmware with the VMs running, which was warned at 16:19Z; whether they dropped then or later
   was not read); the state of VMs 104, 300, 301 and 110, which this check does not cover. Put to the operator: the hard stop and start of the three, on their
   word.
+- **2026-12-28 17:46Z to 17:55Z, the operator resets the NAS's hardware; after it the four hive VMs do not answer.** The operator did not approve the hard
+  stop and start of the three: they reset the NAS's hardware first and asked for a ping to tell a network cut from the NAS. The tool
+  `scratchpad/gate-tools/nas_ping.py` (not in the repo's tree of products; a lab tool) pings the NAS and, as controls, the two servers once a second from the
+  Mac through the VPN: the NAS lost with the servers answering = the NAS or its link; all three lost = the path from the Mac. A 24 h log runs since 17:43:36Z
+  (`scratchpad/nas-ping/ping.log`). What it saw: the NAS answered until 17:46:22Z, did not answer for 5 min 1 s, answers again since 17:51:23Z; both servers
+  answered all through (one ping lost on fb-pve0012). Then the routine reads: 17:55:16Z both servers online, the eight VMs `running`; `ops disks` (17:55:21Z
+  to 17:55:46Z): the motherbee (VM 100), worker1 (101), ingress1 (102) and egress1 (103) each "DISK DOES NOT ANSWER: its guest agent does not answer (HTTP
+  Error 596: Broken pipe)" within 6 to 7 s. The motherbee had answered at 17:38Z: it stopped with the reset. Stopped at that one read, nothing touched. Not
+  read: VMs 104, 300, 301 (on the same NAS) and 110; whether a VM comes back by itself later (in every earlier hang none did). Put to the operator: the hard
+  stop and start of the four, one by one, on their word.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
