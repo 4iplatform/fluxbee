@@ -294,9 +294,9 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
-- B-30 🔴 (**hung again 2026-12-28 between 00:54Z and 02:16Z: worker1, VM 101**, the first since the operator
-  removed an iSCSI disk's configuration on 12-24; stopped and told; the recovery and the move of the hive's
-  disks to the servers' local disks wait for the operator's word, both to confirm.) A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
+- B-30 🔴 (**hung again 2026-12-28 at 01:54Z: worker1, VM 101**, the first since the operator removed an iSCSI
+  disk's configuration on 12-24; brought back 03:17Z on their word, hard stop and start, 1 h 23 min with no
+  write; the move of the hive's disks to the servers' local disks is open: steps written first, both confirm.) A moment without the NAS leaves one machine's disk hung for good, and nothing says so: the
   motherbee stood "running" with no disk for two hours on 2026-12-21 (14:45Z to 16:45Z), Cloud's door
   answering ADMIN_UNAVAILABLE; VM 301 the same on 2026-12-20; the motherbee AGAIN on 2026-12-22 (02:17Z,
   seen at once in a test and back at 02:26Z). Brought back by stop and start. Pending:
@@ -15824,6 +15824,16 @@ router reviews.
   cases files are read there): whether they answer was not read. Told to the operator with my half of the confirmation (the same hang, by `ops disks`' own
   check, on one VM while the others answer), the routine recovery asked (the hard stop and the start of VM 101, as on 2026-12-24 for VM 100, on their word), and
   the move of the hive's disks to the servers' local disks, whose steps are written and explained before anything is touched (their rule of 2026-12-27).
+  - **Brought back 2026-12-28, on the operator's word** (*"si, hacé el apagado duro y el start de la VM 101"*), with the routine commands and nothing else:
+    `pve.py stop 101 --force` 03:15:35Z to 03:16:48Z (73 s, `stopped`, no lock), `pve.py start 101` 03:17:00Z to 03:17:04Z (`running`). `ops disks` at
+    03:18:05Z: the four disks answer (motherbee 3.2 s, worker1 2.4 s, ingress1 3.1 s, egress1 3.0 s: the usual times again). `ops versions` at 03:18:22Z: the
+    four hives `core=ok` on 0.1.232, hash `9b2669846e64077b`. `ops health` since 03:17: `failed=0` and every counter 0 in the four, the edge's certificate and
+    the web door as before. The standing EDs' five nodes RUNNING, HEALTHY, their mailboxes connected, processes from 03:18:06Z. No unit failed on worker1.
+    **When it hung, from worker1's own journal: its previous boot's last line is 01:54:18Z** (boot 2026-12-23 04:32:23Z to 2026-12-28 01:54:18Z, 4 d 21 h
+    22 min after its start). So worker1 wrote nothing for 1 h 23 min (to its start at 03:17:12Z): every ED's node of 8.x runs there, and what they would have
+    written or answered in that time is lost or late (not read). No snapshot was taken; the server's own log was not read (no routine command reads it).
+    **Open with the operator:** the move of the hive's disks to the servers' local disks (their rule of 2026-12-27 for a new hang: both confirm; my half given),
+    its steps to be written and explained before anything is touched.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
