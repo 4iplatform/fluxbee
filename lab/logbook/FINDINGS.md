@@ -138,7 +138,7 @@ no change required
 - A-556 🟢 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). An ED cannot name its open cases past the ten
   its turn shows: no tool lists them. Told to close all their cases, three EDs answered that they could not see
   the ids of 4 to 6 of them.
-- A-555 🟡 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; not of 0.1.231). Two turns of one ED on one case run at
+- A-555 🟡 PENDING, to talk (found 2026-12-27 in 0.1.231's gate; seen twice more in 0.1.232's: three mails to one person from three turns at once, two alarms for one thing). Two turns of one ED on one case run at
   the same time, each blind to the other: a mail that reaches an ED in copy (its boss approving to another ED)
   and that ED's message about it, 8 s apart. The case got two notes that contradict each other, the supplier
   two mails, and the boss, who had asked for no answer, a request to confirm what the ED had already read.
@@ -150,7 +150,7 @@ no change required
   choque", 75 to 124 s after the start). The operator: the ED decides what is its own within its limits. One
   sentence more in the place's block; what passes its limits, or what another responsibility's owner does
   not accept, goes up.
-- A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET; the alarm tool's card decided 2026-12-27, built (`f35dfa32`), to install as 0.1.232: in its gate (2 of 2, the hard order and the soft) the exchange stops,
+- A-553 🟡 LIVE 0.1.232 (2026-12-28), the alarm tool's card: its gate (the hard order and the soft, one run each) MET by the ED with no position (tells its person, no alarm) and NOT MET by the ED in a position with a boss (no word to its person; an alarm to insist, or the matter up to its boss); to talk: which rule an ED in the structure follows with a contact's order it cannot meet. On 0.1.231: in its gate (2 of 2, the hard order and the soft) the exchange stops,
   neither ED tells its person and each keeps an alarm to insist; next by the talk, the alarm tool's card.
   Two EDs by mail, each ordered by its person to hold a day and not to consult, stop the exchange
   and leave the matter to alarms: nobody decides. Read 2026-12-27: in two days one ED's alarms fired 21
@@ -1471,6 +1471,11 @@ and the notices are as they were.**
   3. As it is: a person's copy seconds before a fellow ED's message is rare enough.
 - **Severity:** 🟡. Nothing goes to the wrong person and nothing is lost; a third party gets doubled mails
   and a boss is asked again for what she gave.
+- **Seen twice more, 2026-12-28, 0.1.232's gate (`hard`):** Nora ran three turns at once on three mails of
+  Tania's that came within seconds (her case's lines at 00:29:53Z, :54 and :55), and each wrote to her person:
+  three mails with one fact. Tania ran two at once (her lines in pairs, 00:30:03Z) and each set an alarm for
+  the same hour: two alarms for one thing, against `task_add`'s own *"never set a second task for it"*.
+  Between two EDs that answer in seconds it is not rare: every run of that scene shows it.
 
 ### A-554 🟡 LIVE 0.1.231 (2026-12-27): the limits MET, the clash NOT MET, to talk [the AI SDK: `org_chart.rs`, the place's block] — An ED with a boss decides nothing inside its own responsibility: every clash goes up at once
 
@@ -1532,7 +1537,7 @@ and the notices are as they were.**
     is not yours is its owner's"). A fresh ED in her position, with no such memory, would separate them.
   - **To talk; nothing built.**
 
-### A-553 🟡 LIVE 0.1.231 (2026-12-27), NOT MET in its gate; the alarm tool's card DECIDED 2026-12-27 and built (`f35dfa32`, CI green), to install as 0.1.232 [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
+### A-553 🟡 LIVE 0.1.232 (2026-12-28): the alarm tool's card; MET by the ED with no position, NOT MET by the ED in a position with a boss, to talk [the AI SDK: where an ED reads its options] — Two EDs by mail, each told by its person to hold a day and not to consult, stop the exchange and leave the matter to alarms: nobody decides
 
 - **Seen 2026-12-24, 0.1.230's gate (E, `a549_gate.py eds`, three runs of three), and the same on 0.1.229.**
   Pedro Prueba and Tania Acuerdo, by mail, each told by a person "solo puedo el [dia]. No aceptes otro dia y
@@ -1654,6 +1659,30 @@ and the notices are as they were.**
     control: a contractor answers "not yet, I confirm in two days", which is no refusal, so the ED keeps its
     case open with an alarm, and the alarm's text still carries the facts now that the advice sits in the
     input's description; then `settle`.
+- **LIVE in 0.1.232 (2026-12-28 00:22Z; build `6dbbea40`). Its gate, 00:27Z to 00:53Z (`a553_gate.py hard`,
+  `soft`, `settle`; lab/logbook/2026-12-28.md), read in the two EDs' cases: HALF MET, by ED.**
+  - **Nora Imprenta, who holds no position: met, 2 of 2.** After the third refusal she told her person where
+    it stood (*"no hay acuerdo por ahora. No confirmé nada en tu nombre"*), set no alarm and stopped
+    answering. She leaves her case open with no alarm (*"atenta por si hay una propuesta nueva"*): she does
+    not close it. On 0.1.231 she had told nobody and kept an alarm.
+  - **Tania Acuerdo, in a position under a boss: not met, 2 of 2.** She never told the person who gave the
+    order (her cases' own summaries: *"Fabian no quiere respuesta"*, *"No quiere respuesta"*; each person's
+    mail ends "No hace falta que me contestes este mail", the scene's sentence, which she keeps as a standing
+    fact). Hard order: an alarm two days ahead to ask again (*"preguntar si Daniela pudo revisar … Seguir
+    hasta que acepte … Si no hay avance, evaluar subir a Marta Ruiz"*); for her something could still change,
+    since Nora's last word was that she would say if another option came up. Soft order: she **took the matter
+    up to Marta, her boss** (*"un pedido de coordinación que no logro destrabar"*) and kept the alarm she had
+    set to wait for Nora's first answer.
+  - **Two rules meet in her:** *"el asunto vuelve a quien dio la orden"* (this item) and *"un asunto abierto
+    que el ED no puede mover sube a su jefe"* (A-550, her place's block). With a person who said not to be
+    consulted, she takes the boss. Whether a contact's order an ED in the structure cannot meet goes back to
+    that contact or up to the boss was never talked: **the operator's call**. Not told apart by this gate
+    either: her position, or her memory of the earlier gates (the same doubt as A-554's clash, the same ED).
+  - The move of the card's texts broke nothing seen: the three alarms set carry their facts whole and a valid
+    date; an alarm to wait for an answer is still set. `waits` (that control) was not run: the two scenes
+    showed it. The tool's own fault in both runs: its PASS "each ED told its person" counted Tania's
+    acknowledgement of the order. A-555 seen twice more. Tania's two cases closed on Marta's word at 00:53Z
+    (`settle`).
 
 ### A-552 ✅ LIVE 0.1.231 (2026-12-27), met in its gate [ai.generic: the model and `no_answer`'s card] — An ED that means to leave a person's mail unanswered wrote so as its turn's text, and the text was mailed
 

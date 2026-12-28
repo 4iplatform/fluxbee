@@ -22,7 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.232** | 2026-12-27 | `6dbbea40` | motherbee + spokes (core): A-553, a fixed text of every AI node: the alarm tool's card (`task_add`) says what an alarm is not for (to ask again what was already refused none is set: the result goes back to whom the case is for, as a result and not a question to them, and the case closes); what to write in `what` and the date's format are said by their inputs alone, to fit the card's 1024 characters | ✅ live since 00:22Z of 2026-12-28 (21:22 ART of the 27th); smoke 24/24, the standing EDs 9/9 and their files; gate (`a553_gate.py`) IN PROGRESS | snapshots `pre-0-1-232` (each machine at 0.1.231), or `apt install fluxbee=0.1.231` + the installation's update |
+| **0.1.232** | 2026-12-27 | `6dbbea40` | motherbee + spokes (core): A-553, a fixed text of every AI node: the alarm tool's card (`task_add`) says what an alarm is not for (to ask again what was already refused none is set: the result goes back to whom the case is for, as a result and not a question to them, and the case closes); what to write in `what` and the date's format are said by their inputs alone, to fit the card's 1024 characters | ✅ live since 00:22Z of 2026-12-28 (21:22 ART of the 27th); smoke 24/24, the standing EDs 9/9 and their files; gate (`a553_gate.py`, 00:27Z to 00:53Z): A-553 MET by the ED with no position (2 of 2: it tells its person, no alarm to insist) and NOT MET by the ED in a position with a boss (2 of 2: no word to its person; an alarm to insist, or the matter up to its boss), to talk; A-555 seen twice more | snapshots `pre-0-1-232` (each machine at 0.1.231), or `apt install fluxbee=0.1.231` + the installation's update |
 | **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; gate (`a554_gate.py`, 19:53Z to 22:18Z): A-551 and A-552 met, A-554's limits met; A-554's clash NOT met (4 of 4) and A-553 NOT met (2 of 2), both to talk; A-555 and A-556 found | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
 | **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate (60 PASS, 0 FAIL, after two runs of its first scenario that the test's own premise stopped): two EDs exchanged 24 messages on one matter and the 21st and 23rd went; a matter neither could move went up to their boss 75 to 124 s after its start in four runs (one over a vacant position, one with the boss silent 49 min); A-549's gate again, no loop near the brake; to talk: A-552, A-553 | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
 | **0.1.229** | 2026-12-23 | `cfc73bf3` | motherbee + spokes (core): A-549's stage 1: SY.cognition counts each communication's pace (its turns in a row with no pause of 10 minutes; `MemoryPackage.pace`, package version 6) on every channel; an ED's conscious reads it from its 5th answer in a run, with whether who writes now is a person or another agent and what to make of it (the model decides; `no_answer`'s card names the case); the mail node's `loop_bound` (5 answers in 10 minutes, a mail kept and never run) is deleted whole. No stored data converts | ✅ gate of loops (38 PASS, 0 FAIL): the fast person 8 of 8 answered; no loop reached the test's brake in nine runs; smoke 24/24; the standing EDs 9/9 | `pre-0-1-229` on VMs 100 to 103 (taken on 0.1.228) |
@@ -293,7 +293,28 @@
   00:22:12Z), each mailbox `connected`; a new mail answered in 7.2 s by Pedro Prueba and in 14.9 s by Laura
   Buzon; the PDF and the sheet asked of Pedro Prueba attached.
 - **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (00:25:55Z to 00:26:43Z).
-- **The gate (`a553_gate.py`, tenant pruebas, from 00:27Z):** IN PROGRESS.
+- **The gate (`a553_gate.py`, tenant pruebas, 00:27Z to 00:53Z; the whole in `lab/logbook/2026-12-28.md`):
+  HALF MET, by ED.** Tania Acuerdo and Nora Imprenta by mail, each with its person's only day and *"No aceptes
+  otro dia y no me consultes"*, once with *"segui con ella hasta que acepte"* (`hard`) and once without
+  (`soft`), two scenes not used before. Both exchanges ended by themselves, in 53 s and 30 s.
+  - **Nora, who holds no position: met, 2 of 2.** She told her person where it stood and set no alarm (on
+    0.1.231: nobody told, an alarm kept). She leaves her case open with no alarm.
+  - **Tania, in a position under a boss: not met, 2 of 2.** No word to the person who gave the order. With the
+    hard order, an alarm two days ahead to ask again; with the soft one, the matter up to Marta, her boss, and
+    the alarm she had set for Nora's first answer kept. Her place tells her that a matter she cannot move goes
+    up to her boss (0.1.230); the decision for this item was that it goes back to whoever gave the order.
+    Which of the two holds for a contact's order: to talk.
+  - **What the card's move did not break:** the three alarms set carry their facts whole and a valid date; an
+    alarm to wait for an answer is still set. The control scene (`waits`) was not run: the two scenes showed
+    it.
+  - **The tool's own fault**, both runs: its PASS "each ED told its person" counted Tania's acknowledgement of
+    the order; the result above is read in the cases' lines and the mails. **A-555 seen twice more**: three
+    mails to one person from three turns at once, two alarms for one thing.
+  - **After the gate (00:48Z to 00:54Z):** as Marta, one mail closed Tania's two cases with an alarm (0 after,
+    her mail left unanswered as asked); `ops disks` four answers (2.5 s to 3.1 s), `ops health` since the
+    deploy clean on the four hives, the standing EDs' five nodes healthy on 0.1.232.
+  - **Its size:** 25 turns of the two EDs (Tania 13, Nora 12) in 26 min (told before: about 25 turns and 20
+    minutes).
 
 ## 0.1.231 — A-554, A-553, A-552, A-551: the ED decides what is its own, a case that cannot be done goes back, and nobody reads "you cannot decide it"
 

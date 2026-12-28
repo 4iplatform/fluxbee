@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.231** (2026-12-27). Read from the code,
+> Contract as of **fluxbee 0.1.232** (2026-12-28). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2578,6 +2578,16 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.232
+
+No order of yours changes, and nothing you read changes shape. No ED needs an order: the change is
+one text of the runtime every ED runs.
+
+- **What an alarm is not for.** Where it sets an alarm, an ED now reads that an alarm waits for what
+  can change by then: to ask again what was already refused it sets none, tells the person the case
+  is for what came of it (a result, not a question to them) and closes the case. It completes
+  0.1.231's "a case that cannot be done as it was asked". What was seen of it is in §10.
+
 ### 0.1.231
 
 No order of yours changes, and nothing you read changes shape. No ED needs an order either: the
@@ -3532,6 +3542,13 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.232:** on PROD, 2026-12-28 from 00:22Z (`lab/DEPLOYMENTS.md`, 0.1.232). In a test tenant, two
+EDs by mail, each told by its person to accept one day alone and not to be consulted, two runs: the
+ED that holds no position told its person where it stood and set no alarm to insist, both times. The
+ED that holds a position under a boss told its person nothing: once it kept an alarm to ask again,
+once it took the matter up to its boss. Open: whether an order of a contact that an ED in the
+structure cannot meet goes back to that contact or up to the ED's boss.
 
 **0.1.231:** on PROD, 2026-12-27 from 19:47Z (`lab/DEPLOYMENTS.md`, 0.1.231). In a test tenant: a
 purchase within a position's limit was ordered with nothing going up, and one past it went to whoever
