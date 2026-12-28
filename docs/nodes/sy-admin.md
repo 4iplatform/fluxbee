@@ -1514,7 +1514,10 @@ What it does (`handle_set_installation_blob_store`):
    - to `shared`: `409 BLOB_STORE_NOT_MOUNTED` (nothing is mounted at the motherbee's blob root),
      `409 BLOB_STORE_NOT_SHARED` (a mount that is not NFS), `409 BLOB_STORE_NOT_ON_EVERY_HIVE` (a
      hive that keeps the blob holds nothing there, or a mount of another source: each named with
-     what it holds; sources are compared as text);
+     what it holds; sources are compared as text), `409 BLOB_STORE_USER_DIFFERS` (a hive that
+     keeps the blob has the `fluxbee` user under another uid or gid than every hive's, 600, or
+     reports none: each named with its numbers; over a share a file's owner travels as its
+     number);
    - to `replicated`: `409 BLOB_STORE_STILL_SHARED` while two hives hold the same NFS share at
      their blob root, naming them.
 3. **The write and every hive's apply** are `set_installation_ai`'s own

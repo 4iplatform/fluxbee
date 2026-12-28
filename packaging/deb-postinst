@@ -7,9 +7,20 @@
 # (FINDINGS A-45).
 set -e
 
+# One number for the fluxbee user and its group on every hive (FINDINGS A-560,
+# docs/blob-shared-store-v1.md section 7): over a shared blob store a file's owner travels as its
+# number, so the hive that reads a blob must know its writer by the same one. A spoke's
+# orchestrator creates the user with this number too (FLUXBEE_USER_ID in the AI SDK, a test holds
+# the two together), and SY.admin refuses a shared store on a hive that holds another.
+FLUXBEE_ID=600
 if ! getent passwd fluxbee >/dev/null 2>&1; then
-    adduser --system --group --home /var/lib/fluxbee --no-create-home \
-        --shell /usr/sbin/nologin fluxbee >/dev/null 2>&1 || true
+    getent group fluxbee >/dev/null 2>&1 || \
+        addgroup --system --gid "$FLUXBEE_ID" fluxbee >/dev/null 2>&1 || true
+    adduser --system --uid "$FLUXBEE_ID" --ingroup fluxbee --home /var/lib/fluxbee \
+        --no-create-home --shell /usr/sbin/nologin fluxbee >/dev/null 2>&1 || true
+fi
+if [ "$(id -u fluxbee 2>/dev/null)" != "$FLUXBEE_ID" ] || [ "$(id -g fluxbee 2>/dev/null)" != "$FLUXBEE_ID" ]; then
+    echo "fluxbee: NOTE the fluxbee user is uid $(id -u fluxbee 2>/dev/null || echo none) gid $(id -g fluxbee 2>/dev/null || echo none), not $FLUXBEE_ID: this hive cannot use a shared blob store until it is (docs/blob-shared-store-v1.md)" >&2
 fi
 
 install -d /etc/fluxbee

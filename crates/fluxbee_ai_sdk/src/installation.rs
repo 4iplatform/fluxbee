@@ -48,6 +48,15 @@ impl BlobStore {
     }
 }
 
+/// The `fluxbee` user's uid, and its group's gid, on every hive (FINDINGS A-560;
+/// docs/blob-shared-store-v1.md §7). Over a shared store a file's owner travels as its number, and
+/// the blob is written for its owner and group alone: the user that writes a blob on one hive must
+/// hold the same number on the hive that reads it. The package (`packaging/deb-postinst`) and the
+/// orchestrator create the user with it; SY.admin refuses a shared store while a hive that keeps
+/// the blob reports another. A system number (below 1000), out of reach of the numbers a host
+/// gives by itself, from 100 up and from 999 down.
+pub const FLUXBEE_USER_ID: u32 = 600;
+
 /// The installation's blob store: one value for every hive.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstallationBlob {

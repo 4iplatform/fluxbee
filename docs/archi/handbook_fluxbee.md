@@ -1668,6 +1668,10 @@ agents' assets and people's documents, under `/var/lib/fluxbee/blob`):
   - `BLOB_STORE_NOT_SHARED`: what is mounted there is a disk of its own, not NFS;
   - `BLOB_STORE_NOT_ON_EVERY_HIVE`: a worker holds nothing at its blob root, or another share: the
     operator mounts the same one there, then you stage the change again;
+  - `BLOB_STORE_USER_DIFFERS`: on a hive that keeps the blob the `fluxbee` user is not under the
+    number every hive gives it (the refusal names each hive with its uid and gid): a hive made
+    before that number existed. The operator renumbers the user on that hive by hand (its nodes
+    stopped); no action does it;
   - `BLOB_STORE_STILL_SHARED` (to `replicated`): two hives still hold the same share: the operator
     unmounts it on all but one first;
   - `HIVES_NOT_CHECKED`: a hive could not be read: retry once it answers;

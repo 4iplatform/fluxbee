@@ -59,10 +59,11 @@
 - **Who checks:** the roles that use the blob, the motherbee and the workers. The ingress and the
   egress have nothing to check.
 - **Each hive's `/versions`** shows what it found, as `blob_store`:
-  `{keeps_blob, path, store, source, mount}`. `mount` is `{source, fs_type}` or null when nothing
-  is mounted at the blob's root; `store` and `source` are what its orchestrator runs on;
-  `mount_error` says why the mount list could not be read. An ingress and an egress answer
-  `{keeps_blob: false}`.
+  `{keeps_blob, path, store, source, mount, user}`. `mount` is `{source, fs_type}` or null when
+  nothing is mounted at the blob's root; `store` and `source` are what its orchestrator runs on;
+  `mount_error` says why the mount list could not be read; `user` is the `fluxbee` user's
+  `{uid, gid}` on that hive (§7), `user_error` why it could not be read. An ingress and an egress
+  answer `{keeps_blob: false}`.
 
 ## 4. A hive in shared mode
 
@@ -97,7 +98,9 @@ All in the orchestrator, read at its start.
     - the motherbee holds an NFS mount at its blob's root: else `409 BLOB_STORE_NOT_MOUNTED`
       (nothing there) or `409 BLOB_STORE_NOT_SHARED` (a disk of its own);
     - every other hive that keeps the blob holds a mount of the same source there: else `409
-      BLOB_STORE_NOT_ON_EVERY_HIVE`, naming each hive and what it holds.
+      BLOB_STORE_NOT_ON_EVERY_HIVE`, naming each hive and what it holds;
+    - every hive that keeps the blob has the `fluxbee` user under the one number (§7): else `409
+      BLOB_STORE_USER_DIFFERS`, naming each hive and its uid and gid.
   - To `replicated`: no two hives hold the same NFS share at the blob's root: else `409
     BLOB_STORE_STILL_SHARED`, naming them (each one's Syncthing would then write one directory).
     One hive may keep it.
@@ -157,6 +160,19 @@ not mounted, or its source is another one).
   repeated request (B-30).
 - An NFS mount, by the same source name on every hive (§2).
 - Who mounts is the infra (`fstab`), never the product.
+- A plain mount, never an automount: the store's check asks nothing of the share (§3), so nothing
+  would ever trigger the mount, and the kernel lists only the `autofs` placeholder until
+  something does. For the retry at a boot without the server, `bg`.
+
+**What the product gives for it: one number for the `fluxbee` user (A-560).** Over NFS a file's
+owner travels as its number, and a blob is written for its owner and group alone (0640, 0750). The
+`fluxbee` user and its group are uid and gid 600 on every hive (`FLUXBEE_USER_ID`), made so by
+the package on a motherbee and by the orchestrator on a spoke. Each hive's `/versions` shows its
+own (`blob_store.user`: `{uid, gid}`), and §5 refuses a shared store while a hive that keeps the
+blob holds another. A hive made before this number keeps the one it has: changing it is a
+one-time step by hand (its nodes stopped, the user and the group renumbered, what they own
+re-owned), never done by an update. The package says so at each install on such a hive (a `NOTE`
+line).
 
 ## 8. The transition of a running installation
 
@@ -165,8 +181,9 @@ Explicit, one time, reported. The stored blobs are not converted by the product.
 1. The operator copies the motherbee's `blob/` into the share. `agent-assets/` and `people/` must
    be there: their files are written when an agent or a person's document is made, never again at
    a start.
-2. On the motherbee and each worker: the hive's nodes stopped, the share mounted at the blob's
-   root, the nodes started.
+2. On the motherbee and each worker: the hive's nodes stopped, the `fluxbee` user under its one
+   number where the hive was made before it (§7), the share mounted at the blob's root, the nodes
+   started.
 3. `set_installation_blob_store shared` through Archi. A hive with no mount, or another share, is
    named in the refusal.
 
@@ -225,4 +242,5 @@ replicated`; Syncthing's folders are declared again and replicate what each hive
 - Who writes `blob/public`, and what makes the motherbee's Syncthing see a new file there when the
   tree is on NFS (a write by another host is not seen by the folder's watcher): to read in
   stage 2.
-- Whether the export of 8.x's NAS squashes root, and which NFS version its guests can mount.
+- Whether the export of 8.x's NAS squashes root. Its NFS version: the NAS serves 2, 3 and 4.0
+  (read 2026-12-28); 8.x's storage went to version 3 that day, B-30's hang being on 4.0.

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chrono::{SecondsFormat, TimeZone, Utc};
 use fluxbee_ai_sdk::{
     installation_file_path, installation_file_state, sha256_hex, BlobStore, HiveAiConfig,
-    InstallationBlob, InstallationFile, InstallationFileState, InstalledSettings,
+    InstallationBlob, InstallationFile, InstallationFileState, InstalledSettings, FLUXBEE_USER_ID,
     INSTALLATION_SCHEMA_VERSION,
 };
 use futures::FutureExt;
@@ -8084,11 +8084,14 @@ fn blob_store_apply_refusal(
 /// `/versions`' `blob_store` (docs/blob-shared-store-v1.md §3): whether this hive keeps the blob
 /// and, where it does, the blob's root, what the kernel lists as mounted there (`mount`: its source
 /// and file system, null when nothing is; `mount_error` when the list cannot be read), and the
-/// store this orchestrator runs on (`store`, with the share as `source` for a shared one). SY.admin
-/// reads every hive's before it sets the installation's store.
+/// store this orchestrator runs on (`store`, with the share as `source` for a shared one), and the
+/// `fluxbee` user's numbers on this hive (`user`: its uid and gid; `user_error` when they cannot be
+/// read), which a shared store needs equal on every hive (FINDINGS A-560). SY.admin reads every
+/// hive's before it sets the installation's store.
 fn blob_store_versions_block(
     blob: &BlobRuntimeConfig,
     mountinfo: Result<&str, &str>,
+    user: Result<(u32, u32), &str>,
 ) -> serde_json::Value {
     if !blob.enabled {
         return serde_json::json!({ "keeps_blob": false });
@@ -8115,6 +8118,10 @@ fn blob_store_versions_block(
             }
         }
         Err(err) => block["mount_error"] = serde_json::json!(err),
+    }
+    match user {
+        Ok((uid, gid)) => block["user"] = serde_json::json!({ "uid": uid, "gid": gid }),
+        Err(err) => block["user_error"] = serde_json::json!(err),
     }
     block
 }
@@ -10606,7 +10613,8 @@ fn linux_user_primary_group(user: &str) -> Option<String> {
 
 /// Syncthing runs as its own user on every host (FINDINGS A-58). The motherbee's package and the
 /// ingress join create it; on a worker or an egress nothing else does: their joins leave it to
-/// this, at the first start of the spoke's orchestrator.
+/// this, at the first start of the spoke's orchestrator. All three give it the same number
+/// (`FLUXBEE_USER_ID`).
 fn ensure_syncthing_user() -> Result<(), OrchestratorError> {
     if linux_user_exists(SYNCTHING_SERVICE_USER) {
         return Ok(());
@@ -10615,15 +10623,21 @@ fn ensure_syncthing_user() -> Result<(), OrchestratorError> {
         user = SYNCTHING_SERVICE_USER,
         "creating the Syncthing user (A-58)"
     );
-    let mut useradd = Command::new("useradd");
-    useradd.arg("--system");
-    // useradd --user-group refuses a group of the same name that already exists.
-    if linux_group_exists(SYNCTHING_SERVICE_USER) {
-        useradd.arg("-g").arg(SYNCTHING_SERVICE_USER);
-    } else {
-        useradd.arg("--user-group");
+    // One number on every hive (`FLUXBEE_USER_ID`, FINDINGS A-560). The group first: useradd
+    // --user-group picks the group's number by itself, and refuses a group that already exists.
+    let id = FLUXBEE_USER_ID.to_string();
+    if !linux_group_exists(SYNCTHING_SERVICE_USER) {
+        let mut groupadd = Command::new("groupadd");
+        groupadd.args(["--system", "--gid", id.as_str(), SYNCTHING_SERVICE_USER]);
+        run_cmd(groupadd, "create the Syncthing user's group")?;
     }
+    let mut useradd = Command::new("useradd");
     useradd.args([
+        "--system",
+        "--uid",
+        id.as_str(),
+        "--gid",
+        SYNCTHING_SERVICE_USER,
         "--home-dir",
         "/var/lib/fluxbee",
         "--no-create-home",
@@ -22063,6 +22077,12 @@ fn local_versions_snapshot(
     // Stage 3c: the config update this hive applied last (`apply_config_update_local`).
     config["applied"] = config_applied_json(&read_config_applied(&config_applied_path()));
     let mountinfo = read_mountinfo();
+    // The `fluxbee` user's numbers, on a hive that keeps the blob (FINDINGS A-560).
+    let blob_user: Result<(u32, u32), String> = if state.blob.enabled {
+        linux_user_ids(SYNCTHING_SERVICE_USER).map_err(|err| err.to_string())
+    } else {
+        Err(String::new())
+    };
 
     serde_json::json!({
         "hive_id": state.hive_id,
@@ -22078,6 +22098,7 @@ fn local_versions_snapshot(
         "blob_store": blob_store_versions_block(
             &state.blob,
             mountinfo.as_deref().map_err(String::as_str),
+            blob_user.as_ref().copied().map_err(String::as_str),
         ),
         // Host posture stage 3: the persisted Syncthing facts the motherbee waits on.
         "syncthing_posture": syncthing_posture_snapshot(state),
@@ -33223,16 +33244,18 @@ fn worker_remote_base_dirs_command(blob: &BlobRuntimeConfig) -> String {
 
 /// No `chmod` on the blob directories: on a re-join they may be the Syncthing user's names, and
 /// chmod follows a symlink. The spoke's orchestrator sets their modes on the descriptor at start
-/// (FINDINGS A-51); `chown -R` acts on a symlink itself.
+/// (FINDINGS A-51); `chown -R` acts on a symlink itself. The `fluxbee` user is made with the number
+/// every hive gives it (`FLUXBEE_USER_ID`).
 fn ingress_remote_base_dirs_command(blob: &BlobRuntimeConfig) -> String {
     let public_dir = blob_public_sync_folder_path(blob);
     sudo_bash_wrap(&format!(
-        "getent passwd fluxbee >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/fluxbee --no-create-home --shell /usr/sbin/nologin fluxbee; mkdir -p /etc/fluxbee /var/lib/fluxbee/state/nodes /var/lib/fluxbee/state/sy-edge /var/lib/fluxbee/opa/current /var/lib/fluxbee/opa/staged /var/lib/fluxbee/opa/backup /var/lib/fluxbee/dist /var/lib/fluxbee/dist/runtimes /var/lib/fluxbee/dist/core/bin /var/lib/fluxbee/dist/vendor /var/run/fluxbee/routers '{}' '{}' '{}' && chown -R fluxbee:fluxbee '{}' '{}' && chmod 0750 /var/lib/fluxbee/state/sy-edge",
+        "getent passwd fluxbee >/dev/null 2>&1 || {{ getent group fluxbee >/dev/null 2>&1 || groupadd --system --gid {id} fluxbee; useradd --system --uid {id} --gid fluxbee --home-dir /var/lib/fluxbee --no-create-home --shell /usr/sbin/nologin fluxbee; }}; mkdir -p /etc/fluxbee /var/lib/fluxbee/state/nodes /var/lib/fluxbee/state/sy-edge /var/lib/fluxbee/opa/current /var/lib/fluxbee/opa/staged /var/lib/fluxbee/opa/backup /var/lib/fluxbee/dist /var/lib/fluxbee/dist/runtimes /var/lib/fluxbee/dist/core/bin /var/lib/fluxbee/dist/vendor /var/run/fluxbee/routers '{}' '{}' '{}' && chown -R fluxbee:fluxbee '{}' '{}' && chmod 0750 /var/lib/fluxbee/state/sy-edge",
         shell_single_quote_path(&blob.path),
         shell_single_quote_path(&public_dir),
         shell_single_quote_path(&blob.sync_data_dir),
         shell_single_quote_path(&public_dir),
         shell_single_quote_path(&blob.sync_data_dir),
+        id = FLUXBEE_USER_ID,
     ))
 }
 
@@ -53945,32 +53968,62 @@ blob:
 
         // `/versions` says where each hive keeps the blob.
         assert_eq!(
-            blob_store_versions_block(&blob, Ok(MOUNTINFO)),
+            blob_store_versions_block(&blob, Ok(MOUNTINFO), Ok((FLUXBEE_USER_ID, FLUXBEE_USER_ID))),
             serde_json::json!({
                 "keeps_blob": true,
                 "path": "/var/lib/fluxbee/blob",
                 "store": "shared",
                 "source": share,
                 "mount": {"source": MOUNTINFO_SHARE, "fs_type": "nfs"},
+                "user": {"uid": FLUXBEE_USER_ID, "gid": FLUXBEE_USER_ID},
             })
         );
         assert_eq!(
-            blob_store_versions_block(&sample_blob_config(), Ok("")),
+            blob_store_versions_block(&sample_blob_config(), Ok(""), Ok((110, 114))),
             serde_json::json!({
                 "keeps_blob": true,
                 "path": "/var/lib/fluxbee/blob",
                 "store": "replicated",
                 "source": null,
                 "mount": null,
+                "user": {"uid": 110, "gid": 114},
             })
         );
-        assert_eq!(
-            blob_store_versions_block(&sample_blob_config(), Err("unreadable"))["mount_error"],
-            "unreadable"
+        let unread = blob_store_versions_block(
+            &sample_blob_config(),
+            Err("unreadable"),
+            Err("no such user"),
         );
+        assert_eq!(unread["mount_error"], "unreadable");
+        assert_eq!(unread["user_error"], "no such user");
+        assert!(unread.get("user").is_none());
         assert_eq!(
-            blob_store_versions_block(&no_blob, Ok(MOUNTINFO)),
+            blob_store_versions_block(&no_blob, Ok(MOUNTINFO), Ok((0, 0))),
             serde_json::json!({ "keeps_blob": false })
+        );
+    }
+
+    /// The package, the ingress join and SY.admin's check go by one number for the `fluxbee` user
+    /// (FINDINGS A-560): a hive made by any of them can read what another wrote on a shared store.
+    #[test]
+    fn every_way_to_make_the_fluxbee_user_gives_it_one_number() {
+        let postinst = include_str!("../../packaging/deb-postinst");
+        assert!(
+            postinst.contains(&format!("FLUXBEE_ID={FLUXBEE_USER_ID}\n")),
+            "packaging/deb-postinst does not create the user with {FLUXBEE_USER_ID}"
+        );
+        let join = ingress_remote_base_dirs_command(&sample_blob_config());
+        assert!(
+            join.contains(&format!(
+                "groupadd --system --gid {FLUXBEE_USER_ID} fluxbee"
+            )),
+            "{join}"
+        );
+        assert!(
+            join.contains(&format!(
+                "useradd --system --uid {FLUXBEE_USER_ID} --gid fluxbee"
+            )),
+            "{join}"
         );
     }
 

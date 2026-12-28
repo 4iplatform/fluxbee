@@ -35,7 +35,7 @@ use fluxbee_ai_sdk::{
     create_function_calling_model, AiAccount, AiProvider, AiSettings, BlobStore, EffectiveAiEngine,
     FunctionCallingConfig, FunctionCallingRunner, FunctionLoopItem, FunctionRunInput, FunctionTool,
     FunctionToolDefinition, FunctionToolRegistry, HiveAiConfig, ModelSettings, UsageRecorder,
-    UsageWork,
+    UsageWork, FLUXBEE_USER_ID,
 };
 use fluxbee_sdk::blob::{safe_fs, BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig};
 use fluxbee_sdk::mesh::{is_valid_hive_id, HiveEntry, HiveRegistry, HiveRole};
@@ -15994,6 +15994,7 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "BLOB_STORE_NOT_SHARED"
         | "BLOB_STORE_NOT_ON_EVERY_HIVE"
         | "BLOB_STORE_STILL_SHARED"
+        | "BLOB_STORE_USER_DIFFERS"
         // A hive's copy of a version with another hash (update with category config).
         | "INSTALLATION_HASH_MISMATCH"
         // The installation's update: one explicit run at a time; a motherbee whose own core is
@@ -21625,6 +21626,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Confirm with the operator first: every hive that keeps the blob (the motherbee and the workers) changes where its blob lives, and its orchestrator restarts. Closed to the mesh, Archi included: Archi stages it with fluxbee_plan_compiler as one step, and the executor runs it once the operator confirms.",
             "Read get_installation first: motherbee.blob is the store the installation file names ({store, source}; none: replicated), hives.<hive>.blob_store what each hive holds at its blob root ({keeps_blob, path, store, source, mount: {source, fs_type} or null}), and expected_version the version to name. A change made in between refuses this one with 409 VERSION_CONFLICT: read it again and decide again.",
             "store shared (docs/blob-shared-store-v1.md): the infra first mounts one NFS share at the blob's root (/var/lib/fluxbee/blob) of the motherbee and of every worker, by the same name (host:/export, compared as text), with the motherbee's blob copied into it. SY.admin reads every hive's /versions and refuses, nothing written: 409 BLOB_STORE_NOT_MOUNTED (nothing is mounted at the motherbee's blob root), 409 BLOB_STORE_NOT_SHARED (a disk of its own is mounted there, not NFS), 409 BLOB_STORE_NOT_ON_EVERY_HIVE (a hive that keeps the blob holds nothing there, or another mount: each named with what it holds), 503 HIVES_NOT_CHECKED (a hive whose /versions could not be read, named). The share is never in the request: the motherbee's orchestrator writes the one it holds.",
+            "store shared also needs the fluxbee user under one number on every hive that keeps the blob (uid and gid 600; hives.<hive>.blob_store.user in get_installation): over a share a file's owner travels as its number. A hive under another is refused, 409 BLOB_STORE_USER_DIFFERS, naming each with its numbers; the operator renumbers the user on that hive by hand first, no action does it.",
             "store replicated: no two hives may hold the same NFS share at their blob root (409 BLOB_STORE_STILL_SHARED, naming them): replicated, each hive's Syncthing would write the same directory. Unmount it on all but one first.",
             "The motherbee's orchestrator, the only writer, writes the next version; a version changes one thing, so the ai is kept. It refuses, writing nothing: 409 INSTALLATION_UNCHANGED when the installation keeps its blob that way already; 409 INSTALLATION_EDITED_BY_HAND while the motherbee's file is edited by hand (replace_hand_edit: true, the operator's choice, makes this change the next version over it, with the ai of the last version recorded); 422 INVALID_BLOB_STORE for another store; and set_installation_ai's other refusals of a write (JOIN_IN_PROGRESS, INSTALLATION_NOT_WRITTEN, VERSION_CONFLICT).",
             "Then every hive applies it, in parallel, as set_installation_ai's version is applied (update with category config). A hive that keeps the blob checks its own mount again and refuses when the share is not there (nothing restarts). A hive whose store changes answers, then restarts its orchestrator (restarted names sy-orchestrator): for a shared store it takes the blob's trees (fluxbee-blob, fluxbee-dist-agent-assets, fluxbee-dist-people) out of Syncthing, for a replicated one it declares them again. An ingress or an egress keeps no blob and restarts nothing; blob/public still reaches the ingress by Syncthing.",
@@ -29769,6 +29771,44 @@ fn mount_is_a_share(fs_type: &str) -> bool {
     fs_type.starts_with("nfs")
 }
 
+/// The `fluxbee` user's uid and gid on a hive, from its snapshot's `blob_store.user`; None when
+/// its orchestrator reports none.
+fn hive_blob_user(snapshot: &serde_json::Value) -> Option<(u64, u64)> {
+    let user = snapshot.get("blob_store")?.get("user")?;
+    Some((user.get("uid")?.as_u64()?, user.get("gid")?.as_u64()?))
+}
+
+/// A shared store needs the `fluxbee` user under one number on every hive that keeps the blob
+/// (`FLUXBEE_USER_ID`, FINDINGS A-560): over a share a file's owner travels as its number, and a
+/// blob is written for its owner and group alone, so a hive under another number cannot read what
+/// the others wrote. `hives`: each hive that keeps the blob, with the numbers it reports.
+fn blob_store_user_check(
+    hives: &[(String, Option<(u64, u64)>)],
+) -> Result<(), (&'static str, String)> {
+    let wanted = u64::from(FLUXBEE_USER_ID);
+    let other: Vec<String> = hives
+        .iter()
+        .filter_map(|(hive, user)| match user {
+            Some((uid, gid)) if *uid == wanted && *gid == wanted => None,
+            Some((uid, gid)) => Some(format!("{hive} (uid {uid}, gid {gid})")),
+            None => Some(format!("{hive} (not reported)")),
+        })
+        .collect();
+    if other.is_empty() {
+        return Ok(());
+    }
+    Err((
+        "BLOB_STORE_USER_DIFFERS",
+        format!(
+            "over a shared store a file's owner travels as its number, so the fluxbee user must be \
+             uid {wanted} and gid {wanted} on every hive that keeps the blob; it is not on: {}. \
+             Give it that number on each one first (its nodes stopped, what it owns re-owned). \
+             Nothing was written",
+            other.join(", ")
+        ),
+    ))
+}
+
 /// What `set_installation_blob_store` checks before any write (docs/blob-shared-store-v1.md §5),
 /// over the hives the change reaches (`hives`, each with its store as read; `motherbee` among
 /// them). A hive not read refuses either store.
@@ -29902,7 +29942,8 @@ fn blob_store_change_check(
 /// 1. Every hive's `/versions`, read through the motherbee's orchestrator: where each hive the
 ///    change reaches keeps the blob (`blob_store_change_check`). A shared store that a hive keeping
 ///    the blob does not hold, or a replicated one while two hives hold one share, is refused before
-///    anything is written, naming each hive.
+///    anything is written, naming each hive. So is a shared store while a hive that keeps the blob
+///    has the `fluxbee` user under another number (`blob_store_user_check`).
 /// 2. The same write and apply as `set_installation_ai` (`write_installation_change`): the
 ///    motherbee's orchestrator writes the next version with the share it holds, and every hive
 ///    applies it; one whose store changes restarts its orchestrator after its answer.
@@ -29961,6 +30002,24 @@ async fn handle_set_installation_blob_store(
         Ok(share) => share,
         Err((code, detail, payload)) => return installation_refusal(action, code, detail, payload),
     };
+    if matches!(change.store, BlobStore::Shared) {
+        let users: Vec<(String, Option<(u64, u64)>)> = stores
+            .iter()
+            .filter(|(_, store)| matches!(store, HiveBlobStore::Keeps(_)))
+            .map(|(hive, _)| {
+                let user = versions_snapshot_of(&versions, hive).and_then(hive_blob_user);
+                (hive.clone(), user)
+            })
+            .collect();
+        if let Err((code, detail)) = blob_store_user_check(&users) {
+            return installation_refusal(
+                action,
+                code,
+                detail,
+                serde_json::json!({ "hives": blob_stores_json(&stores) }),
+            );
+        }
+    }
     let motherbee = versions_snapshot_of(&versions, &ctx.hive_id)
         .cloned()
         .unwrap_or(serde_json::Value::Null);
@@ -46469,6 +46528,7 @@ mod tests {
             ("BLOB_STORE_NOT_SHARED", 409),
             ("BLOB_STORE_NOT_ON_EVERY_HIVE", 409),
             ("BLOB_STORE_STILL_SHARED", 409),
+            ("BLOB_STORE_USER_DIFFERS", 409),
             (
                 "INVALID_BLOB_STORE",
                 error_code_to_http_status("INVALID_AI_SETTINGS"),
@@ -46761,6 +46821,7 @@ mod tests {
             "blob_store": {
                 "keeps_blob": true, "path": "/var/lib/fluxbee/blob", "store": "replicated",
                 "source": null, "mount": {"source": TEST_BLOB_SHARE, "fs_type": "nfs4"},
+                "user": {"uid": FLUXBEE_USER_ID, "gid": FLUXBEE_USER_ID},
             },
         }]});
         let written = json!({
@@ -46888,6 +46949,74 @@ mod tests {
             json!({"keeps_blob": true, "mount": null})
         );
         // Nothing was written, and no run is left under way.
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+        assert!(ctx.installation_update.start_run("http").is_ok());
+    }
+
+    /// A shared store with the share on every hive is still refused while a hive that keeps the
+    /// blob has the `fluxbee` user under another number: nothing is written, and the refusal names
+    /// each hive with its numbers (FINDINGS A-560).
+    #[tokio::test]
+    async fn set_installation_blob_store_refuses_hives_with_another_fluxbee_number() {
+        let wanted = u64::from(FLUXBEE_USER_ID);
+        assert!(blob_store_user_check(&[
+            ("motherbee".to_string(), Some((wanted, wanted))),
+            ("worker1".to_string(), Some((wanted, wanted))),
+        ])
+        .is_ok());
+        assert!(blob_store_user_check(&[]).is_ok());
+        let (code, detail) = blob_store_user_check(&[
+            ("motherbee".to_string(), Some((110, 114))),
+            ("worker1".to_string(), Some((wanted, wanted))),
+            ("worker2".to_string(), None),
+        ])
+        .expect_err("refused");
+        assert_eq!(code, "BLOB_STORE_USER_DIFFERS");
+        assert!(detail.contains("motherbee (uid 110, gid 114)"), "{detail}");
+        assert!(detail.contains("worker2 (not reported)"), "{detail}");
+        assert!(!detail.contains("worker1"), "{detail}");
+        // The uid alone is not enough: the group travels as its number too.
+        assert!(blob_store_user_check(&[("worker1".to_string(), Some((wanted, 988)))]).is_err());
+        assert_eq!(
+            hive_blob_user(&json!({"blob_store": {"user": {"uid": 600, "gid": 601}}})),
+            Some((600, 601))
+        );
+        assert_eq!(
+            hive_blob_user(&json!({"blob_store": {"keeps_blob": true}})),
+            None
+        );
+
+        let (ctx, mut harness) = opa_test_admin("installation-blob-store-user");
+        let registry = ctx.state_dir.parent().expect("root").join("hives");
+        fs::create_dir_all(registry.join("worker1")).expect("registry");
+        fs::write(
+            registry.join("worker1").join("info.yaml"),
+            "hive_id: worker1\nrole: worker\nstatus: connected\n",
+        )
+        .expect("worker1");
+        let mount = json!({"source": TEST_BLOB_SHARE, "fs_type": "nfs"});
+        let every_hive = json!({"status": "ok", "hives": [
+            {"hive_id": "motherbee", "blob_store": {
+                "keeps_blob": true, "mount": mount.clone(), "user": {"uid": 110, "gid": 114},
+            }},
+            {"hive_id": "worker1", "blob_store": {
+                "keeps_blob": true, "mount": mount.clone(), "user": {"uid": 999, "gid": 988},
+            }},
+        ]});
+        let params = json!({"store": "shared", "expected_version": 2});
+        let run = handle_set_installation_blob_store(&ctx, &ctx.rpc, &params);
+        let no_write = Value::Null;
+        let answer = answer_blob_store_change(&mut harness, &every_hive, &no_write);
+        let ((status, body), _) = tokio::join!(run, answer);
+        assert_eq!(status, 409, "{body}");
+        let body: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(body["error_code"], json!("BLOB_STORE_USER_DIFFERS"));
+        let detail = body["error_detail"].as_str().expect("detail");
+        assert!(detail.contains("motherbee (uid 110, gid 114)"), "{body}");
+        assert!(detail.contains("worker1 (uid 999, gid 988)"), "{body}");
         assert!(harness
             .next_outgoing_within(Duration::from_millis(100))
             .await
