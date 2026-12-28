@@ -16465,6 +16465,13 @@ router reviews.
   2026-12-23 (snapshot `pre-0-1-228`, taken on a hung VM, never completed) was another case: a
   snapshot's creation that hung; its way out was the operator's `qm unlock 102` + `qm delsnapshot 102
   pre-0-1-228 --force`. Nothing more run on the infra; VMs 100, 101, 103 keep their snapshot untouched.
+- **2026-12-28 ~23:06Z, the operator's rule on it:** *"tenes que tener cuidado cuando haces o borras los
+  snapshots de esperar entre comandos varios segundos, los servers necesitan tiempo no son los mejores,
+  creo que eso es lo que pasa... dos comandos casi juntos rompen"*. Put into the lab tools the same hour:
+  `pve.py`'s start, stop, reboot, snapshot, delsnapshot, rollback and destroy each end with a pause
+  (`settle`: 30 s, 120 s after a hard stop), and `ops deploy` pauses between its snapshot commands; the
+  handbook's paragraph "Time between two commands on a VM". The lock on VM 102 was undone by the
+  operator (`qm unlock 102` + `qm delsnapshot 102 pre-0-1-232 --force`, given on their request).
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 

@@ -220,23 +220,44 @@ def cmd_create(a):
         cmd_start(a)
 
 
+# The operator's rule (2026-12-28, FINDINGS B-30): the servers need time between two commands on a
+# VM. A start, a snapshot or a snapshot's deletion sent seconds after another command failed three
+# times that day (a start 3 s and 10 s after a hard stop; a deletion 33 s after one, which left the
+# VM locked). So every command that changes a VM's state or its files ends with a pause: whatever
+# is sent next, by a person or a script, comes that much later. A hard stop gets the long one: the
+# task ends at once while the server still closes the VM's files.
+SETTLE_SECS = int(os.environ.get("PVE_SETTLE_SECS", "30"))
+SETTLE_AFTER_HARD_STOP_SECS = int(os.environ.get("PVE_SETTLE_AFTER_HARD_STOP_SECS", "120"))
+
+
+def settle(secs=None):
+    secs = SETTLE_SECS if secs is None else secs
+    if secs > 0:
+        sys.stderr.write("  settling %ss before the next command\n" % secs)
+        time.sleep(secs)
+
+
 def cmd_start(a):
     n = node(a.id)
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/start" % (n, a.id), {}))
     print("  started %s" % a.id)
+    settle()
 
 
 def cmd_stop(a):
     n = node(a.id)
-    act = "stop" if getattr(a, "force", False) else "shutdown"
+    hard = getattr(a, "force", False)
+    act = "stop" if hard else "shutdown"
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/%s" % (n, a.id, act), {}))
     print("  %s %s" % (act, a.id))
+    settle(SETTLE_AFTER_HARD_STOP_SECS if hard else None)
 
 
 def cmd_reboot(a):
     n = node(a.id)
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/reboot" % (n, a.id), {}))
     print("  rebooted %s" % a.id)
+    settle()
 
 
 def cmd_destroy(a):
@@ -245,10 +266,11 @@ def cmd_destroy(a):
         api("POST", "/nodes/%s/qemu/%s/status/stop" % (n, a.id), {}, quiet_errors=True)
     except urllib.error.HTTPError:
         pass
-    time.sleep(2)
+    settle(SETTLE_AFTER_HARD_STOP_SECS)
     upid = api("DELETE", "/nodes/%s/qemu/%s?purge=1&destroy-unreferenced-disks=1" % (n, a.id))
     wait_task(upid)
     print("  destroyed %s" % a.id)
+    settle()
 
 
 # Operator rule (2026-09-25, lowered from 3 to 1 on 2026-10-29): one snapshot per VM, the backup.
@@ -277,12 +299,14 @@ def cmd_snapshot(a):
                {"snapname": name, "vmstate": 1 if a.vmstate else 0})
     wait_task(upid)
     print("  snapshot %s of %s" % (name, a.id))
+    settle()
 
 
 def cmd_delsnapshot(a):
     n = node(a.id)
     wait_task(api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (n, a.id, a.name)))
     print("  deleted snapshot %s of %s" % (a.name, a.id))
+    settle()
 
 
 def cmd_rollback(a):
@@ -290,6 +314,7 @@ def cmd_rollback(a):
     upid = api("POST", "/nodes/%s/qemu/%s/snapshot/%s/rollback" % (n, a.id, a.name), {})
     wait_task(upid)
     print("  rolled back %s -> %s" % (a.id, a.name))
+    settle()
 
 
 def cmd_snapshots(a):

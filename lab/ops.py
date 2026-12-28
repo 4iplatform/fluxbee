@@ -561,9 +561,12 @@ def snapshot_all(new, drop):
         else:
             pve.wait_task(pve.api("POST", "/nodes/%s/qemu/%s/snapshot" % (pve.node(vm), vm), {"snapname": new, "vmstate": 0}))
             print("  vm%s: snapshot %s" % (vm, new))
+            # The operator's rule (2026-12-28): the servers need time between two snapshot commands.
+            pve.settle()
         if vm in plans:
             pve.wait_task(pve.api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (pve.node(vm), vm, plans[vm])))
             print("  vm%s: dropped %s" % (vm, plans[vm]))
+            pve.settle()
 
 
 def wait_for(what, check, timeout, every=6):

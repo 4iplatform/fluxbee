@@ -901,6 +901,18 @@ served from memory, and leave the VM locked (FINDINGS B-31). Stop and start that
 that stopped at its snapshots is run again with the same arguments: a VM that has the new snapshot
 is passed, and its old one is dropped if it is still there.
 
+**Time between two commands on a VM (the operator's rule, 2026-12-28, FINDINGS B-30).** The servers
+need time: a start, a snapshot or a snapshot's deletion sent seconds after another command on the
+same VM failed three times in one day (a start 3 s and 10 s after a hard stop: `cloudinit …
+already exists`; a snapshot deletion 33 s after one: `qemu-img snapshot -d … exit code 1`, which
+left the VM locked `snapshot-delete`, root's `qm unlock` + `qm delsnapshot --force` to undo). So
+`pve.py start`, `stop`, `reboot`, `snapshot`, `delsnapshot`, `rollback` and `destroy` each end
+with a pause (`settle`): 30 seconds, 120 after a hard stop (`stop --force`), and `ops deploy`
+pauses the same between its snapshot commands. Never shorten it to save time
+(`PVE_SETTLE_SECS`, `PVE_SETTLE_AFTER_HARD_STOP_SECS` exist for a test of the tool alone). A
+command that fails all the same is "off the normal": stop, one read, talk. `pve.py status` shows
+no lock: never report "no lock" from it; the lock is read in Proxmox's interface.
+
 **A VM left locked by a snapshot that never completed** (`lock: snapshot`, the snapshot in state
 `prepare`): Proxmox refuses its stop and its start to anyone but root. The lock is root's to remove,
 on the VM's server.
