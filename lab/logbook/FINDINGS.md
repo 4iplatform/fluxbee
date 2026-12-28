@@ -16379,6 +16379,16 @@ router reviews.
   from the VM's disk (an I/O error on the read), so the two services it restarts fail before any Fluxbee
   code runs; what is in memory keeps running, which is why the machine looks alive. It is the hang seen from
   inside the guest, not a product fault. Its recovery is the same hard stop and start, on the operator's word.
+- **2026-12-28 21:41Z: the storage moved to NFS version 3 (the operator's decision, their hands on the
+  servers).** Before it, with no machine stopped: the NAS lists `nfs` 2/3/4, `nlockmgr`, `mountd` and
+  `status`, and a read-only `vers=3` mount of the export listed its folders. Then every VM shut down
+  clean (Fluxbee's five by `pve.py stop`, the others by the operator), the storage's NFS Version set
+  to 3, `umount /mnt/pve/fluxbee-blob` on each server (Proxmox mounted it again, `vers=3` on both),
+  the VMs started one at a time: no start failed, the disks answer, the four hives at 0.1.232 with a
+  clean health. **Not proven: that the hang is gone.** The proof is the next reconnection to the NAS,
+  or a NAS restart on purpose with the hives up (the operator's call). The way back: the storage's
+  NFS Version to Default and the same unmount.
+
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
 **The operator's plan, 2026-12-20** (after B-28): *"la idea es que se use el pve0011 para dev y pve0012 para prod, yo diría de dejar las máquinas de compilación en el 11 y pasar las de fluxbee y cloud al 12, tal vez hacer eso antes y después publicar, pero no más que eso"*. Read on the cluster the same day, nothing changed:
