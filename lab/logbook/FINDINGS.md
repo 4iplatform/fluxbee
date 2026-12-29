@@ -1425,7 +1425,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number), code on A-558's branch (`0922b384`, CI green); not installed (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number); its code LIVE in 0.1.233 (2026-12-28 23:57Z); 8.x's four hives still hold their old numbers, the one-time renumbering waits for the operator's word (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
   uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
@@ -1458,7 +1458,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **A-558's gate cannot pass before this is settled:** its core step (written on the worker, read
   on the motherbee) fails on the owner.
 
-### A-559 🟠 IN PROGRESS: the first cut written (the workers' dist by the share), on A-558's branch [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
+### A-559 🟠 IN PROGRESS: the first cut (the workers' dist by the share) LIVE in 0.1.233 as code, never run on a shared store yet [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
 
 - **Asked (the operator, 2026-12-28):** "revisa que significa mudar todo lo compartido a NFS, porque la idea es
   prescindir del syncthing, ej en esta infra funcionaria mucho mejor con NFS (si no se colgara, pero eso lo
@@ -1521,8 +1521,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   decided: the ingress is in the DMZ and today never peers the blob's `active/` (it takes `blob/public` and its dist
   alone); a mount of the NAS there is a network opening from the DMZ to the storage, so what the ingress mounts
   (a read-only export of `public` and its dist alone, or another way in) is the point to put to the operator.
+- **The operator on that point (read 2026-12-28 23:47Z):** the DMZ could be compromised; see how the change goes as
+  it stands and decide after. The ingress stays on Syncthing until that talk.
 
-### A-558 🟡 IN PROGRESS: stages 1 and 2 written, on its branch, CI green on its head `e2325a1c`; not installed, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 🟡 IN PROGRESS: its code LIVE in 0.1.233 (2026-12-28 23:57Z, 8.x on the `replicated` store as before); the shared store not turned on, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
