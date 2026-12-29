@@ -31,6 +31,8 @@ Examples:
   pve.py snapshot 201 clean-install           # refuses a 2nd (rule: one per VM)
   pve.py delsnapshot 201 <the old one>        # irreversible: always on purpose
   pve.py rollback 201 clean-install
+  pve.py move-disk 201 scsi0 local-lvm        # VM stopped; the old disk stays as unusedN
+  pve.py move-cloudinit 201 local-lvm         # VM stopped; the drive is made again there
   pve.py ip 201
   pve.py destroy 201
 """
@@ -188,9 +190,31 @@ def cmd_status(a):
     # and the disk lines are printed: the configuration also holds cloud-init's secrets.
     cfg = api("GET", "/nodes/%s/qemu/%s/config" % (n, a.id))
     print("lock       %s" % (cfg.get("lock") or "none"))
+    _print_disks(cfg)
+
+
+_DISK_KEY = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)\d+$")
+
+
+def _volume(value):
+    """A disk line's volume ("<storage>:<name>"), without its options."""
+    return str(value).split(",")[0]
+
+
+def _size_bytes(value):
+    """The `size=` of a disk line in bytes, or None when the line has none."""
+    m = re.search(r"(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)", str(value))
+    if not m:
+        return None
+    return int(float(m.group(1)) * {"": 1, "K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}[m.group(2)])
+
+
+def _print_disks(cfg):
+    # Only the volume and its size: a VM's configuration also holds cloud-init's secrets.
     for k in sorted(cfg):
-        if re.match(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)\d+$", k):
-            print("%-10s %s" % (k, str(cfg[k]).split(",")[0]))
+        if _DISK_KEY.match(k):
+            m = re.search(r"(?:^|,)size=([^,]+)", str(cfg[k]))
+            print("%-10s %s%s" % (k, _volume(cfg[k]), ("  size=" + m.group(1)) if m else ""))
 
 
 def cmd_create(a):
@@ -323,6 +347,80 @@ def cmd_rollback(a):
     upid = api("POST", "/nodes/%s/qemu/%s/snapshot/%s/rollback" % (n, a.id, a.name), {})
     wait_task(upid)
     print("  rolled back %s -> %s" % (a.id, a.name))
+    settle()
+
+
+# Moving a VM's disks to another storage (FINDINGS B-30: the hive VMs' system disks leave the
+# NAS for the server's own `local-lvm`). Rules, the operator's and the lab's:
+#   - the VM is STOPPED and holds no lock and no snapshot (a snapshot's section in the
+#     configuration names the old disk; one per VM is deleted first, on purpose);
+#   - the source is NEVER deleted by the move (no `delete`): Proxmox keeps the old volume in the
+#     configuration as `unusedN`, and it is removed on purpose only after the VM was seen
+#     working on the new disk;
+#   - one call and the pause, like every other command here: the servers need time.
+def _refuse_unless_movable(n, vmid):
+    st = api("GET", "/nodes/%s/qemu/%s/status/current" % (n, vmid))
+    if st.get("status") != "stopped":
+        sys.exit("  vm%s is %s: its disks are moved with the VM stopped (pve.py stop %s)"
+                 % (vmid, st.get("status"), vmid))
+    cfg = api("GET", "/nodes/%s/qemu/%s/config" % (n, vmid))
+    if cfg.get("lock"):
+        sys.exit("  vm%s is locked (%s): nothing is moved over a lock" % (vmid, cfg["lock"]))
+    have = _snapshots_by_age(n, vmid)
+    if have:
+        sys.exit("  vm%s holds the snapshot %s, whose section names the old disk. Delete it first, "
+                 "on purpose:\n    pve.py delsnapshot %s %s" % (vmid, have[0]["name"], vmid, have[0]["name"]))
+    return cfg
+
+
+def _is_cloudinit(value):
+    return "cloudinit" in _volume(value)
+
+
+def cmd_move_disk(a):
+    n = node(a.id)
+    cfg = _refuse_unless_movable(n, a.id)
+    if a.disk not in cfg or not _DISK_KEY.match(a.disk) or a.disk.startswith("unused"):
+        sys.exit("  vm%s has no disk %s" % (a.id, a.disk))
+    if _is_cloudinit(cfg[a.disk]):
+        sys.exit("  %s is vm%s's cloud-init drive: pve.py move-cloudinit %s %s" % (a.disk, a.id, a.id, a.storage))
+    cur = _volume(cfg[a.disk])
+    if cur.startswith(a.storage + ":"):
+        print("  vm%s %s is already on %s (%s)" % (a.id, a.disk, a.storage, cur))
+        return
+    size = _size_bytes(cfg[a.disk])
+    room = api("GET", "/nodes/%s/storage/%s/status" % (n, a.storage))
+    if not room.get("active") or "images" not in str(room.get("content", "")):
+        sys.exit("  storage %s on %s is not active or holds no VM disks" % (a.storage, n))
+    if size is None or room.get("avail", 0) < size:
+        sys.exit("  storage %s on %s has %s bytes free and %s needs %s" % (a.storage, n, room.get("avail"), a.disk, size))
+    t0 = time.time()
+    upid = api("POST", "/nodes/%s/qemu/%s/move_disk" % (n, a.id), {"disk": a.disk, "storage": a.storage})
+    wait_task(upid, timeout=a.timeout)
+    print("  moved vm%s %s: %s -> %s in %.0f s; the old disk stays, as unused" % (a.id, a.disk, cur, a.storage, time.time() - t0))
+    _print_disks(api("GET", "/nodes/%s/qemu/%s/config" % (n, a.id)))
+    settle()
+
+
+def cmd_move_cloudinit(a):
+    # A cloud-init drive holds nothing of its own: Proxmox writes it from the VM's cloud-init
+    # settings at every start. So it is not copied: the drive is removed and made again on the
+    # other storage, and no cloud-init setting is touched.
+    n = node(a.id)
+    cfg = _refuse_unless_movable(n, a.id)
+    keys = [k for k in cfg if re.match(r"^(scsi|virtio|sata|ide)\d+$", k) and _is_cloudinit(cfg[k])]
+    if len(keys) != 1:
+        sys.exit("  vm%s has %d cloud-init drives; this command moves exactly one" % (a.id, len(keys)))
+    key, cur = keys[0], _volume(cfg[keys[0]])
+    if cur.startswith(a.storage + ":"):
+        print("  vm%s's cloud-init drive is already on %s (%s)" % (a.id, a.storage, cur))
+        return
+    wait_task(api("POST", "/nodes/%s/qemu/%s/config" % (n, a.id), {"delete": key}))
+    print("  removed vm%s's cloud-init drive %s (%s)" % (a.id, key, cur))
+    settle()
+    wait_task(api("POST", "/nodes/%s/qemu/%s/config" % (n, a.id), {key: "%s:cloudinit" % a.storage}))
+    print("  made vm%s's cloud-init drive %s again on %s" % (a.id, key, a.storage))
+    _print_disks(api("GET", "/nodes/%s/qemu/%s/config" % (n, a.id)))
     settle()
 
 
@@ -481,6 +579,9 @@ def main():
     s = sub.add_parser("delsnapshot"); s.add_argument("id"); s.add_argument("name"); s.set_defaults(fn=cmd_delsnapshot)
     s = sub.add_parser("rollback"); s.add_argument("id"); s.add_argument("name"); s.set_defaults(fn=cmd_rollback)
     s = sub.add_parser("snapshots"); s.add_argument("id"); s.set_defaults(fn=cmd_snapshots)
+    s = sub.add_parser("move-disk"); s.add_argument("id"); s.add_argument("disk"); s.add_argument("storage")
+    s.add_argument("--timeout", type=int, default=3600); s.set_defaults(fn=cmd_move_disk)
+    s = sub.add_parser("move-cloudinit"); s.add_argument("id"); s.add_argument("storage"); s.set_defaults(fn=cmd_move_cloudinit)
 
     s = sub.add_parser("ip"); s.add_argument("id"); s.set_defaults(fn=cmd_ip)
     s = sub.add_parser("wait-agent"); s.add_argument("id"); s.add_argument("--timeout", type=int, default=180); s.set_defaults(fn=cmd_wait_agent)
