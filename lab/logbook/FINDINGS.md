@@ -16167,6 +16167,22 @@ router reviews.
 - **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
 - **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
+### B-35 🟡 OPEN (found 2026-12-29) [lab: fb-pve0012's local storage] — The host and the five hive machines are on one spinning disk with no mirror; three more disks sit unused
+
+- **Read 2026-12-29 16:2xZ (the API's disk list and volume groups, the kernel's lines of the last start):**
+  fb-pve0012 has four SATA disks on one AHCI controller: `sda` (1 TB) holds Proxmox and the volume group `pve`
+  (`sda3`, 999 GB: the root and `local-lvm`); `sdb`, `sdc` (1 TB each) and `sdd` (2 TB) are members of old
+  VMware volumes and nothing uses them. All four `PASSED`.
+- **What it means:** since the disks' move of 2026-12-29 (B-30) the system disks of VMs 100 to 104 are on `sda`
+  alone. If that disk fails, the host and the five machines go with it; the only other copy is each machine's
+  old disk on the NAS (`unused0`, as it was at the move), until those are deleted. No backup of the machines is
+  known to me.
+- **Also read:** the SATA link's energy saving (`min_power_with_partial`) is on ports 5 and 6 alone: `sdd` and
+  an empty port. `sda` is at `max_performance`.
+- **To put to the operator (theirs to decide and to run):** a mirror for `sda` with one of the idle disks, or a
+  scheduled backup of the machines to the NAS, before the old disks on the NAS are deleted. fb-pve0011's storage
+  (a `megaraid_sas` controller) was not read.
+
 ### B-34 🟡 OPEN, corrected the day it was found (2026-12-29): the disk itself writes 59 MB/s inside the machine [lab: fb-pve0011's local storage] — A disk copy onto fb-pve0011's `local-lvm` ran at about 2 MB/s
 
 - **Seen 2026-12-29**, in VM 110's disk move to `local-lvm` on fb-pve0011 (80 G; my task, sent 04:34Z): 8 h 8 min
@@ -16226,6 +16242,13 @@ router reviews.
   While the link was down `ethtool --show-eee nic1` answered `No data available`; with the link up it answers.
   Their word: every energy saving out. Given to them: EEE off on `nic1` now, a `post-up` line a card to keep it,
   the boot line for the idle states and the PCIe policy at a restart with the BIOS's profile.
+- **2026-12-29 16:15:14Z, the operator turned EEE off on fb-pve0012's `nic1`** (the kernel logs the link up
+  again) and wrote the `post-up` lines for `nic0` and `nic1` (read through the API: well formed); fb-pve0011's
+  two lines are not written yet (EEE does not work there). The boot line (the CPU's idle states, the PCIe
+  policy) is left out by their word: not tied to either fault. **The test is the next start of fb-pve0012:**
+  both drops came 14 and 34 minutes after a start, and after the renegotiation of 12:54Z the link held 3 h 20
+  min with EEE still active, so a quiet afternoon proves nothing yet. To do at that start: `ethtool --show-eee
+  nic1` (theirs) and the public door watched from outside for the first hour.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
