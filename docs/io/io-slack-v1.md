@@ -876,3 +876,15 @@ primer mensaje, sigamos"*):
 
 With points 1 to 3, who writes is closed for stage 2.
 
+**Point 4, the order of stage 2's build. Decided 2026-12-29** (*"si, vamos con ese orden, arrancá con la parte
+1"*): three parts, each with its details agreed before its code, then one release and one gate on 8.x.
+
+1. **Who writes** (SY.identity, the SDK, the skeleton): a temporary ILK born with its name, the email its
+   channel proved, and the rule of the same tenant (points 1 to 3).
+2. **The window** (the skeleton): it ends at 10 s of silence, 60 s at most, and the channel is told which of its
+   messages reached their node (§2, item 13).
+3. **The node:** a DM taken, the reaction, the answer, the reading of what was missed, with §7's small things.
+
+The gate: a DM to the gate ED in the platform's workspace, answered, with the time from the person's last
+message to the answer. Parts 1 and 2 cannot be proven on 8.x before the node takes a DM, so one release.
+
