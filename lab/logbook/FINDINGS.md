@@ -16480,6 +16480,15 @@ router reviews.
   (`settle`: 30 s, 120 s after a hard stop), and `ops deploy` pauses between its snapshot commands; the
   handbook's paragraph "Time between two commands on a VM". The lock on VM 102 was undone by the
   operator (`qm unlock 102` + `qm delsnapshot 102 pre-0-1-232 --force`, given on their request).
+- **2026-12-29 01:23Z to 01:29Z, a hang minutes after the NAS's exports changed.** The operator made a second NFS
+  folder on the NAS (`fluxbee-8x-store`, for A-558's share); its export list changed between 01:19:58Z and 01:23:42Z;
+  at 01:28Z the four hive VMs' disks did not answer (`ops disks`), with no ICMP cut in the ping log. A seed of the
+  share from VM 100 (a version 3 mount through the egress) had started at 01:23:56Z and lost its guest agent. Not
+  told apart yet (the server's kernel log does it): the NAS's change of exports or that mount. My reading, not
+  proved: a change of the NAS's exports restarts its NFS service, and the servers' mount of the VMs' disks does not
+  come back from it. If so, any change on the NAS's NFS settings hangs every VM whose disk is on it: one more
+  reason for the system disks on `local-lvm` BEFORE the share is set up. Logbook 2026-12-29.
+
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
