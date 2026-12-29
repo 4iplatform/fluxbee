@@ -1,16 +1,28 @@
-//! Slack's Web API, as much as the node calls in stage 1 (docs/io/io-slack-v1.md §3): `auth.test`
-//! with the bot's token, who the app is in its workspace; and `apps.connections.open` with the
-//! app-level token, the address of a new Socket Mode connection.
+//! Slack's Web API, as much as the node calls (docs/io/io-slack-v1.md §3, §9): `auth.test` with the
+//! bot's token, who the app is in its workspace; `apps.connections.open` with the app-level token,
+//! the address of a new Socket Mode connection; and, with the bot's token, a DM's messages: who a
+//! user is (`users.info`), the app's DMs (`users.conversations`), what a DM holds after a message
+//! (`conversations.history`), a message posted (`chat.postMessage`), and the `eyes` reaction put on
+//! and taken off.
 
 use std::time::Duration;
 
 use io_skeleton::anyhow;
 use io_skeleton::serde_json::Value;
 
+use crate::ts::Ts;
+
 /// Slack's Web API.
 const API: &str = "https://slack.com/api/";
 /// A call's time, past which Slack counts as not reached.
 const CALL_TIME: Duration = Duration::from_secs(20);
+/// How many DMs, or messages of one, a call asks for.
+const PAGE: &str = "200";
+/// The wait Slack asks for with a 429, when it names none, and the longest the node takes from it.
+const WAIT_DEFAULT: Duration = Duration::from_secs(30);
+const WAIT_MAX: Duration = Duration::from_secs(300);
+/// The reaction that says a message was seen (§2, item 13).
+const SEEN: &str = "eyes";
 
 /// Slack's errors that refuse a token. Only a person mends them (a new token, the app installed or
 /// made again), so the node waits for a new credential (docs/io/io-skeleton-v1.md row 5).
@@ -109,7 +121,64 @@ pub enum Trouble {
     Refused(String),
     /// Slack was not reached, or failed: tried again later.
     Unreachable(String),
+    /// Slack asks to wait this long before the next call (HTTP 429).
+    Wait(Duration),
+    /// Slack answered the call with an error of the call's own.
+    Answered { method: &'static str, error: String },
 }
+
+impl Trouble {
+    /// It, in words.
+    pub fn why(&self) -> String {
+        match self {
+            Trouble::Refused(why) | Trouble::Unreachable(why) => why.clone(),
+            Trouble::Wait(wait) => format!("Slack asks to wait {} s", wait.as_secs()),
+            Trouble::Answered { method, error } => format!("{method}: {error}"),
+        }
+    }
+
+    /// Whether the same call may go well later: Slack was not reached, asks to wait, or failed on
+    /// its side.
+    pub fn passes(&self) -> bool {
+        match self {
+            Trouble::Unreachable(_) | Trouble::Wait(_) => true,
+            Trouble::Refused(_) => false,
+            Trouble::Answered { error, .. } => SLACKS_OWN.contains(&error.as_str()),
+        }
+    }
+
+    /// Slack's error, when it answered one of the call's own.
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Trouble::Answered { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Slack's errors that are its own failure, not the call's: the same call may go well later.
+const SLACKS_OWN: &[&str] = &[
+    "internal_error",
+    "fatal_error",
+    "service_unavailable",
+    "request_timeout",
+    "ratelimited",
+    "rate_limited",
+];
+
+/// One of the app's DMs, as `users.conversations` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dm {
+    /// The DM, as Slack names it.
+    pub channel: String,
+    /// The other side's user.
+    pub user: String,
+    /// The other side's account is deactivated.
+    pub closed: bool,
+}
+
+/// A page of a list, and the cursor of its next page when there is one.
+pub type Page<T> = (Vec<T>, Option<String>);
 
 /// The Web API's client.
 #[derive(Clone)]
@@ -125,15 +194,108 @@ impl Web {
 
     /// Who the app is (`auth.test`, with the bot's token).
     pub async fn auth_test(&self, bot_token: &str) -> Result<Whoami, Trouble> {
-        let answer = self.call("auth.test", Token::Bot, bot_token).await?;
+        let answer = self.call("auth.test", Token::Bot, bot_token, &[]).await?;
         whoami(&answer)
+    }
+
+    /// Who a user is (`users.info`): Slack's user object.
+    pub async fn user(&self, bot_token: &str, user: &str) -> Result<Value, Trouble> {
+        let mut answer = self
+            .call("users.info", Token::Bot, bot_token, &[("user", user)])
+            .await?;
+        Ok(answer["user"].take())
+    }
+
+    /// A page of the app's DMs (`users.conversations`, `types=im`).
+    pub async fn dms(&self, bot_token: &str, cursor: Option<&str>) -> Result<Page<Dm>, Trouble> {
+        let mut form = vec![("types", "im"), ("limit", PAGE)];
+        if let Some(cursor) = cursor {
+            form.push(("cursor", cursor));
+        }
+        let answer = self
+            .call("users.conversations", Token::Bot, bot_token, &form)
+            .await?;
+        let dms = answer["channels"]
+            .as_array()
+            .map(|channels| channels.iter().filter_map(dm).collect())
+            .unwrap_or_default();
+        Ok((dms, next_cursor(&answer)))
+    }
+
+    /// A page of what a DM holds after `oldest`, the newest first (`conversations.history`; the
+    /// message at `oldest` is not among them).
+    pub async fn history(
+        &self,
+        bot_token: &str,
+        channel: &str,
+        oldest: &Ts,
+        cursor: Option<&str>,
+    ) -> Result<Page<Value>, Trouble> {
+        let mut form = vec![
+            ("channel", channel),
+            ("oldest", oldest.as_str()),
+            ("limit", PAGE),
+        ];
+        if let Some(cursor) = cursor {
+            form.push(("cursor", cursor));
+        }
+        let mut answer = self
+            .call("conversations.history", Token::Bot, bot_token, &form)
+            .await?;
+        let cursor = next_cursor(&answer);
+        let messages = match answer["messages"].take() {
+            Value::Array(messages) => messages,
+            _ => Vec::new(),
+        };
+        Ok((messages, cursor))
+    }
+
+    /// Posts a message written as Markdown at a conversation's top level (`chat.postMessage` with
+    /// `markdown_text`): its `ts`.
+    pub async fn post(
+        &self,
+        bot_token: &str,
+        channel: &str,
+        markdown: &str,
+    ) -> Result<Option<String>, Trouble> {
+        let form = [("channel", channel), ("markdown_text", markdown)];
+        let answer = self
+            .call("chat.postMessage", Token::Bot, bot_token, &form)
+            .await?;
+        Ok(answer["ts"].as_str().map(str::to_string))
+    }
+
+    /// Puts the `eyes` reaction on a message, or takes it off. One already there, or already gone,
+    /// is no trouble.
+    pub async fn seen(
+        &self,
+        bot_token: &str,
+        channel: &str,
+        ts: &Ts,
+        on: bool,
+    ) -> Result<(), Trouble> {
+        let (method, fine) = if on {
+            ("reactions.add", "already_reacted")
+        } else {
+            ("reactions.remove", "no_reaction")
+        };
+        let form = [
+            ("channel", channel),
+            ("timestamp", ts.as_str()),
+            ("name", SEEN),
+        ];
+        match self.call(method, Token::Bot, bot_token, &form).await {
+            Ok(_) => Ok(()),
+            Err(trouble) if trouble.error() == Some(fine) => Ok(()),
+            Err(trouble) => Err(trouble),
+        }
     }
 
     /// A new Socket Mode connection's address (`apps.connections.open`, with the app-level token).
     /// It carries a ticket: it is never logged.
     pub async fn open_connection(&self, app_token: &str) -> Result<String, Trouble> {
         let answer = self
-            .call("apps.connections.open", Token::App, app_token)
+            .call("apps.connections.open", Token::App, app_token, &[])
             .await?;
         answer["url"]
             .as_str()
@@ -144,19 +306,29 @@ impl Web {
             })
     }
 
-    async fn call(&self, method: &str, token: Token, value: &str) -> Result<Value, Trouble> {
-        let response = self
-            .http
-            .post(format!("{API}{method}"))
-            .bearer_auth(value)
+    async fn call(
+        &self,
+        method: &'static str,
+        token: Token,
+        value: &str,
+        form: &[(&str, &str)],
+    ) -> Result<Value, Trouble> {
+        let mut request = self.http.post(format!("{API}{method}")).bearer_auth(value);
+        if !form.is_empty() {
+            request = request.form(form);
+        }
+        let response = request
             .send()
             .await
             .map_err(|error| Trouble::Unreachable(format!("{method}: {error}")))?;
         let status = response.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(Trouble::Unreachable(format!(
-                "{method}: Slack asks to wait (HTTP 429)"
-            )));
+            let asked = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
+            return Err(Trouble::Wait(wait(asked)));
         }
         let answer: Value = response
             .json()
@@ -167,7 +339,7 @@ impl Web {
 }
 
 /// What Slack's answer says: `ok`, or its `error`, a refused token or not.
-fn verdict(method: &str, token: Token, answer: Value) -> Result<Value, Trouble> {
+fn verdict(method: &'static str, token: Token, answer: Value) -> Result<Value, Trouble> {
     if answer["ok"].as_bool() == Some(true) {
         return Ok(answer);
     }
@@ -175,7 +347,43 @@ fn verdict(method: &str, token: Token, answer: Value) -> Result<Value, Trouble> 
     if REFUSED.contains(&error) {
         return Err(Trouble::Refused(refused(token, error)));
     }
-    Err(Trouble::Unreachable(format!("{method}: {error}")))
+    Err(Trouble::Answered {
+        method,
+        error: error.to_string(),
+    })
+}
+
+/// The wait a 429 asks for: the seconds it named, five minutes at most.
+fn wait(asked: Option<u64>) -> Duration {
+    match asked {
+        Some(secs) => Duration::from_secs(secs.max(1)).min(WAIT_MAX),
+        None => WAIT_DEFAULT,
+    }
+}
+
+/// A list's next page, when its answer names one.
+fn next_cursor(answer: &Value) -> Option<String> {
+    answer["response_metadata"]["next_cursor"]
+        .as_str()
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string)
+}
+
+/// One of `users.conversations`'s DMs, read.
+fn dm(channel: &Value) -> Option<Dm> {
+    let text = |name: &str| {
+        channel[name]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    Some(Dm {
+        channel: text("id")?,
+        user: text("user")?,
+        closed: channel["is_user_deleted"].as_bool() == Some(true),
+    })
 }
 
 /// A refused token, in words a person acts on.
@@ -260,16 +468,75 @@ mod tests {
             Err(Trouble::Refused(why)) => assert!(why.contains("app-level token"), "{why}"),
             other => panic!("refused: {other:?}"),
         }
+        let failed = verdict(
+            "auth.test",
+            Token::Bot,
+            json!({"ok": false, "error": "internal_error"}),
+        )
+        .expect_err("an error");
+        assert_eq!(failed.why(), "auth.test: internal_error");
+        assert_eq!(failed.error(), Some("internal_error"));
+        assert!(failed.passes(), "Slack's own failure: tried again later");
+    }
+
+    #[test]
+    fn an_error_of_the_calls_own_does_not_pass_and_a_wait_does() {
+        let own = verdict(
+            "chat.postMessage",
+            Token::Bot,
+            json!({"ok": false, "error": "channel_not_found"}),
+        )
+        .expect_err("an error");
+        assert!(!own.passes());
+        assert!(!Trouble::Refused("no".to_string()).passes());
+        assert!(Trouble::Unreachable("down".to_string()).passes());
+        assert!(Trouble::Wait(Duration::from_secs(3)).passes());
         assert_eq!(
-            verdict(
-                "auth.test",
-                Token::Bot,
-                json!({"ok": false, "error": "internal_error"})
-            ),
-            Err(Trouble::Unreachable(
-                "auth.test: internal_error".to_string()
-            ))
+            Trouble::Wait(Duration::from_secs(3)).why(),
+            "Slack asks to wait 3 s"
         );
+        assert_eq!(wait(Some(7)), Duration::from_secs(7));
+        assert_eq!(wait(Some(0)), Duration::from_secs(1));
+        assert_eq!(wait(Some(86_400)), WAIT_MAX);
+        assert_eq!(wait(None), WAIT_DEFAULT);
+    }
+
+    #[test]
+    fn a_list_is_read_with_its_next_page() {
+        let answer = json!({"ok": true,
+            "channels": [
+                {"id": "D1", "user": "U1", "is_im": true},
+                {"id": "D2", "user": "U2", "is_user_deleted": true},
+                {"id": "D3"},
+            ],
+            "response_metadata": {"next_cursor": "abc="}});
+        let dms: Vec<Dm> = answer["channels"]
+            .as_array()
+            .expect("channels")
+            .iter()
+            .filter_map(dm)
+            .collect();
+        assert_eq!(
+            dms,
+            vec![
+                Dm {
+                    channel: "D1".to_string(),
+                    user: "U1".to_string(),
+                    closed: false
+                },
+                Dm {
+                    channel: "D2".to_string(),
+                    user: "U2".to_string(),
+                    closed: true
+                },
+            ]
+        );
+        assert_eq!(next_cursor(&answer), Some("abc=".to_string()));
+        assert_eq!(
+            next_cursor(&json!({"response_metadata": {"next_cursor": ""}})),
+            None
+        );
+        assert_eq!(next_cursor(&json!({"ok": true})), None);
     }
 
     #[test]

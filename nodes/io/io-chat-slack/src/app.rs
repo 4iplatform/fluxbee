@@ -1,9 +1,11 @@
 //! io.chat.slack's channel: an ED's own Slack app, reached by Socket Mode (docs/io/io-slack-v1.md
-//! §3, §7 stage 1). The node checks its tokens with `auth.test`, which also says who the app is in
-//! its workspace, opens a Socket Mode connection, acknowledges every envelope at once, and opens the
-//! next connection when Slack warns it will close this one. Stage 1 takes no message yet: an event
-//! is acknowledged and set aside, and counted in the status. An app uninstalled says so on the
-//! socket; an app deleted says nothing, so `auth.test` runs again every 15 minutes.
+//! §3, §7 stages 1 and 2). The node checks its tokens with `auth.test`, which also says who the app
+//! is in its workspace, opens a Socket Mode connection, acknowledges every envelope at once, and
+//! opens the next connection when Slack warns it will close this one. A person's message in a DM
+//! with the app is taken (`dm`), and the ED's answer goes in that DM; any other event is
+//! acknowledged and set aside, and counted in the status: channels and threads come with stage 3.
+//! An app uninstalled says so on the socket; an app deleted says nothing, so `auth.test` runs again
+//! every 15 minutes.
 
 use std::future::Future;
 use std::path::Path;
@@ -17,9 +19,13 @@ use io_skeleton::serde_json::{json, Map, Value};
 use io_skeleton::{
     async_trait, Channel, ChannelStatus, Config, Connection, Contract, Listen, Outbound, Sent,
 };
+use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::{self, Message};
 
+use crate::dm::{Dms, Job};
+use crate::event::{self, Read};
 use crate::manifest;
 use crate::socket::{self, Frame, Socket};
 use crate::web::{self, Token, Trouble, Web, Whoami};
@@ -34,12 +40,18 @@ const SILENCE_MAX: Duration = Duration::from_secs(120);
 /// A connection's opening, past which it counts as failed.
 const OPEN_TIME: Duration = Duration::from_secs(30);
 
-/// The node's channel: the app's two tokens, and what it says of its connection.
+/// The names of the tasks a run of `listen` keeps beside its connection.
+const INTAKE: &str = "the worker that takes the messages";
+const WORDS: &str = "the reader of the windows' words";
+const SWEEP: &str = "the reading of the DMs";
+
+/// The node's channel: the app's two tokens, its DMs, and what it says of its connection.
 pub struct Slack {
     bot_token: String,
     app_token: String,
     web: Web,
     tls: Arc<rustls::ClientConfig>,
+    dms: Arc<Dms>,
     state: Arc<Mutex<State>>,
 }
 
@@ -53,7 +65,7 @@ struct State {
     renewals: u64,
     /// The last `auth.test` that went well.
     checked_at: Option<Instant>,
-    /// Events acknowledged and set aside: messages come with the Slack IO's stage 2.
+    /// Events acknowledged and set aside: whatever is no person's message in a DM with the app.
     events: u64,
 }
 
@@ -66,6 +78,8 @@ enum Event {
     Next(Option<Result<Message, tungstenite::Error>>),
     Opened(Result<Socket, Trouble>),
     Checked(Result<Whoami, Trouble>),
+    /// One of the run's tasks ended.
+    Ended(Result<&'static str, JoinError>),
     Ping,
     Check,
 }
@@ -78,7 +92,7 @@ impl Channel for Slack {
             .dials_out()
     }
 
-    async fn start(config: &Config, _dir: &Path) -> Result<Self> {
+    async fn start(config: &Config, dir: &Path) -> Result<Self> {
         // A token missing is refused in `listen`, where the node waits for a new credential.
         let token = |field: &str| {
             config
@@ -89,11 +103,14 @@ impl Channel for Slack {
                 .unwrap_or_default()
                 .to_string()
         };
+        let web = Web::new()?;
+        let bot_token = token("bot_token");
         Ok(Self {
-            bot_token: token("bot_token"),
             app_token: token("app_token"),
-            web: Web::new()?,
             tls: socket::tls().map_err(|error| anyhow!(error))?,
+            dms: Arc::new(Dms::new(web.clone(), bot_token.clone(), dir)),
+            bot_token,
+            web,
             state: Arc::new(Mutex::new(State::default())),
         })
     }
@@ -121,6 +138,21 @@ impl Channel for Slack {
             .map_err(|trouble| stop(&io, trouble))?;
         io.address(&me.address());
         lock(&self.state).workspace = Some(me.team.clone());
+        // The run's tasks end with it: dropped, the set stops them.
+        let (queue, jobs) = mpsc::unbounded_channel();
+        let run = self.dms.run(io.clone(), me.clone(), queue.clone());
+        let mut tasks: JoinSet<&'static str> = JoinSet::new();
+        let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
+        tasks.spawn(async move {
+            dms.intake(shared, jobs).await;
+            INTAKE
+        });
+        let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
+        tasks.spawn(async move {
+            dms.words(shared).await;
+            WORDS
+        });
+        let mut connected = false;
         let mut current = self.opening().await.map_err(|trouble| stop(&io, trouble))?;
         let mut next: Option<Socket> = None;
         let mut opening: Pending<Result<Socket, Trouble>> = None;
@@ -137,6 +169,7 @@ impl Channel for Slack {
                 frame = next_frame(&mut next) => Event::Next(frame),
                 opened = finish(&mut opening) => Event::Opened(opened),
                 checked = finish(&mut checking) => Event::Checked(checked),
+                Some(ended) = tasks.join_next() => Event::Ended(ended),
                 _ = ping.tick() => Event::Ping,
                 _ = check.tick() => Event::Check,
             };
@@ -151,6 +184,16 @@ impl Channel for Slack {
                             io.connection(Connection::Connected);
                             lock(&self.state).connected_at = Some(Instant::now());
                             tracing::info!(workspace = %me.team, "connected to Slack by Socket Mode");
+                            self.dms.heard();
+                            // Once in a run: what came while the node was not there is read.
+                            if !connected {
+                                connected = true;
+                                let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
+                                tasks.spawn(async move {
+                                    dms.sweep(shared).await;
+                                    SWEEP
+                                });
+                            }
                         }
                         Frame::Disconnect(reason) if reason == "link_disabled" => {
                             return Err(refuse(
@@ -169,7 +212,7 @@ impl Channel for Slack {
                             }
                         }
                         Frame::Envelope { id, kind, payload } => {
-                            self.envelope(&io, &mut current, &id, &kind, &payload, &me)
+                            self.envelope(&io, &mut current, &queue, &id, &kind, &payload, &me)
                                 .await?;
                         }
                         Frame::Other => {}
@@ -200,7 +243,7 @@ impl Channel for Slack {
                     match socket::read(&text) {
                         Frame::Envelope { id, kind, payload } => {
                             if let Some(socket) = next.as_mut() {
-                                self.envelope(&io, socket, &id, &kind, &payload, &me)
+                                self.envelope(&io, socket, &queue, &id, &kind, &payload, &me)
                                     .await?;
                             }
                         }
@@ -217,7 +260,7 @@ impl Channel for Slack {
                     match opened {
                         Ok(socket) => next = Some(socket),
                         Err(Trouble::Refused(why)) => return Err(refuse(&io, why)),
-                        Err(Trouble::Unreachable(why)) => tracing::warn!(error = %why,
+                        Err(other) => tracing::warn!(error = %other.why(),
                             "the next Socket Mode connection did not open: listen starts again when this one closes"),
                     }
                 }
@@ -228,9 +271,20 @@ impl Channel for Slack {
                             lock(&self.state).checked_at = Some(Instant::now());
                         }
                         Err(Trouble::Refused(why)) => return Err(refuse(&io, why)),
-                        Err(Trouble::Unreachable(why)) => tracing::warn!(error = %why,
+                        Err(other) => tracing::warn!(error = %other.why(),
                             "auth.test did not answer: the connection goes on, and it is asked again later"),
                     }
+                }
+                // The reading of the DMs ends when each was asked for; the two others go on for
+                // as long as the run does, so one that ended failed: listen starts again.
+                Event::Ended(Ok(SWEEP)) => {}
+                Event::Ended(ended) => {
+                    let why = match ended {
+                        Ok(task) => format!("{task} ended"),
+                        Err(error) => format!("a task of the node's messages failed: {error}"),
+                    };
+                    io.connection(Connection::Unreachable(why.clone()));
+                    bail!(why);
                 }
                 Event::Ping => {
                     if heard.elapsed() > SILENCE_MAX {
@@ -246,6 +300,9 @@ impl Channel for Slack {
                             tracing::debug!(error = %error, "a ping did not go");
                         }
                     }
+                    if connected {
+                        self.dms.heard();
+                    }
                 }
                 Event::Check => {
                     if checking.is_none() {
@@ -258,11 +315,8 @@ impl Channel for Slack {
         }
     }
 
-    async fn send(&self, _out: Outbound) -> Sent {
-        Sent::Failed(
-            "io.chat.slack sends nothing yet: its messages come with the Slack IO's stage 2"
-                .to_string(),
-        )
+    async fn send(&self, out: Outbound) -> Sent {
+        self.dms.post(out).await
     }
 
     fn status(&self) -> ChannelStatus {
@@ -283,10 +337,8 @@ impl Channel for Slack {
             json!(state.checked_at.map(ms_ago)),
         );
         data.insert("events_set_aside".to_string(), json!(state.events));
-        ChannelStatus {
-            data,
-            problem: None,
-        }
+        let problem = self.dms.status(&mut data);
+        ChannelStatus { data, problem }
     }
 }
 
@@ -309,11 +361,13 @@ impl Slack {
     }
 
     /// An envelope, acknowledged at once on the connection it came by. One that says the app was
-    /// uninstalled ends `listen` until a new credential comes; any other is set aside (stage 1).
+    /// uninstalled ends `listen` until a new credential comes. A person's message in a DM with the
+    /// app goes to the worker that takes the messages; anything else is set aside.
     async fn envelope(
         &self,
         io: &Listen,
         socket: &mut Socket,
+        queue: &UnboundedSender<Job>,
         id: &str,
         kind: &str,
         payload: &Value,
@@ -330,9 +384,21 @@ impl Slack {
                     .to_string(),
             ));
         }
-        lock(&self.state).events += 1;
-        tracing::debug!(kind = %kind, event = %payload["event"]["type"].as_str().unwrap_or_default(),
-            "an event set aside: messages come with the Slack IO's stage 2");
+        match event::event(&payload["event"], &me.user_id) {
+            Read::Piece(piece) => {
+                if queue.send(Job::Event(piece)).is_err() {
+                    let why = format!("{INTAKE} is gone");
+                    io.connection(Connection::Unreachable(why.clone()));
+                    bail!(why);
+                }
+            }
+            Read::Not(why) => {
+                lock(&self.state).events += 1;
+                tracing::debug!(kind = %kind, why = %why,
+                    event = %payload["event"]["type"].as_str().unwrap_or_default(),
+                    "an event set aside");
+            }
+        }
         Ok(())
     }
 }
@@ -377,7 +443,8 @@ fn refuse(io: &Listen, why: String) -> Error {
 fn stop(io: &Listen, trouble: Trouble) -> Error {
     match trouble {
         Trouble::Refused(why) => refuse(io, why),
-        Trouble::Unreachable(why) => {
+        other => {
+            let why = other.why();
             io.connection(Connection::Unreachable(why.clone()));
             anyhow!(why)
         }
@@ -393,7 +460,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    use io_skeleton::Secret;
+    use io_skeleton::{File, Reply, Secret};
 
     fn config(tokens: Value) -> Config {
         let mut secrets = BTreeMap::new();
@@ -438,25 +505,71 @@ mod tests {
 
     #[tokio::test]
     async fn a_fresh_instance_names_no_address_and_says_its_connection_in_the_status() {
+        let dir = crate::store::tests::dir("app-fresh");
         let slack = Slack::start(
             &config(json!({"bot_token": " xoxb-1 ", "app_token": "xapp-1"})),
-            Path::new("."),
+            &dir,
         )
         .await;
         // A machine with no root certificates cannot start one: nothing to say here then.
         let Ok(slack) = slack else { return };
         assert_eq!(slack.bot_token, "xoxb-1", "a token is trimmed");
         assert_eq!(slack.address(), None, "learned once connected");
-        let status = slack.status().data;
+        let status = slack.status();
+        assert_eq!(status.problem, None, "its store opened in its directory");
+        let status = status.data;
         assert_eq!(status["renewals"], 0);
         assert_eq!(status["events_set_aside"], 0);
+        assert_eq!(status["conversations"], 0);
+        assert_eq!(status["read_again"], 0);
         assert!(status["connected_ms_ago"].is_null());
         assert!(status.get("workspace").is_none());
     }
 
     #[tokio::test]
+    async fn an_answer_that_is_no_dms_or_carries_files_is_not_sent() {
+        let dir = crate::store::tests::dir("app-send");
+        let slack = Slack::start(
+            &config(json!({"bot_token": "xoxb-1", "app_token": "xapp-1"})),
+            &dir,
+        )
+        .await;
+        let Ok(slack) = slack else { return };
+        let out = |kind: &str, files: Vec<File>| Outbound {
+            text: "hello".to_string(),
+            files,
+            reply: Reply {
+                kind: kind.to_string(),
+                address: "D1".to_string(),
+                params: json!({}),
+            },
+            answers: None,
+            thread_id: None,
+            notice: None,
+            person_name: None,
+            forward: None,
+            cc: Vec::new(),
+        };
+        // Both are refused before anything is asked of Slack.
+        let Sent::Failed(why) = slack.send(out("thread", Vec::new())).await else {
+            panic!("a reply of another kind was sent");
+        };
+        assert!(why.contains("'thread'"), "{why}");
+        let file = File {
+            name: "a.txt".to_string(),
+            mime: None,
+            bytes: vec![1],
+        };
+        let Sent::Failed(why) = slack.send(out("dm", vec![file])).await else {
+            panic!("a file was sent");
+        };
+        assert!(why.contains("no files yet"), "{why}");
+    }
+
+    #[tokio::test]
     async fn a_missing_token_starts_and_is_refused_when_it_listens() {
-        let slack = Slack::start(&config(json!({"bot_token": "xoxb-1"})), Path::new(".")).await;
+        let dir = crate::store::tests::dir("app-token");
+        let slack = Slack::start(&config(json!({"bot_token": "xoxb-1"})), &dir).await;
         let Ok(slack) = slack else { return };
         assert_eq!(slack.app_token, "", "refused in listen, not at start");
     }

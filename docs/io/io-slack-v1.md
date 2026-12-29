@@ -760,10 +760,13 @@ is an ILK with a name, and the way back lives in the skeleton's index.
 
 **Small things, for each part's talk:**
 
-- whether the reaction is taken off once the ED answers, and whether the app takes Slack's stop button;
-- Slack's codes for people, channels and links inside a text, its format, and its length for a message;
-- a message edited or deleted after it was sent, and a message with a file while files are for later;
-- from when a channel is read, the first time the ED is in it.
+- ~~whether the reaction is taken off once the ED answers~~ (it is: §9, part 3, detail 3); whether the app takes
+  Slack's stop button: stage 3;
+- ~~Slack's codes for people, channels and links inside a text, its format, and its length for a message~~ (§9,
+  part 3, details 4 and 8);
+- ~~a message edited or deleted after it was sent, and a message with a file while files are for later~~ (§9, part 3,
+  details 9 and 10);
+- from when a channel is read, the first time the ED is in it: stage 3. A DM: §9, part 3, detail 7.
 
 ## 8. To check live
 
@@ -772,6 +775,17 @@ In a workspace of ours, and judged on Slack's free plan (§2, items 5 and 6).
 **Checked in stage 0** (2026-12-17, §3, "Checked live in stage 0"): a channel's invitation and being taken out; an app
 installed again, and one deleted; Socket Mode's acknowledgement, its tries, an outage and its renewal; the signals'
 calls.
+
+**Checked for stage 2's part 3** (2026-12-29, with the ED's test app in the platform's workspace, on the operator's
+word: *"si, arrancá la parte 3 con los dos chequeos"*):
+
+- **Read only:** `users.info` with the bot's token gives, for a member, `is_email_confirmed`, the two guest flags,
+  `is_bot`, `deleted`, `team_id`, the email and the three names; `users.conversations` with `types=im` lists the app's
+  DMs, Slackbot's among them, each with its user and `is_user_deleted`; `conversations.history` gives the newest
+  first, and with `oldest` leaves out the message at that very `ts`; a person who writes through an app carries a
+  `bot_id` beside their own user, so a bot is told by its user's `is_bot`, never by `bot_id`.
+- **One message written:** `chat.postMessage` with `markdown_text` took bold, italic, a list, a link and code, and
+  Slack kept it as one `rich_text` block. That test message stays in the test DM.
 
 **Left, each for its stage:**
 
@@ -1030,3 +1044,69 @@ kept its first message's id alone, and told its channel nothing of its message's
 - **Not in part 2:** the Slack node reads no word yet and sets every event aside (part 3). No chat
   IO runs a window in a hive but the gate ED's Slack node, which takes no message yet.
 
+**Part 3's twelve details** (put 2026-12-29; the operator, *"si, arrancá la parte 3 con los dos chequeos"*).
+The node, in a DM alone; nothing of the skeleton changes.
+
+1. **What it takes:** a person's messages in a DM with the app. Its own, Slackbot's and other bots' are
+   dropped; a channel's events stay set aside until stage 3.
+2. **Who writes:** the first time it meets a user it asks Slack (`users.info`) for their name and email,
+   kept an hour in memory. The email goes as proven only with the three conditions: Slack marks it
+   confirmed, a full member (no guest), of the app's own workspace. Else the name and the Slack user
+   alone.
+3. **The reaction:** `eyes` on each message once the skeleton took it; taken off when the ED's answer
+   goes in that DM. Left unanswered, it stays, as "seen".
+4. **The answer:** in the DM's main flow, as Markdown (`markdown_text`), 12,000 a message; a longer
+   text in several, cut where a paragraph ends.
+5. **A mark per DM:** the last message that reached the ED, kept in the node's directory (SQLite, as
+   the mail's index). Only part 2's word moves it.
+6. **Reading what was missed:** at a start, or after a lost connection, the node reads each DM from
+   its mark; the same when a window did not reach the ED, after the wait the skeleton names.
+7. **The first time:** a node made anew reads nothing older than its first connection (the test DM
+   of 2026-12-18 is not answered); a DM it never saw is read from when the node last was connected.
+8. **Slack's codes** in a text become words (`@Name`, `#channel`, the address of a link): no Slack id
+   reaches the ED.
+9. **Edited and deleted messages** are not taken: the ED keeps what it read.
+10. **Files:** the text goes with a fixed line that names the file and says files by Slack are not
+    read yet. Files are a later stage.
+11. **Slack's stop button:** stage 3. It is Slack's own, drawn beside "processing" in a channel's
+    thread; a DM shows none, and an ED writes text alone.
+12. **The status** adds how many DMs it knows and how many messages the reading brought, with no
+    Slack id.
+
+The limit told: the reading makes one call per DM, so hundreds of DMs take minutes.
+
+**Part 3 as built (branch `coa/slack2-node`, on top of part 2's).** The node alone
+(`nodes/io/io-chat-slack`, [its README](../../nodes/io/io-chat-slack/README.md)); no message's shape and
+nothing of the skeleton changed.
+
+- **One worker takes every message** (`dm.rs`, `intake`), one at a time, so a DM's messages keep
+  their order. The socket's loop only acknowledges and hands a person's DM message over. Two more
+  tasks live as long as a run of `listen`: the reader of the windows' words, and the reading of the
+  DMs once connected.
+- **A DM's progress is in the node's store** (`store.rs`, `mark.rs`: `slack.db` in its directory), not
+  in memory: its mark, the messages owed (handed to the skeleton, their window's word to come) and
+  those done beyond an owed one. A new credential starts a second instance of the channel while the
+  one before still runs, and a window's word goes to whichever reads it; with the progress shared
+  and each step one transaction, no message reaches the ED twice and the mark never passes one
+  that is owed.
+- **The messages the skeleton took are remembered** for 30 days, each with the window it went in and
+  whether it still carries the reaction. That is how an answer finds the messages it answers
+  (`Outbound::answers` is the id of its window's first message), and how a message Slack brings
+  late is told from a repeat: one at or before the mark that the node never met, no older than 15
+  minutes, is taken; one it met is dropped.
+- **Decided while building, inside the details:**
+  - an answer that carries files is refused to its sender with the reason, and nothing of it is
+    sent: a file dropped in silence would leave the ED believing it went;
+  - a message that goes on in its DM and answers none (`answers` empty: a task that is due, a later
+    result) takes no reaction off;
+  - one reading of a DM takes 1,000 messages at most, the newest; more is logged and the oldest
+    are left;
+  - while a DM waits to be read again, its new messages are not handed: they come with that
+    reading, in their order;
+  - a message owed for more than 10 minutes that its DM no longer holds was deleted there, and is
+    left;
+  - Slack's refusal to say who wrote a message (an error of `users.info`'s own) leaves that message
+    alone, with a warning in the log; a failure for the moment has its DM read again later.
+- **Not in part 3:** files in and out; writing first by Slack (`Channel::open`); channels and
+  threads, and Slack's stop button (stage 3). Nothing of stage 2 ran on a hive yet: its one release
+  and its gate follow.

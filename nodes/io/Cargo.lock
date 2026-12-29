@@ -963,6 +963,7 @@ dependencies = [
  "futures-util",
  "io-skeleton",
  "reqwest",
+ "rusqlite",
  "rustls",
  "rustls-native-certs",
  "tokio",
