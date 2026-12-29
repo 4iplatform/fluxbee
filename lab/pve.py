@@ -155,7 +155,9 @@ def wait_task(upid, timeout=600):
                 return
             sys.exit("  task failed: %s" % ex)
         if time.time() - t0 > timeout:
-            sys.exit("  task timeout after %ss" % timeout)
+            # Only this wait ends: the task itself is NOT stopped and may still be running on its
+            # server (VM 110's disk move, 2026-12-29). Read its state before anything else.
+            sys.exit("  task timeout after %ss: the wait ended, the task was not stopped and may still run" % timeout)
         time.sleep(2)
 
 

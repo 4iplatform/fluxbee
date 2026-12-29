@@ -16502,6 +16502,12 @@ router reviews.
   hive's system disk. Still on the NAS: VM 104 (mail), VM 110 (build), Cloud's 300 and 301, the template, and the
   four old disks until the operator says to delete them. The finding stays open: the NAS's NFS still stops
   answering after a change of its own, and the servers' mount of it does not come back on 4.0.
+- **VM 104 moved the same way (2026-12-29 04:33Z); VM 110's move does not end (open, the operator's to decide).**
+  On fb-pve0011 the task `qmmove` of VM 110 (80 G), sent 04:34:18Z, was still running at 05:34:45Z with its log
+  ended at 22 % (17.6 of 80 GiB); the lab tool's wait ended at 3600 s and nothing was cancelled. VM 110 is
+  stopped, its configuration unchanged (disk on the NAS). Not told apart: a silence of the NAS's NFS toward
+  fb-pve0011, or a copy that is only slow; that server's kernel log tells (`nfs: server … not responding`). No
+  change had been made on the NAS: if it is the NAS, it stopped answering under a long read alone.
 
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
