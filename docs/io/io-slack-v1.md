@@ -832,5 +832,16 @@ entity.. va derecho y confiamos en el email ... seria (a) con recaudos"*):
     email or a phone a person only typed is kept as a note, never looked up and never merged on
     ([control-path-hardening-v1](../control-path-hardening-v1.md) §7, FINDINGS A-42 and A-523), since nobody
     proves it. What joins two ILKs is an email its channel vouches for.
-  - Put to the operator: whether the frontdesk asks for those channels, and on what proof it joins.
+  - **Closed 2026-12-29** (*"si, el frontdesk sigue pidiendo solo el nombre, sigamos"*): the frontdesk goes on
+    asking for the name alone. A channel is proven by being written from: the Slack user is on the person's ILK
+    already, and the email Slack gave counts as proven by its channel, so identity's join works on it at the
+    registration with nothing typed. A phone, or anything else a person types, stays a note until they write
+    from it or the operator edits it.
+  - **How the email gets there, corrected the same day (mine, to agree with the piece):** I said the Slack node
+    hands it to the frontdesk. No message may carry an address (FINDINGS A-513; the ICH doc's §3.3: identity
+    is the one place where an outside identifier is written), so the node gives it to SY.identity, and the
+    registration finds it there. The outcome is the same.
+  - **Put to the operator next:** a writer whose email, as Slack gives it, is held by a temporary ILK of the
+    same tenant (someone who wrote to an ED by mail and never registered): the same person from the first
+    message, or a stranger until the frontdesk.
 
