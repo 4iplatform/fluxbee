@@ -1251,8 +1251,32 @@ impl InboundHandle {
                 .or_else(just_registered)
                 .ok_or_else(|| refused(NOT_REGISTERED, "nobody registered the address"));
         }
+        self.by_the_writers_door(&Writer::person(address), identity_timeout)
+            .await
+    }
+
+    /// Whose ILK SY.identity says `found` is: someone the channel found for a `CONVERSATION_OPEN`
+    /// that names a person the node has no address of (`Channel::find`, stage 2 §4). They enter by
+    /// the writer's door, as when they write (`writer_ilk`): with the name the channel shows and
+    /// what it proved of them, by which SY.identity finds someone it knows already and writes the
+    /// address on them. Whether that is the person the request named is the caller's to check.
+    pub(crate) async fn found(
+        &self,
+        found: &Writer,
+        identity_timeout: Duration,
+    ) -> Result<String, OpenRefused> {
+        self.by_the_writers_door(found, identity_timeout).await
+    }
+
+    /// `writer`'s ILK by the writer's door (`writer_ilk`), for a conversation to open: why not, as
+    /// an open is refused.
+    async fn by_the_writers_door(
+        &self,
+        writer: &Writer,
+        identity_timeout: Duration,
+    ) -> Result<String, OpenRefused> {
         self.0
-            .writer_ilk(&Writer::person(address), identity_timeout)
+            .writer_ilk(writer, identity_timeout)
             .await
             .map_err(|not_taken| {
                 let code = if not_taken.reason.starts_with("identity_refused") {

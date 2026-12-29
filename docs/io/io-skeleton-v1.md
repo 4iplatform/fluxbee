@@ -153,6 +153,10 @@ pub trait Channel: Sized + Send + Sync + 'static {
     /// Opens a conversation with a person's address, so the node the config names can write first
     /// (stage 2 §4). Nothing is sent. Called once at a time, with `send`. By default: not opened.
     async fn open(&self, address: &str) -> Result<Opening, String> { /* not opened */ }
+    /// Who a person is in the channel, by their identifiers of the type the contract declares
+    /// (`finds_people_by`), for one the node has no address of (stage 2 §4): said as a writer is,
+    /// with the one of them the channel found them by. Nothing is sent. By default: nobody.
+    async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> { Ok(None) }
 }
 ```
 
@@ -217,7 +221,10 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - credentials, each with its vault resource type;
   - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge;
   - how its messages arrive: in pieces, the default, or `whole_messages()`, as a mail does
-    ([stage 2](io-skeleton-v1-stage-2.md) §2). It is the channel's nature, not a config's choice.
+    ([stage 2](io-skeleton-v1-stage-2.md) §2). It is the channel's nature, not a config's choice;
+  - the type of identifier it finds its people by besides its own addresses, when it has a
+    directory of them: `finds_people_by("email")` ([stage 2](io-skeleton-v1-stage-2.md) §4). None
+    by default. The contract's payload shows it as `finds_by`.
 - **`Arrival`**, what came in:
   - `from`: who wrote, in the channel's terms, as a person or an agent;
   - `conversation`, one of the SDK's three kinds: a thread inside a conversation, a conversation, or
@@ -635,6 +642,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     which the ED's software says of an address written in the message it answers; else the open is
     refused with `not_registered`.
   - The node's own address is written to by nobody: `own_address`.
+  - A person the node has no address of is asked of a channel that finds its people by one more
+    type of identifier, within 20 s, and enters by the writer's door
+    ([stage 2](io-skeleton-v1-stage-2.md) §4).
   - The channel's `open` makes the conversation, through the send queue, within 60 s, and sends
     nothing to the person.
   - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, person_ilk, ich, channel}`: the thread,

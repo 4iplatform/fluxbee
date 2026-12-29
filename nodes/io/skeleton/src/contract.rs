@@ -134,6 +134,7 @@ pub struct Contract {
     credentials: Vec<Credential>,
     reach: Reach,
     arrives: Arrives,
+    finds_by: Option<String>,
 }
 
 impl Contract {
@@ -148,6 +149,7 @@ impl Contract {
             credentials: Vec::new(),
             reach: Reach::DialsOut,
             arrives: Arrives::InPieces,
+            finds_by: None,
         }
     }
 
@@ -203,6 +205,16 @@ impl Contract {
         self
     }
 
+    /// The channel finds its people by an identifier of one more type, `id_type` as SY.identity
+    /// names a medium (`email`), besides its own addresses: when the node the config names writes
+    /// first to a person the node has no address of, the skeleton asks the channel who they are by
+    /// their identifiers of that type (`Channel::find`, docs/io/io-skeleton-v1-stage-2.md §4). A
+    /// channel that declares none is never asked.
+    pub fn finds_people_by(mut self, id_type: &str) -> Self {
+        self.finds_by = Some(id_type.to_string());
+        self
+    }
+
     pub fn channel(&self) -> &str {
         &self.channel
     }
@@ -225,6 +237,12 @@ impl Contract {
 
     pub fn arrives(&self) -> Arrives {
         self.arrives
+    }
+
+    /// The type of identifier the channel finds its people by, besides its own, when it declares
+    /// one (`finds_people_by`).
+    pub fn finds_by(&self) -> Option<&str> {
+        self.finds_by.as_deref()
     }
 
     /// Whether the node reports a connection of its own: it does when it dials out.
@@ -290,6 +308,23 @@ impl Contract {
                 problems.push(format!(
                     "the credential '{}' names no vault resource type",
                     credential.name
+                ));
+            }
+        }
+        if let Some(id_type) = &self.finds_by {
+            // A medium's type, as identity names one: the same shape as a channel's name.
+            let type_ok = !id_type.is_empty()
+                && id_type.chars().count() <= CHANNEL_NAME_MAX_CHARS
+                && id_type
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if !type_ok {
+                problems.push(format!(
+                    "the type '{id_type}' the channel finds its people by must be 1 to {CHANNEL_NAME_MAX_CHARS} lowercase letters, digits or '-'"
+                ));
+            } else if *id_type == self.channel {
+                problems.push(format!(
+                    "the channel finds its people by '{id_type}', its own type: a person's address in the channel is found already"
                 ));
             }
         }
@@ -553,6 +588,21 @@ mod tests {
         assert_eq!(problems.len(), 4, "{problems:?}");
         let long = Contract::new(&"a".repeat(CHANNEL_NAME_MAX_CHARS + 1), "chat");
         assert_eq!(long.problems().len(), 1);
+    }
+
+    #[test]
+    fn a_channel_may_find_its_people_by_one_more_type_of_identifier() {
+        assert_eq!(chat().finds_by(), None);
+        let finds = chat().finds_people_by("email");
+        assert_eq!(finds.finds_by(), Some("email"));
+        assert!(finds.problems().is_empty(), "{:?}", finds.problems());
+        // Its own type is found already, and a type is named as identity names a medium.
+        let long = "a".repeat(CHANNEL_NAME_MAX_CHARS + 1);
+        for wrong in ["chat", "", "E mail", long.as_str()] {
+            let problems = chat().finds_people_by(wrong).problems();
+            assert_eq!(problems.len(), 1, "{wrong:?}: {problems:?}");
+            assert!(problems[0].contains("finds its people by"), "{problems:?}");
+        }
     }
 
     #[test]

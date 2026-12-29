@@ -11,6 +11,12 @@
 //! registers only when the request says so (`register`), which the ED's software says of an address
 //! written in the message it answers. The node's own address is written to by nobody
 //! (`own_address`).
+//!
+//! A person the node has no address of may still be someone its channel knows: a channel whose
+//! contract says it finds its people by one more type of identifier (`Contract::finds_people_by`)
+//! is asked who they are by the person's identifiers of that type (`Channel::find`). Whom it
+//! answers enters by the writer's door, as when they write: SY.identity says whose the address is,
+//! and the conversation opens only when that is the person the request named (stage 2 §4).
 
 use std::time::Duration;
 
@@ -24,27 +30,43 @@ use crate::channel::Channel;
 use crate::control::Control;
 use crate::conversations::{now_ms, Conversations};
 use crate::inbound::conversation_ids;
-use crate::message::ADDRESS_MAX_BYTES;
+use crate::message::{Writer, ADDRESS_MAX_BYTES};
 use crate::runtime::not_running;
 
 pub(crate) const MSG_CONVERSATION_OPEN: &str = "CONVERSATION_OPEN";
 pub(crate) const MSG_CONVERSATION_OPEN_RESPONSE: &str = "CONVERSATION_OPEN_RESPONSE";
 
 /// A `CONVERSATION_OPEN` that passed the door, waiting for the channel: the request, answered once
-/// the channel opened the conversation or did not; the person's address in the channel; and the
-/// person, when the request named one. When it named an address, the send worker finds who holds
-/// it before the channel opens, and registers one nobody holds only when the request says so
-/// (`register`).
+/// the channel opened the conversation or did not, and whom it names.
 #[derive(Debug, Clone)]
 pub(crate) struct OpenRequest {
     pub msg: Message,
-    pub address: String,
-    pub person: Option<String>,
-    pub register: bool,
+    pub to: OpenTo,
+}
+
+/// Whom a `CONVERSATION_OPEN` names, as its door read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenTo {
+    /// A person, at their address in the channel.
+    Person { person: String, address: String },
+    /// A person the node has no address of, whom its channel may find by `known`: their
+    /// identifiers of the type the channel's contract declares. The send worker asks the channel,
+    /// and whom it answers enters by the writer's door.
+    Sought { person: String, known: Vec<String> },
+    /// An address as text. The send worker finds who holds it before the channel opens, and
+    /// registers one nobody holds only when the request says so (`register`).
+    Address { address: String, register: bool },
 }
 
 /// The refusal of an address nobody holds that the request does not ask to register.
 pub(crate) const NOT_REGISTERED: &str = "not_registered";
+/// The refusal of a person the channel cannot write to: no address of theirs, and nobody the
+/// channel finds by what identity holds of them.
+pub(crate) const NO_ADDRESS: &str = "no_address";
+/// The most identifiers of a person a channel is asked to find them by.
+pub(crate) const FIND_BY_MAX: usize = 5;
+/// How long a channel has to say who a person is.
+pub(crate) const FIND_DEADLINE: Duration = Duration::from_secs(20);
 /// The refusal of the node's own address.
 pub(crate) const OWN_ADDRESS: &str = "own_address";
 
@@ -142,9 +164,11 @@ impl<C: Channel> Control<C> {
             (None, Some(address)) => {
                 return Ok(OpenRequest {
                     msg: msg.clone(),
-                    address: open_address(address)?,
-                    person: None,
-                    register: msg.payload.get("register").and_then(Value::as_bool) == Some(true),
+                    to: OpenTo::Address {
+                        address: open_address(address)?,
+                        register: msg.payload.get("register").and_then(Value::as_bool)
+                            == Some(true),
+                    },
                 })
             }
             _ => {
@@ -166,23 +190,178 @@ impl<C: Channel> Control<C> {
                 format!("identity's shared memory was not read: {error}"),
             )
         })?;
-        let channel = self.contract.channel();
         let tenant = self.settings.tenant.as_deref().unwrap_or_default();
-        let address = identifier_to_write_to(&identifiers, channel, tenant)
-            .map(|held| held.identifier.clone())
-            .ok_or_else(|| {
-                refused(
-                    "no_address",
-                    format!("{person} has no address in {channel} this IO can write to"),
-                )
-            })?;
+        let to = person_to(
+            person,
+            &identifiers,
+            self.contract.channel(),
+            self.contract.finds_by(),
+            tenant,
+        )?;
         Ok(OpenRequest {
             msg: msg.clone(),
-            address,
-            person: Some(person.to_string()),
-            register: false,
+            to,
         })
     }
+}
+
+/// Where `person`, whom a `CONVERSATION_OPEN` names, is written to in `channel` by an IO of
+/// `tenant`, from `identifiers`, what identity holds of them: at their address of the channel's
+/// type (docs/ich-and-identifiers-v1.md §3.5); else, when the channel finds its people by one more
+/// type (`finds_by`), someone to ask the channel for by their identifiers of that type; else
+/// `no_address`.
+pub(crate) fn person_to(
+    person: &str,
+    identifiers: &[PersonIdentifier],
+    channel: &str,
+    finds_by: Option<&str>,
+    tenant: &str,
+) -> Result<OpenTo, OpenRefused> {
+    if let Some(held) = identifier_to_write_to(identifiers, channel, tenant) {
+        return Ok(OpenTo::Person {
+            person: person.to_string(),
+            address: held.identifier.clone(),
+        });
+    }
+    let known = finds_by
+        .map(|id_type| identifiers_to_find_by(identifiers, id_type, tenant))
+        .unwrap_or_default();
+    if known.is_empty() {
+        return Err(refused(
+            NO_ADDRESS,
+            format!("{person} has no address in {channel} this IO can write to"),
+        ));
+    }
+    Ok(OpenTo::Sought {
+        person: person.to_string(),
+        known,
+    })
+}
+
+/// A person's identifiers of the type `id_type` that an IO of `tenant` sees, the installation's
+/// and its own, in the order it would write to them (the SDK's `identifier_to_write_to`, the one
+/// rule of docs/ich-and-identifiers-v1.md §3.5), each once, letter case aside, `FIND_BY_MAX` at
+/// most: what a channel is asked to find the person by.
+fn identifiers_to_find_by(
+    identifiers: &[PersonIdentifier],
+    id_type: &str,
+    tenant: &str,
+) -> Vec<String> {
+    let mut left = identifiers.to_vec();
+    let mut known: Vec<String> = Vec::new();
+    while known.len() < FIND_BY_MAX {
+        let Some(next) = identifier_to_write_to(&left, id_type, tenant).cloned() else {
+            break;
+        };
+        left.retain(|held| held != &next);
+        if !known
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(&next.identifier))
+        {
+            known.push(next.identifier);
+        }
+    }
+    known
+}
+
+/// Asks the running `instance` who `person` is in its channel, by `known`, their identifiers of
+/// the type `finds_by` its contract declares, within `deadline`: whom it answers, checked
+/// (`checked_find`). `no_address` when it finds nobody, `not_opened` when it could not look.
+/// Nothing is sent to the person, and nothing is written yet.
+pub(crate) async fn find_through<C: Channel>(
+    instance: &C,
+    finds_by: &str,
+    person: &str,
+    known: &[String],
+    deadline: Duration,
+) -> Result<Writer, OpenRefused> {
+    match tokio::time::timeout(deadline, instance.find(known)).await {
+        Err(_) => Err(refused(
+            "not_opened",
+            format!(
+                "the channel took longer than {} s to say who {person} is",
+                deadline.as_secs()
+            ),
+        )),
+        Ok(Err(reason)) => Err(refused(
+            "not_opened",
+            format!("the channel could not look {person} up: {reason}"),
+        )),
+        Ok(Ok(None)) => Err(refused(
+            NO_ADDRESS,
+            format!("the channel finds nobody by {person}'s {finds_by}"),
+        )),
+        Ok(Ok(Some(found))) => checked_find(found, finds_by, person, known),
+    }
+}
+
+/// Whom a channel answered to `find`, taken only as the skeleton asked: a person, at an address
+/// identity can keep, found by one of `known`, the identifiers of the type `finds_by` it was
+/// given, which it says it proves. A channel never ties an address to an identifier the person
+/// does not hold: what it proves is what SY.identity finds the person by.
+fn checked_find(
+    found: Writer,
+    finds_by: &str,
+    person: &str,
+    known: &[String],
+) -> Result<Writer, OpenRefused> {
+    if found.agent {
+        return Err(refused(
+            NO_ADDRESS,
+            format!("whom the channel finds by {person}'s {finds_by} is a program, no person"),
+        ));
+    }
+    let address = found.address.trim();
+    if address.is_empty() || open_address(address).is_err() {
+        return Err(refused(
+            "not_opened",
+            format!("the channel answered no address identity can keep for {person}"),
+        ));
+    }
+    let same = |one: &str, other: &str| match (
+        canonical_identifier(finds_by, one),
+        canonical_identifier(finds_by, other),
+    ) {
+        (Some(one), Some(other)) => one.eq_ignore_ascii_case(&other),
+        _ => one.trim().eq_ignore_ascii_case(other.trim()),
+    };
+    let proved = found.proven.as_ref().is_some_and(|proven| {
+        proven.kind.trim().eq_ignore_ascii_case(finds_by)
+            && known.iter().any(|held| same(held, &proven.identifier))
+    });
+    if !proved {
+        return Err(refused(
+            "not_opened",
+            format!(
+                "the channel did not say which {finds_by} of {person}'s it found them by, among \
+                 the ones it was given"
+            ),
+        ));
+    }
+    Ok(Writer {
+        address: address.to_string(),
+        ..found
+    })
+}
+
+/// Whether `answered`, the ILK SY.identity gave for whom the channel found, is `person`, the one
+/// the request named: the same ILK, or one person by `same_person`, identity's merges (`None` when
+/// they cannot be read). Anyone else is known to identity as another person, and nobody writes to
+/// them in `person`'s name.
+pub(crate) fn found_is(
+    person: &str,
+    answered: &str,
+    same_person: impl FnOnce(&str, &str) -> Option<bool>,
+) -> Result<(), OpenRefused> {
+    if person.trim().eq_ignore_ascii_case(answered.trim())
+        || same_person(person, answered) == Some(true)
+    {
+        return Ok(());
+    }
+    Err(refused(
+        NO_ADDRESS,
+        format!("whom the channel finds for {person} is known to identity as another person"),
+    ))
 }
 
 /// Opens the conversation to `address`, `person`'s, through the running `instance`, whose own address

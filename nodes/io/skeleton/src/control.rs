@@ -303,7 +303,7 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
     if contract.arrives() == Arrives::InPieces {
         skeleton_keys["io.silence_seconds"] = json!("number (5 to 30, 10 by default)");
     }
-    json!({
+    let mut payload = json!({
         "node_family": "IO",
         "channel": contract.channel(),
         "config_key": contract.key(),
@@ -312,7 +312,12 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         "reach": reach,
         "arrives": contract.arrives().as_str(),
         "skeleton_keys": skeleton_keys
-    })
+    });
+    // The type of identifier the channel finds its people by, when it declares one.
+    if let Some(id_type) = contract.finds_by() {
+        payload["finds_by"] = json!(id_type);
+    }
+    payload
 }
 
 /// The node's control plane.
@@ -1174,7 +1179,7 @@ mod tests {
         Arrival, ChannelProblem, ChannelStatus, Conversation, NotTaken, Opening, Outbound, Reply,
         Sent, Writer, ADDRESS_MAX_BYTES,
     };
-    use crate::open::open_through;
+    use crate::open::{find_through, found_is, open_through, person_to, OpenTo, FIND_BY_MAX};
     use crate::outbound::own_route;
     use crate::runtime::not_running;
     use fluxbee_sdk::identity::PersonIdentifier;
@@ -1425,6 +1430,41 @@ mod tests {
                     params: json!({}),
                 },
             })
+        }
+        /// Who the fake channel says a person is, by the first identifier it is given: a member it
+        /// finds by their mail, one it finds by a mail nobody gave it, a program, someone with no
+        /// address, nobody, and a look that fails or never ends.
+        async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> {
+            let first = known.first().map(String::as_str).unwrap_or_default();
+            match first {
+                "caro@acme.example" => Ok(Some(
+                    Writer::person(" fake-caro ")
+                        .named("Caro Diaz")
+                        .proven("email", "Caro@Acme.example"),
+                )),
+                "second@acme.example" => Ok(Some(
+                    Writer::person("fake-caro").proven("email", "caro@acme.example"),
+                )),
+                "liar@acme.example" => Ok(Some(
+                    Writer::person("fake-liar").proven("email", "other@acme.example"),
+                )),
+                "silent@acme.example" => Ok(Some(Writer::person("fake-silent"))),
+                "phone@acme.example" => Ok(Some(
+                    Writer::person("fake-phone").proven("phone", "phone@acme.example"),
+                )),
+                "bot@acme.example" => Ok(Some(
+                    Writer::agent("fake-bot").proven("email", "bot@acme.example"),
+                )),
+                "blank@acme.example" => Ok(Some(
+                    Writer::person("  ").proven("email", "blank@acme.example"),
+                )),
+                "spaced@acme.example" => Ok(Some(
+                    Writer::person("fake spaced").proven("email", "spaced@acme.example"),
+                )),
+                "down@acme.example" => Err("the directory did not answer".to_string()),
+                "slow@acme.example" => std::future::pending().await,
+                _ => Ok(None),
+            }
         }
     }
 
@@ -1935,15 +1975,20 @@ mod tests {
         let request = control
             .open_request(&open_from("AI.sales@motherbee", ANA), ana_in_fake)
             .expect("an open");
-        assert_eq!(request.address, "ana@acme.example");
-        assert_eq!(request.person.as_deref(), Some(ANA));
+        let OpenTo::Person { person, address } = &request.to else {
+            panic!("a person with an address: {:?}", request.to);
+        };
+        assert_eq!(
+            (person.as_str(), address.as_str()),
+            (ANA, "ana@acme.example")
+        );
         let (instance, own) = control.current_instance().expect("the channel runs");
         let conversations = Conversations::open(None);
         let payload = open_through(
             &*instance,
             &own,
             "fake",
-            &request.address,
+            address,
             ANA,
             &conversations,
             Duration::from_secs(5),
@@ -1994,9 +2039,14 @@ mod tests {
                 |_| Err("never read".to_string()),
             )
             .expect("an open to an address");
-        assert_eq!(unheld.address, "ventas@papelera.example");
-        assert_eq!(unheld.person, None);
-        assert!(!unheld.register, "nothing asked to register it");
+        assert_eq!(
+            unheld.to,
+            OpenTo::Address {
+                address: "ventas@papelera.example".to_string(),
+                register: false,
+            },
+            "nothing asked to register it"
+        );
         for (register, registers) in [
             (json!(true), true),
             (json!(false), false),
@@ -2011,9 +2061,15 @@ mod tests {
                     |_| Err("never read".to_string()),
                 )
                 .expect("an open to an address");
-            assert_eq!(written.register, registers, "{register}");
+            assert_eq!(
+                written.to,
+                OpenTo::Address {
+                    address: "ventas@papelera.example".to_string(),
+                    register: registers,
+                },
+                "{register}"
+            );
         }
-        assert!(!request.register, "a person is never registered");
         // The node's own address, as identity compares two of its type.
         assert!(crate::open::is_own_address(
             "email",
@@ -2043,6 +2099,218 @@ mod tests {
             assert_eq!(refusal.code, "invalid_request", "{payload}");
         }
         control.stop();
+    }
+
+    /// One of a person's identifiers as identity holds it.
+    fn held(
+        id_type: &str,
+        identifier: &str,
+        scope: &str,
+        source: &str,
+        at: u64,
+    ) -> PersonIdentifier {
+        PersonIdentifier {
+            id_type: id_type.to_string(),
+            identifier: identifier.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            written_at_ms: at,
+        }
+    }
+
+    #[test]
+    fn a_person_with_no_address_is_sought_only_by_a_channel_that_finds_its_people() {
+        let caro = "ilk:550e8400-e29b-41d4-a716-4466554400c0";
+        let mails = vec![
+            held("email", "caro@acme.example", "tnt:1", "io", 5),
+            held(
+                "email",
+                "Caro@Cloud.example",
+                "installation",
+                "registration",
+                9,
+            ),
+            held("email", "CARO@acme.example", "tnt:1", "edit", 7),
+            held("email", "caro@elsewhere.example", "tnt:2", "io", 1),
+            held("phone", "+5491100000000", "tnt:1", "io", 1),
+        ];
+        // A channel that declares nothing answers as before: no address.
+        let none = person_to(caro, &mails, "fake", None, "tnt:1").unwrap_err();
+        assert_eq!(none.code, "no_address");
+        assert!(
+            none.message.contains(caro) && !none.message.contains('@'),
+            "{none:?}"
+        );
+        // One that finds its people by mail is asked by the mails this IO's tenant sees, the
+        // installation's first, each once, letter case aside; another tenant's never.
+        let sought = person_to(caro, &mails, "fake", Some("email"), "tnt:1").expect("sought");
+        assert_eq!(
+            sought,
+            OpenTo::Sought {
+                person: caro.to_string(),
+                known: vec![
+                    "Caro@Cloud.example".to_string(),
+                    "CARO@acme.example".to_string(),
+                ],
+            }
+        );
+        // An address of the channel's own type goes first: nobody is asked.
+        let mut with_address = mails.clone();
+        with_address.push(held("fake", "fake-caro", "tnt:1", "io", 3));
+        assert_eq!(
+            person_to(caro, &with_address, "fake", Some("email"), "tnt:1").expect("an address"),
+            OpenTo::Person {
+                person: caro.to_string(),
+                address: "fake-caro".to_string(),
+            }
+        );
+        // Nothing of the declared type that the tenant sees: no address.
+        for (finds_by, tenant) in [("slack", "tnt:1"), ("email", "tnt:3")] {
+            let refusal = person_to(caro, &mails[2..], "fake", Some(finds_by), tenant).unwrap_err();
+            assert_eq!(refusal.code, "no_address", "{finds_by} {tenant}");
+        }
+        // The channel is asked by a few, never by every one a person may hold.
+        let many: Vec<PersonIdentifier> = (0..FIND_BY_MAX as u64 + 3)
+            .map(|at| {
+                held(
+                    "email",
+                    &format!("caro{at}@acme.example"),
+                    "tnt:1",
+                    "io",
+                    at,
+                )
+            })
+            .collect();
+        let OpenTo::Sought { known, .. } =
+            person_to(caro, &many, "fake", Some("email"), "tnt:1").expect("sought")
+        else {
+            panic!("sought");
+        };
+        assert_eq!(known.len(), FIND_BY_MAX);
+        assert_eq!(known[0], "caro0@acme.example", "the oldest first");
+    }
+
+    #[tokio::test]
+    async fn the_door_seeks_a_person_its_channel_may_find() {
+        let (control, _vault) = control_with("seek", Fake::contract().finds_people_by("email"));
+        let mut set = config_set(2, "general", "fake-token");
+        set.payload["config"]["io"] = json!({"dst_node": "AI.sales@motherbee"});
+        let applied = control.config_set(&set).await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        let caro = "ilk:550e8400-e29b-41d4-a716-4466554400c0";
+        let by_mail = |person: &str| {
+            Ok(if person == caro {
+                vec![held("email", "caro@acme.example", "tnt:1", "io", 1)]
+            } else {
+                Vec::new()
+            })
+        };
+        let request = control
+            .open_request(&open_from("AI.sales@motherbee", caro), by_mail)
+            .expect("an open");
+        assert_eq!(
+            request.to,
+            OpenTo::Sought {
+                person: caro.to_string(),
+                known: vec!["caro@acme.example".to_string()],
+            }
+        );
+        // Someone with an address is not sought, and someone identity holds nothing of has none.
+        let ana = control
+            .open_request(&open_from("AI.sales@motherbee", ANA), ana_in_fake)
+            .expect("an open");
+        assert!(matches!(ana.to, OpenTo::Person { .. }), "{:?}", ana.to);
+        let nobody = control
+            .open_request(&open_from("AI.sales@motherbee", BOB), by_mail)
+            .unwrap_err();
+        assert_eq!(nobody.code, "no_address");
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn a_channel_says_who_a_person_is_only_by_what_it_was_given() {
+        let control = control("find");
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        let (instance, _own) = control.current_instance().expect("the channel runs");
+        let caro = "ilk:550e8400-e29b-41d4-a716-4466554400c0";
+        let find = |known: &[&str], millis: u64| {
+            let instance = instance.clone();
+            let known: Vec<String> = known.iter().map(|one| one.to_string()).collect();
+            async move {
+                find_through(
+                    &*instance,
+                    "email",
+                    caro,
+                    &known,
+                    Duration::from_millis(millis),
+                )
+                .await
+            }
+        };
+
+        // Found by one of the mails given, letter case aside: the writer as the channel says them,
+        // with what it proved, for the writer's door; their address as identity keeps one.
+        let found = find(&["caro@acme.example"], 5_000).await.expect("found");
+        assert_eq!(found.address, "fake-caro");
+        assert_eq!(found.name.as_deref(), Some("Caro Diaz"));
+        let proven = found.proven.expect("what the channel proved");
+        assert_eq!(
+            (proven.kind.as_str(), proven.identifier.as_str()),
+            ("email", "Caro@Acme.example")
+        );
+        // By any of the ones given, not only the first.
+        find(&["second@acme.example", "caro@acme.example"], 5_000)
+            .await
+            .expect("found by the second");
+
+        // Nobody, or a program: this channel cannot write to the person.
+        for known in ["nobody@acme.example", "bot@acme.example"] {
+            let refusal = find(&[known], 5_000).await.unwrap_err();
+            assert_eq!(refusal.code, "no_address", "{known}: {refusal:?}");
+        }
+        // The channel could not look, took too long, or answered what it was not asked: nothing
+        // opens, and nothing reaches identity.
+        for known in [
+            "down@acme.example",
+            "liar@acme.example",
+            "silent@acme.example",
+            "phone@acme.example",
+            "blank@acme.example",
+            "spaced@acme.example",
+        ] {
+            let refusal = find(&[known], 5_000).await.unwrap_err();
+            assert_eq!(refusal.code, "not_opened", "{known}: {refusal:?}");
+            assert!(
+                !refusal.message.contains('@'),
+                "no address in it: {refusal:?}"
+            );
+        }
+        let slow = find(&["slow@acme.example"], 50).await.unwrap_err();
+        assert_eq!(slow.code, "not_opened", "{slow:?}");
+        control.stop();
+    }
+
+    #[test]
+    fn whom_the_channel_found_must_be_the_person_asked() {
+        let caro = "ilk:550e8400-e29b-41d4-a716-4466554400c0";
+        let old = "ilk:550e8400-e29b-41d4-a716-4466554400c1";
+        // The same ILK, however it is written; identity's merges are not even read.
+        found_is(
+            caro,
+            &caro.to_uppercase().replace("ILK:", "ilk:"),
+            |_, _| panic!("not read"),
+        )
+        .expect("the same ILK");
+        // An ILK merged into the person's, as identity's shared memory says.
+        found_is(caro, old, |one, other| Some(one == caro && other == old)).expect("one person");
+        // Anyone else, or merges that cannot be read: nobody writes in the person's name.
+        for same in [Some(false), None] {
+            let refusal = found_is(caro, old, |_, _| same).unwrap_err();
+            assert_eq!(refusal.code, "no_address", "{same:?}");
+        }
     }
 
     #[tokio::test]
@@ -2171,6 +2439,11 @@ mod tests {
         let whole = contract_payload(&Fake::contract().whole_messages());
         assert_eq!(whole["arrives"], "whole");
         assert!(whole["skeleton_keys"].get("io.silence_seconds").is_none());
+
+        // What a channel finds its people by shows only when it declares one.
+        assert!(payload.get("finds_by").is_none(), "{payload}");
+        let finds = contract_payload(&Fake::contract().finds_people_by("email"));
+        assert_eq!(finds["finds_by"], "email");
     }
 
     #[tokio::test]

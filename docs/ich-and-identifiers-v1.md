@@ -367,6 +367,9 @@ ownership"*): the software finds the person, never the model.
    takes their ILK. An address it hands on as text, never looked up.
 3. **The IO node turns either into the identifier.** It takes the ILK or the address, recognises or registers
    the person as when someone writes (§3.2), and answers with the thread and the person's ILK. No route.
+   Since 2026-12-29 a person with no identifier of the node's medium may be found by its channel, by their
+   identifiers of one more type the channel declares: whom it finds enters as when someone writes, with what
+   the channel proved ([the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §4).
 4. **The rule of 2026-12-09 stays, in two halves.** The ED's software checks that the address is written in the
    message it answers. The node checks whether someone registered it.
 5. **Which identifier,** when the person has several of one medium: §3.5. An address in `to` goes to that

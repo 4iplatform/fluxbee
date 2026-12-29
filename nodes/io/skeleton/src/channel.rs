@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::config::Config;
 use crate::contract::Contract;
 use crate::listen::Listen;
-use crate::message::{ChannelStatus, Opening, Outbound, Sent};
+use crate::message::{ChannelStatus, Opening, Outbound, Sent, Writer};
 
 /// A channel: everything an IO node writes. The skeleton does the rest.
 #[async_trait]
@@ -76,5 +76,19 @@ pub trait Channel: Sized + Send + Sync + 'static {
     async fn open(&self, address: &str) -> Result<Opening, String> {
         let _ = address;
         Err("this channel does not open conversations".to_string())
+    }
+
+    /// Who a person is in the channel, asked when the node the config names writes first to one the
+    /// node has no address of (stage 2 §4): `known` are the person's identifiers of the type the
+    /// contract declares (`Contract::finds_people_by`), as identity holds them, in the order it
+    /// would write to them. The channel answers as it says who writes: their address in the
+    /// channel, the name it shows, and the one of `known` it found them by, which it proves
+    /// (`Writer::proven`). Only what the channel itself answers for: an identifier a person typed
+    /// proves nothing. `None` when it finds nobody; an error when it could not look. Nothing is
+    /// sent to the person. The skeleton calls it once at a time, with `send` and `open`, and never
+    /// asks a channel whose contract declares no type.
+    async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> {
+        let _ = known;
+        Ok(None)
     }
 }

@@ -11,7 +11,8 @@ use fluxbee_sdk::control_rules::{
 };
 use fluxbee_sdk::delivery::Undelivered;
 use fluxbee_sdk::identity::{
-    find_ilk_by_id_from_hive_id, identifier_to_write_to, identifiers_of_from_hive_id, stable_ich_id,
+    find_ilk_by_id_from_hive_id, identifier_to_write_to, identifiers_of_from_hive_id,
+    same_person_from_hive_id, stable_ich_id,
 };
 use fluxbee_sdk::managed_node::managed_node_instance_dir_with_root;
 use fluxbee_sdk::node_config::build_node_config_response_message;
@@ -39,8 +40,9 @@ use crate::inbound::{identity_timeout, Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::message::Outbound;
 use crate::open::{
-    is_own_address, open_through, refused, refused_payload, MSG_CONVERSATION_OPEN,
-    MSG_CONVERSATION_OPEN_RESPONSE, OWN_ADDRESS,
+    find_through, found_is, is_own_address, open_through, refused, refused_payload, OpenRefused,
+    OpenTo, FIND_DEADLINE, MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE, NO_ADDRESS,
+    OWN_ADDRESS,
 };
 use crate::outbound::{
     error_of, frontdesk_leave, is_for_the_channel, not_registering, outbound_of, send_through,
@@ -874,58 +876,90 @@ impl<C: Channel> Sends<C> {
                     .await;
             }
             Work::Open(request) => {
-                // Nobody writes to the node's own address, a person's or one written
-                // (docs/ich-and-identifiers-v1.md §7.1).
-                if is_own_address(channel, &address, &request.address) {
-                    let refusal = refused(
-                        OWN_ADDRESS,
-                        "the address is this connection's own: it writes to others",
-                    );
-                    tracing::warn!(node_name = %node, code = %refusal.code,
-                        "CONVERSATION_OPEN refused");
-                    answer_open(dispatcher, &request.msg, refused_payload(&refusal)).await;
-                    return;
-                }
-                let person = match &request.person {
-                    Some(person) => person.clone(),
-                    None => {
-                        let config = control.state().effective_config.unwrap_or_default();
-                        let holder = self
-                            .inbound
-                            .holder(
-                                &request.address,
-                                request.register,
-                                identity_timeout(&config),
-                            )
-                            .await;
-                        match holder {
-                            Ok(person) => person,
-                            Err(refusal) => {
-                                tracing::warn!(node_name = %node, code = %refusal.code,
-                                    detail = %refusal.message, "CONVERSATION_OPEN refused");
-                                answer_open(dispatcher, &request.msg, refused_payload(&refusal))
-                                    .await;
-                                return;
-                            }
-                        }
+                let payload = match self.open_to(&instance, &address, &request.to).await {
+                    Ok((person, to)) => {
+                        open_through(
+                            &*instance,
+                            &address,
+                            channel,
+                            &to,
+                            &person,
+                            conversations,
+                            SEND_DEADLINE,
+                        )
+                        .await
                     }
+                    Err(refusal) => refused_payload(&refusal),
                 };
-                let payload = open_through(
-                    &*instance,
-                    &address,
-                    channel,
-                    &request.address,
-                    &person,
-                    conversations,
-                    SEND_DEADLINE,
-                )
-                .await;
                 if payload["ok"] == true {
                     tracing::info!(node_name = %node, "a conversation was opened to write first");
                 } else {
                     tracing::warn!(node_name = %node, error = %payload["error"], "CONVERSATION_OPEN refused");
                 }
                 answer_open(dispatcher, &request.msg, payload).await;
+            }
+        }
+    }
+
+    /// Whom `to` names, for the channel to open a conversation with: the person's ILK and their
+    /// address in the channel, or why none opens. `own` is the node's own address there.
+    ///
+    /// - A person with an address goes as the door read them.
+    /// - An address as text: who holds it, found as a writer is, and registered when nobody holds
+    ///   it and the request says so (docs/ich-and-identifiers-v1.md §7.1).
+    /// - A person the node has no address of: the channel is asked who they are by what identity
+    ///   holds of them (`Channel::find`), and whom it answers enters by the writer's door, where
+    ///   SY.identity writes the address on whoever its channel proved them to be. The conversation
+    ///   opens only when that is the person the request named (stage 2 §4).
+    ///
+    /// Nobody writes to the node's own address, a person's or one written.
+    async fn open_to(
+        &self,
+        instance: &C,
+        own: &str,
+        to: &OpenTo,
+    ) -> Result<(String, String), OpenRefused> {
+        let control = &self.control;
+        let channel = control.contract.channel();
+        let not_own = |address: &str| {
+            if is_own_address(channel, own, address) {
+                return Err(refused(
+                    OWN_ADDRESS,
+                    "the address is this connection's own: it writes to others",
+                ));
+            }
+            Ok(())
+        };
+        let identity_wait =
+            || identity_timeout(&control.state().effective_config.unwrap_or_default());
+        match to {
+            OpenTo::Person { person, address } => {
+                not_own(address)?;
+                Ok((person.clone(), address.clone()))
+            }
+            OpenTo::Address { address, register } => {
+                not_own(address)?;
+                let person = self
+                    .inbound
+                    .holder(address, *register, identity_wait())
+                    .await?;
+                Ok((person, address.clone()))
+            }
+            OpenTo::Sought { person, known } => {
+                let Some(finds_by) = control.contract.finds_by() else {
+                    return Err(refused(
+                        NO_ADDRESS,
+                        format!("{person} has no address in {channel} this IO can write to"),
+                    ));
+                };
+                let found = find_through(instance, finds_by, person, known, FIND_DEADLINE).await?;
+                not_own(&found.address)?;
+                let answered = self.inbound.found(&found, identity_wait()).await?;
+                let hive = self.inbound.0.hive();
+                found_is(person, &answered, |one, other| {
+                    same_person_from_hive_id(hive, one, other).ok()
+                })?;
+                Ok((person.clone(), found.address))
             }
         }
     }

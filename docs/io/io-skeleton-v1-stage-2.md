@@ -150,7 +150,8 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
   since 0.1.222 the way to write in the conversation stays in the node's index. The message then
   goes by row 8.
 - **Refused,** to the sender and in the IO's log: `not_allowed` (another sender), `no_address` (no
-  such person here, or no address on the channel), `not_opened` (the channel could not).
+  such person here, or no address on the channel, nor anyone the channel finds for them: below),
+  `not_opened` (the channel could not).
 - **Each channel's rules** stay with its IO: WhatsApp past 24 hours wants a template; a new mail's
   details.
 - **The ED's side,** a task for a person (the tool, its card, the resolution above), is the ED's own
@@ -190,6 +191,53 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
   tenant), and then the channel opens. Without SY.identity's answer, `identity_unavailable`; refused
   by it, `identity_refused`. Nothing is opened then.
 - **The answer names the person,** `person_ilk`, in both cases.
+
+**Added 2026-12-29: a person the node has no address of, whom its channel may find.** Decided by the
+operator in the talk on writing first by Slack (*"si, vamos con la regla general en el esqueleto"*),
+as a rule for every channel, said with no channel's terms. A channel's own lookup and its
+conditions stay in its node.
+
+- **What it is for.** A person identity knows by one medium may be someone another channel can
+  write to: a member of a chat's workspace whom identity knows by their mail alone. Until now the
+  open answered `no_address`.
+- **The contract declares it,** `finds_people_by(<type>)`: the type of identifier, as SY.identity
+  names a medium, by which the channel finds its people besides its own addresses. None by
+  default, and then nothing changes. It cannot be the channel's own type. The contract's payload
+  shows it, `finds_by`.
+- **When.** Only at an open that names a person's ILK, when none of their identifiers of the
+  channel's type is one the IO's tenant sees. An open by address does not change.
+- **What the skeleton hands the channel:** the person's identifiers of the declared type that the
+  IO's tenant sees, the installation's and its own, in the order `identifier_to_write_to` gives
+  them, each once, 5 at most. With none, `no_address` as before. They are read in identity's shared
+  memory; nothing is asked of SY.identity yet.
+- **The channel answers,** `find(known)`, through the send queue, within 20 s: who that is in the
+  channel, said as it says a writer (their address, the name it shows) with the one of `known` it
+  found them by, which it proves (`Writer::proven`); or nobody. Nothing is sent to the person.
+- **What the skeleton takes of that answer:** a person, never a program; an address identity can
+  keep; and an identifier that is one of those it handed, of the declared type, letter case aside.
+  So a channel cannot tie an address to an identifier the person does not hold.
+- **How the address is written:** by the writer's door, the same `ILK_PROVISION` an arrival makes,
+  with the name and what the channel proved (0.1.234). SY.identity says whose the address is, by
+  its own rule, and writes it on them in the IO's tenant. SY.identity did not change.
+- **The person must be the one asked.** The conversation opens only when the ILK SY.identity
+  answers is the request's person, or one merged with it. An address identity already knows as
+  another person's opens nothing.
+- **Refused:** `no_address` when the channel finds nobody, finds a program, or whom it finds is
+  another person: this channel cannot write to them, and the sender may use another medium.
+  `not_opened` when the channel could not look, took longer than 20 s, or answered what it was not
+  asked. `identity_unavailable` and `identity_refused` as for an address. No refusal's text holds
+  an address.
+- **What stays written.** The address is on the person's ILK from the moment someone writes to
+  them first, before they ever write; like a writer's, nobody takes it away.
+
+**Limits:**
+
+- SY.identity takes as proven an `email` alone, beside an identifier of another type
+  (`checked_proven_email`): a channel that finds its people by another type needs that door
+  widened first.
+- When identity's shared memory and SY.identity disagree for a moment, whom the channel found may
+  enter as someone new: nothing opens, and they are met again as that person when they write.
+- One channel declares it today: io.chat.slack, by `email`, once its part is built.
 
 ## 5. Who may make an IO send (A-421)
 
