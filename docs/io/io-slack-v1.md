@@ -6,7 +6,7 @@ Slack's facts were read on Slack's official pages on 2026-12-14; their quotes an
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
 Fluxbee's facts were read in the code the same day. The build's order was agreed on 2026-12-17 (§7): its stage 0,
 the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
-(2026-12-18).
+(2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9.
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -112,7 +112,7 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
    > - a registration that completes the ILK of someone who wrote first is that doc's §8, for every IO.
    >
    > How far the email that Slack gives is trusted, since the person did not write from it, is agreed at stage 2,
-   > before its code.
+   > before its code. Agreed 2026-12-29: §9, point 1.
    - **A writer is their ILK, read in identity's shared memory.** A person's Slack id in that workspace is one more ICH
      of their ILK, beside their login, their emails and their phones.
    - **A registered person's first message from Slack** finds no Slack ICH yet. Slack also gives their email, already an
@@ -779,3 +779,58 @@ calls.
 - **How "processing" shows** in a channel's thread and goes off once the ED answers (item 13). Stage 3.
 - **How long an answer takes,** from the person's last message to the ED's (item 13). Stage 2.
 - **Whether a DM keeps its history** when the app is installed again (item 10). Stage 1's proof.
+
+## 9. Stage 2's talk (from 2026-12-29)
+
+Taken up again after what was built since stage 1: the four stages of the ICH revamp (0.1.220 to 0.1.223), the
+ED's system mailbox (0.1.224, 0.1.225), the registration by capability (0.1.227, 0.1.228) and the pace's count
+(0.1.229). Read again that day: this doc, [the ICH and a person's identifiers](../ich-and-identifiers-v1.md),
+the skeleton and the node. Nothing ran on 8.x; the gate ED's Slack node passed that day's smoke connected.
+
+**Where stage 2 stands, §7's pieces against the code:**
+
+| Piece | On 2026-12-29 |
+|---|---|
+| The message's shape: the connection's ICH, the writer by ILK and name, no id of Slack's | Built (0.1.222) |
+| The way back in the skeleton's index (`conversations.db`) | Built (0.1.222) |
+| A registration that completes the ILK of someone who wrote first (the old stage 4) | Built (0.1.220) |
+| A stranger whom a capability sends to register | Built for every IO (0.1.227, 0.1.228): the skeleton sends for the frontdesk too |
+| A bound on answers by a count | Gone: SY.cognition counts the pace on every channel (0.1.229) |
+| The window that ends at 10 s of silence, 60 s at most | Not built: a fixed window of 60 to 180 s |
+| The word to the channel of what reached its node | Built for whole messages (FINDINGS A-454), not for a window's |
+| A registered person recognised by the email Slack gives | Not built; point 1 below |
+| A temporary ILK with a name in identity | Not built: `ILK_PROVISION` takes none, and the name travels in each message |
+| In the node: a DM taken, the reaction, the answer, each conversation's mark, the reading of what was missed | Not built: every event is set aside |
+
+**Found at the re-read, each for its own talk:**
+
+- **Two media on one ED.** Every ED has a mailbox now, and Slack is its second medium. Writing first is mail's
+  alone (`MAIL_CHANNEL`, crates/fluxbee_ai_sdk/src/write_first.rs). Stage 2 only answers, so it does not wait for
+  this; it shows when an ED takes a case passed from someone who talked by Slack (the ICH doc's §7.2 example).
+- **A WF's post to a team's channel** has no IO that takes it (FINDINGS A-528).
+- **Stage 3 carries fixed texts of the ED** (which cases it speaks of in a channel, the notices' words). Whether
+  they fall under the pause of 2026-12-28 (FINDINGS A-557) is asked when stage 3 is talked.
+- **A piece for point 1:** identity has no message by which an IO writes an identifier on an ILK that already
+  exists. `ILK_PROVISION` makes a temporary one, and `ILK_ADD_CHANNEL` writes an ED's own.
+
+**Point 1, the email Slack gives. Decided 2026-12-29, its first half** (the operator: *"si esta en el mismo
+tenant, y registrada en identity completa.. no hay porque desconfiar, mas si esta en el esquema de la legal
+entity.. va derecho y confiamos en el email ... seria (a) con recaudos"*):
+
+- A writer whose Slack user identity does not hold yet, and whose email, as Slack gives it, is the email of a
+  person registered in the IO's tenant with a complete registration, is that person. Their Slack user is written
+  on that same ILK, and they reach the ED with their place in the legal entity and their cases.
+- (a), as it was put, had three conditions on Slack's side: Slack marks the email as confirmed, the writer is a
+  full member and no guest, and they are of the workspace's own team. My reading: they stand beside the
+  operator's.
+- **Its second half, the operator's words, not closed:** *"si no es el mismo, ahi si tenemos un tema y tendria
+  que terminar en frontdesk, segun entiendo ahi el frontdesk deberia poder preguntar por los canales que tiene
+  (no solo email), sino tel, cel, slack, etc.. para que pueda registrar lo que falta y hacer un update de la
+  identity particular.. o un merge"*.
+  - What stands against it, read in the code: the frontdesk asks for one thing, the person's name
+    ([registration-by-capability-v1](../registration-by-capability-v1.md) §6, detail 8, 2026-12-23); and an
+    email or a phone a person only typed is kept as a note, never looked up and never merged on
+    ([control-path-hardening-v1](../control-path-hardening-v1.md) §7, FINDINGS A-42 and A-523), since nobody
+    proves it. What joins two ILKs is an email its channel vouches for.
+  - Put to the operator: whether the frontdesk asks for those channels, and on what proof it joins.
+
