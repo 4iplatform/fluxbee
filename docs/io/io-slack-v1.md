@@ -888,7 +888,7 @@ With points 1 to 3, who writes is closed for stage 2.
 The gate: a DM to the gate ED in the platform's workspace, answered, with the time from the person's last
 message to the answer. Parts 1 and 2 cannot be proven on 8.x before the node takes a DM, so one release.
 
-**Part 1's details, agreed 2026-12-29** (the operator: *"si, arrancá el código de la parte 1"*; put at 17:21Z).** Read in the code for them:
+**Part 1's details, agreed 2026-12-29** (the operator: *"si, arrancá el código de la parte 1"*; put at 17:21Z). Read in the code for them:
 `provision_temporary_ilk`, `insert_temporary_ilk` and the registration (src/bin/sy_identity.rs), the skeleton's
 `writer_ilk` and `provision_payload` (nodes/io/skeleton/src/inbound.rs), `by_name`
 (crates/fluxbee_ai_sdk/src/write_first.rs).
