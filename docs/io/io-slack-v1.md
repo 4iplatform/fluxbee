@@ -919,3 +919,25 @@ message to the answer. Parts 1 and 2 cannot be proven on 8.x before the node tak
 Its size: SY.identity, the SDK, the skeleton and the AI SDK's `by_name`, with their tests and docs, on a branch
 that GitHub's CI tests. Nothing on 8.x until the release.
 
+**Detail 3 was wrong, found before any code (17:35Z, 2026-12-29; put back to the operator).** It said the
+registration's join "that exists" would take a stranger whose proven email a Fluxbee Cloud account of another
+tenant holds. Read in `register_ilk` and `merge_registration` (src/bin/sy_identity.rs):
+
+- A registration merges into the email's person only when both are of the registration's tenant: *"a merge never
+  joins people charged to two tenants"* (the code's own words). The one merge between tenants is the other way:
+  when the account itself registers, the contacts who wrote from its email in other tenants merge into it
+  (`contacts_in_other_tenants`).
+- So that stranger, registered with the proven email, would become a second complete person, with the email
+  written in the tenant's scope under the installation's, where a mail from it still finds the account
+  (FINDINGS A-562).
+- By mail the same person is recognised at once in any tenant: the installation answers for a Fluxbee Cloud
+  account's verified email (`who_writes`; the operator, 2026-10-14 and 15: *"el email solamente es el que
+  une"*).
+- **What is put:** (A) the email Slack proved counts as writing from it, in every case: the writer is whoever a
+  mail from that address would be, the account of another tenant too, with no note, no change of the
+  registration and no new merge; or (C) another tenant's account is a stranger here, born with the name and the
+  Slack user alone, who registers as a new person of this tenant and is never joined. A new merge between
+  tenants at the registration (B) is not recommended: a new direction of merge for a narrow case that 8.x
+  cannot show.
+- Details 1, 2, 4, 5 and 6 stand. With either answer detail 3's note and the registration's change go.
+

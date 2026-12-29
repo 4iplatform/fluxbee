@@ -1424,6 +1424,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-562 🔵 [SY.identity] noted, narrow (found 2026-12-29, reading the registration for the Slack IO's stage 2; read in the code, nothing ran) — A registration with an email that a Fluxbee Cloud account of another tenant holds makes a second person
+
+- **What was read** (`register_ilk`, `merge_registration`, src/bin/sy_identity.rs): a registration in tenant A
+  whose vouched email a Fluxbee Cloud account charged to tenant B holds in the installation's scope finds no
+  person to merge into (`registered_email_holder` answers only people of tenant A, and a merge "never joins
+  people charged to two tenants"). It completes the ILK and writes the email on it in tenant A's scope.
+- **What it leaves:** two complete people with one email. A mail from it to an ED of tenant A still finds the
+  account, since the installation's scope is read first (`who_writes`), so the row in tenant A's scope names
+  nobody for the mail.
+- **Who can reach it today:** a registration that carries a vouched email for a temporary of tenant A: an IO's
+  handoff (io.api). The frontdesk's registration by capability gives the name alone.
+- **Why it shows now:** the Slack IO's stage 2 was going to rest on a join there (docs/io/io-slack-v1.md §9,
+  detail 3, corrected the same day).
+- **Status:** noted; joining two complete people has no design (docs/control-path-hardening-v1.md §7).
+
 ### A-561 🔵 [SY.identity] noted, left as it is for now on the operator's word (found 2026-12-29, the Slack IO's stage 2 talk; read in the code, nothing ran) — Nothing takes off a person an identifier an IO wrote for them
 
 - **What was read** (src/bin/sy_identity.rs): an identifier an IO wrote for a person (a Slack user, a mail
