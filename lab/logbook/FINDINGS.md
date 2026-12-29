@@ -16488,6 +16488,12 @@ router reviews.
   proved: a change of the NAS's exports restarts its NFS service, and the servers' mount of the VMs' disks does not
   come back from it. If so, any change on the NAS's NFS settings hangs every VM whose disk is on it: one more
   reason for the system disks on `local-lvm` BEFORE the share is set up. Logbook 2026-12-29.
+- **Told apart by the server's kernel log (the operator's paste, 2026-12-29):** `not responding` at 01:26:17Z, which
+  this kernel writes three minutes after the last answer (182 s measured on 2026-12-28): the NAS stopped answering
+  the server's NFS at about 01:23:17Z, 39 s BEFORE the seed's mount began. It follows the change of the NAS's
+  exports, not the mount. Not the network: no ICMP loss, and 25 s into it the NAS's mount service answered a VM on
+  the same server. No `OK` after: on 4.0 the server's mount does not come back; a start of VM 103 after the hard
+  stops did not end (01:51Z).
 
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
