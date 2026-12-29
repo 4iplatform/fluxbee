@@ -7,7 +7,8 @@ Slack's facts were read on Slack's official pages on 2026-12-14; their quotes an
 Fluxbee's facts were read in the code the same day. The build's order was agreed on 2026-12-17 (§7): its stage 0,
 the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
 (2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9. **Stage 2 (a conversation by DM) is
-live in 0.1.234 (2026-12-29)**, its gate at §9's end.
+live in 0.1.234 (2026-12-29)**, its gate at §9's end. The DM is completed before stage 3: the ED writing first by
+Slack is §10 (talked 2026-12-29; its parts 1 and 2 written, not live).
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -1113,7 +1114,7 @@ nothing of the skeleton changed.
   comes by the socket and answered in the DM's main flow, but one that was missed is not read again
   (`conversations.history` leaves a thread's replies out); a message with no text of its own and no
   file, as a message of another conversation shared alone, is left alone.
-- **Not in part 3:** files in and out; writing first by Slack (`Channel::open`); channels and
+- **Not in part 3:** files in and out; writing first by Slack (`Channel::open`: §10); channels and
   threads, and Slack's stop button (stage 3).
 
 **Stage 2 live: 0.1.234 (2026-12-29), its gate on 8.x** (lab/DEPLOYMENTS.md, 0.1.234; the lab's test member
@@ -1134,3 +1135,98 @@ writes to the gate ED by DM, `scratchpad/gate-tools/slack2_gate.py`, 20 PASS, 0 
   rate-limited call, several DMs, an answer over 12,000, a person with no confirmed email or with an email of
   another tenant's account, a file in a message. **Found:** no line in the node's log says an answer went
   (FINDINGS A-563).
+
+## 10. Writing first by Slack (from 2026-12-29)
+
+The operator, after stage 2's gate: *"si, completemos primero el DM, charlemos escribir primero por Slack"*. The
+DM is completed first (writing first, then files); stage 3 (channels, threads) comes after.
+
+**What the code had (read before the talk).** Writing first was the mail's alone: `case_write`, and a case passed
+to a person who is no ED, opened through the ED's mailbox, the channel's type fixed in the AI SDK. The skeleton's
+half already served any channel (`CONVERSATION_OPEN` by a person's ILK or by an address, `Channel::open`, and for
+the pair's conversation the thread the person's answers will have). The Slack node had no `open`. One
+conversation may belong to several cases, so a DM, one thread per person, joins a new case as a mail thread does.
+
+**The four points, each the operator's.**
+
+1. **Who picks the medium.** *"si, esto se combina, si recibe un mensaje por un medio, contesta por un medio y lo
+   puede determinar el soft sin pensar, pero si tiene que mandarse un mensaje el modelo tiene que poder elegir un
+   medio."* An answer goes by its conversation's medium, the software's, as today. When the ED writes first the
+   model may always name the medium; with none named the software's rule holds: the medium the order came by,
+   and when that node has no address of the person, the other one; the tool's result says which. An address
+   written in `to` is a mail address and goes by mail. For the model to choose, it reads which media it has: one
+   fact in a block it already reads.
+2. **Whom Slack reaches.** *"si, vamos con la regla general en el esqueleto, sigamos"*. (A) Whoever already
+   wrote by Slack to an ED of the tenant: identity holds their Slack user. (B) Someone identity knows by mail
+   alone who is a member of the app's workspace: by one general rule of the skeleton, said with no channel's
+   terms (a channel declares the identifier type it finds its people by; for a person with no address of its
+   type the skeleton hands it the person's identifiers of that type, and writes the address the channel answers
+   by the same door as a writer's), with the lookup by email and its three conditions in the Slack node.
+3. **A case passed to a person who is no ED stays as it is, by mail.** Its mechanics are the mail's (a subject
+   and the case's log, the forward's head, the new owner in copy), and it is how an ED hands a matter on, which
+   waits for the general review (FINDINGS A-557). With Slack live, a contact who talked by Slack reaches the new
+   owner by name, the message folded into the text, with no copy in the DM.
+4. **The build's order.** *"si, vamos con ese orden, arrancá con la parte 1"*. Three parts, each with its details
+   agreed before its code, one release and one gate: (1) the skeleton's general rule; (2) the Slack node; (3) the
+   ED's software, the medium. Skeleton first, then the channel, never mixed.
+
+**Where each piece goes** (the operator, 2026-12-29: *"siempre pensa en que el skeleton del IO es un parte del IO
+que se comparte con todos … no particularidades de un canal solamente, eso iria del otro lado del codigo del
+IO"*): the choice of the medium, the ED's software (the AI SDK); finding a person's address of the node's medium,
+opening, and the rule that a channel may find its people by one more type of identifier, the skeleton
+([io-skeleton-v1-stage-2](io-skeleton-v1-stage-2.md) §4); the calls to Slack and what Slack answers for, this node.
+
+**Part 1, the skeleton's rule** (written 2026-12-29, branch `coa/slack-first-skeleton`): the contract's
+`finds_people_by`, the channel's `find`, and the open's branch for a person the node has no address of. Its spec
+and its limits are in [io-skeleton-v1-stage-2](io-skeleton-v1-stage-2.md) §4. The address the channel answers
+stays on the person's ILK from the moment the ED writes to them.
+
+**Part 2, the node** (the operator, 2026-12-29: *"si, hacé los dos chequeos y arrancá la parte 2"*; written the
+same day, branch `coa/slack-first-node`; all of it this node's, the skeleton untouched):
+
+1. **The contract** declares `finds_people_by("email")`.
+2. **`open(address)`:** the address is the person's workspace and user, as identity keeps it. One of another
+   workspace is refused; so is anything that is not one workspace and one user, letters and digits alone (a
+   list of users would have Slack open a conversation of several). `conversations.open` with the user gives the
+   DM, the one there is or a new one, and nothing is sent. The conversation is the pair's and the way back is
+   the kind `dm` with the DM, as an arrival's: the person's answers fall in the same thread.
+3. **`find(known)`:** for each email in order, `users.lookupByEmail`. Whom it gives is read as any writer is,
+   with the same three conditions (Slack marks the email confirmed; a full member, no guest; of the app's own
+   workspace), and counts only when the email Slack answers for is the one asked, case aside. A bot's user or a
+   deactivated account is nobody. The first that passes is answered with their address, the name Slack shows
+   and that email as proved, written as identity holds it. What Slack said of them is kept an hour, as of any
+   user the node met.
+4. **Slack's refusals become words,** with no address in them. `users_not_found` is "nobody"; a wait Slack asks
+   for, an unreachable Slack, a refused token or any other answer is "could not look", never "nobody". An email
+   that has not the shape of one is not asked of Slack: a malformed one would fail the whole look.
+5. **The first message** goes by `send` as any answer (Markdown, the DM's main flow). No reaction and no mark
+   for what the ED writes; the person's answer is an ordinary message of the DM.
+6. **The DM the node opened** is kept in its store with its writer, as one a person wrote in: the word of a
+   window finds it, and a reading after a reconnection covers it.
+7. **An instance that has not reached Slack yet** (no `auth.test` answered in this process) opens nothing and
+   finds nobody: it does not know its workspace.
+
+**Checked live before the code (2026-12-29, the test ED app in the platform's workspace; reads, no message
+written):**
+
+- `users.lookupByEmail` of the test member's own email answers `user` with the key names `users.info` gives
+  (`is_email_confirmed`, the guest flags, `is_bot`, `deleted`, `team_id`, `profile.email`, the names): no second
+  call is needed. The same email in capitals finds the same user. An email nobody has: `users_not_found`.
+- `conversations.open` with the test member's user answers the DM that `users.conversations` lists, with
+  `no_op` and `already_open`, and `channel` holds its `id` alone unless `return_im` is asked; the count of DMs
+  did not change. An unknown user: `user_not_found`.
+- Slack's pages (read the same day): `conversations.open` needs `im:write` and `users.lookupByEmail`
+  `users:read.email`, both in the app's definition since stage 1; both 50 or more calls a minute; a deactivated
+  account answers `users_not_found`; `user_disabled`, `user_not_visible` and `invalid_user_combination` are
+  `conversations.open`'s own refusals.
+
+**Its limits.** Slack finds a member by the email of their profile alone. A guest is found by Slack and is
+nobody here: Slack does not answer for a guest's email (§9, point 1). An app made by hand without the two
+permissions has its token refused by Slack (`missing_scope`), said as the app's to be made again from its
+definition. A person the ED wrote to first sees the DM appear with that message; nothing tells them before.
+
+**Not in part 2:** files, channels, the ED's software (part 3). **Not run live yet:** a DM opened with a member
+who never wrote to the app, a member found by email, the ED's first message in it and the person's answer; they
+are the release's gate.
+
+**Part 3, the ED's software:** its details are put before its code.

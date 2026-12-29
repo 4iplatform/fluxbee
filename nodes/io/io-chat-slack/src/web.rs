@@ -3,7 +3,8 @@
 //! the address of a new Socket Mode connection; and, with the bot's token, a DM's messages: who a
 //! user is (`users.info`), the app's DMs (`users.conversations`), what a DM holds after a message
 //! (`conversations.history`), a message posted (`chat.postMessage`), and the `eyes` reaction put on
-//! and taken off.
+//! and taken off. And, for the ED to write first (§10): who has an email in the workspace
+//! (`users.lookupByEmail`) and the DM with a user (`conversations.open`).
 
 use std::time::Duration;
 
@@ -23,6 +24,9 @@ const WAIT_DEFAULT: Duration = Duration::from_secs(30);
 const WAIT_MAX: Duration = Duration::from_secs(300);
 /// The reaction that says a message was seen (§2, item 13).
 const SEEN: &str = "eyes";
+/// Slack's answer for an email nobody of the workspace has, a deactivated account's included
+/// (`users.lookupByEmail`).
+const NOBODY: &str = "users_not_found";
 
 /// Slack's errors that refuse a token. Only a person mends them (a new token, the app installed or
 /// made again), so the node waits for a new credential (docs/io/io-skeleton-v1.md row 5).
@@ -206,6 +210,34 @@ impl Web {
         Ok(answer["user"].take())
     }
 
+    /// Who has this email in the app's workspace (`users.lookupByEmail`): Slack's user object, the
+    /// one `users.info` gives. None when Slack knows nobody by it.
+    pub async fn user_by_email(
+        &self,
+        bot_token: &str,
+        email: &str,
+    ) -> Result<Option<Value>, Trouble> {
+        let form = [("email", email)];
+        match self
+            .call("users.lookupByEmail", Token::Bot, bot_token, &form)
+            .await
+        {
+            Ok(mut answer) => Ok(Some(answer["user"].take())),
+            Err(trouble) if trouble.error() == Some(NOBODY) => Ok(None),
+            Err(trouble) => Err(trouble),
+        }
+    }
+
+    /// The DM between the app and a user of its workspace (`conversations.open`): the one there
+    /// is, or a new one. Nothing is written in it.
+    pub async fn open_dm(&self, bot_token: &str, user: &str) -> Result<String, Trouble> {
+        let form = [("users", user)];
+        let answer = self
+            .call("conversations.open", Token::Bot, bot_token, &form)
+            .await?;
+        opened(&answer)
+    }
+
     /// A page of the app's DMs (`users.conversations`, `types=im`).
     pub async fn dms(&self, bot_token: &str, cursor: Option<&str>) -> Result<Page<Dm>, Trouble> {
         let mut form = vec![("types", "im"), ("limit", PAGE)];
@@ -386,6 +418,16 @@ fn dm(channel: &Value) -> Option<Dm> {
     })
 }
 
+/// `conversations.open`'s answer, read: the conversation, as Slack names it.
+fn opened(answer: &Value) -> Result<String, Trouble> {
+    answer["channel"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Trouble::Unreachable("conversations.open named no conversation".to_string()))
+}
+
 /// A refused token, in words a person acts on.
 fn refused(token: Token, error: &str) -> String {
     let what = match error {
@@ -537,6 +579,46 @@ mod tests {
             None
         );
         assert_eq!(next_cursor(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn an_opened_dm_is_named_by_its_id_alone() {
+        // As Slack answers for a DM that was there, with and without `return_im`.
+        let plain = json!({"ok": true, "no_op": true, "already_open": true,
+                           "channel": {"id": "D1"}});
+        assert_eq!(opened(&plain), Ok("D1".to_string()));
+        let whole = json!({"ok": true, "channel": {"id": " D2 ", "is_im": true, "user": "U1"}});
+        assert_eq!(opened(&whole), Ok("D2".to_string()));
+        for none in [
+            json!({"ok": true}),
+            json!({"ok": true, "channel": {"id": ""}}),
+        ] {
+            assert!(
+                matches!(opened(&none), Err(Trouble::Unreachable(_))),
+                "{none}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_email_nobody_has_is_an_error_of_the_calls_own() {
+        let nobody = verdict(
+            "users.lookupByEmail",
+            Token::Bot,
+            json!({"ok": false, "error": NOBODY}),
+        )
+        .expect_err("an error");
+        assert_eq!(nobody.error(), Some(NOBODY));
+        assert!(!nobody.passes(), "asked again, Slack says the same");
+        // An app made before the ED wrote first lacks the permission: a person mends it.
+        assert!(matches!(
+            verdict(
+                "conversations.open",
+                Token::Bot,
+                json!({"ok": false, "error": "missing_scope"})
+            ),
+            Err(Trouble::Refused(_))
+        ));
     }
 
     #[test]

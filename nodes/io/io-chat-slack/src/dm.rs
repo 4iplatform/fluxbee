@@ -5,7 +5,8 @@
 //! of its window moves the DM's mark: the last message at or before which everything reached the
 //! ED, or never will. What a window did not bring to the ED for the moment is read again from the
 //! mark, in its order. The ED's answer goes in the DM's main flow as Markdown, and takes the
-//! reaction off the messages it answers.
+//! reaction off the messages it answers. When the ED writes first (§10), the node opens the DM,
+//! or finds the member by their email (`first`), and the ED's message goes as an answer does.
 //!
 //! One worker takes every message, one at a time, so a DM's messages keep their order: `intake`.
 //! `words` reads the windows' words, and `sweep` asks, once connected, for a reading of each DM.
@@ -17,11 +18,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use io_skeleton::serde_json::{json, Map, Value};
-use io_skeleton::{Arrival, ChannelProblem, Conversation, Listen, Outbound, Sent, Went, Writer};
+use io_skeleton::{
+    Arrival, ChannelProblem, Conversation, Listen, Opening, Outbound, Reply, Sent, Went, Writer,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 
 use crate::event::{self, Piece, Read, SLACKBOT};
+use crate::first;
 use crate::people::People;
 use crate::store::Store;
 use crate::text;
@@ -64,6 +68,9 @@ pub struct Dms {
     bot_token: String,
     store: Store,
     people: People,
+    /// Who the app is in its workspace, as the last run of `listen` learned it: what a DM the ED
+    /// opens is checked against.
+    me: Mutex<Option<Whoami>>,
     /// The DMs read from their mark since this instance began to listen.
     read: Mutex<HashSet<String>>,
     /// The messages a reading brought that no event had brought.
@@ -137,6 +144,7 @@ impl Dms {
             bot_token,
             store: Store::open(dir),
             people: People::default(),
+            me: Mutex::new(None),
             read: Mutex::new(HashSet::new()),
             read_again: AtomicU64::new(0),
         }
@@ -145,6 +153,7 @@ impl Dms {
     /// A run of `listen` begins: who the app is, and where its tasks leave their work. Asked before
     /// the connection opens, so it says up to when the node listened before it.
     pub fn run(&self, io: Listen, me: Whoami, queue: UnboundedSender<Job>) -> Arc<Run> {
+        *self.me.lock().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
         let heard_until = self
             .store
             .heard_until()
@@ -296,6 +305,44 @@ impl Dms {
             self.answered(channel, answered);
         }
         Sent::Done(first)
+    }
+
+    /// Opens the DM with the person at `address`, their workspace and their user, so the ED can
+    /// write first (§10): the conversation their answers arrive in, the pair's, and the DM as the
+    /// way to write in it. Nothing is sent. The DM is kept with its writer, as one a person wrote
+    /// in is.
+    pub async fn open(&self, address: &str) -> Result<Opening, String> {
+        let own_team = self.own_team()?;
+        let user = first::user_of(address, &own_team)?;
+        let channel = first::open(&self.web, &self.bot_token, user).await?;
+        self.store.dm(&channel, &format!("{own_team}/{user}"));
+        Ok(Opening {
+            conversation: Conversation::pair(),
+            reply: Reply {
+                kind: REPLY_KIND.to_string(),
+                address: channel,
+                params: json!({}),
+            },
+        })
+    }
+
+    /// Who a person the node has no address of is in the workspace, by their emails (§10): the
+    /// member Slack answers for by one of them. Nothing is sent.
+    pub async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> {
+        let own_team = self.own_team()?;
+        first::find(&self.web, &self.bot_token, &self.people, &own_team, known).await
+    }
+
+    /// The app's workspace, once a run of `listen` learned who the app is.
+    fn own_team(&self) -> Result<String, String> {
+        self.me
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|me| me.team_id.clone())
+            .ok_or_else(|| {
+                "the node has not reached Slack yet: it does not know its workspace".to_string()
+            })
     }
 
     /// A message the socket brought.
@@ -728,6 +775,54 @@ mod tests {
         assert!(odd.contains("'a b c'"), "{odd}");
         let long = file_line(&"x".repeat(500));
         assert!(long.len() < 250, "{}", long.len());
+    }
+
+    /// The node's DMs, in a directory of their own; `team` is the app's workspace once a run of
+    /// `listen` learned it. None on a machine where the Web client cannot be made.
+    fn dms(label: &str, team: Option<&str>) -> Option<Dms> {
+        let web = Web::new().ok()?;
+        let dir = crate::store::tests::dir(label);
+        let dms = Dms::new(web, "xoxb-1".to_string(), &dir);
+        *dms.me.lock().unwrap() = team.map(|team| Whoami {
+            team_id: team.to_string(),
+            team: "Fluxbee".to_string(),
+            user_id: "U0BOT".to_string(),
+        });
+        Some(dms)
+    }
+
+    #[tokio::test]
+    async fn the_ed_writes_first_only_once_the_node_knows_its_workspace() {
+        let Some(dms) = dms("dm-first-fresh", None) else {
+            return;
+        };
+        let why = dms.open("T0123/U1").await.expect_err("not yet");
+        assert!(why.contains("has not reached Slack yet"), "{why}");
+        let why = dms
+            .find(&["ana@lab.test".to_string()])
+            .await
+            .expect_err("not yet");
+        assert!(why.contains("has not reached Slack yet"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_address_that_is_not_the_workspaces_is_refused_before_slack_is_asked() {
+        let Some(dms) = dms("dm-first-address", Some("T0123")) else {
+            return;
+        };
+        // Each is refused with no call to Slack: the token here is none of Slack's.
+        let other = dms.open("T9999/U1").await.expect_err("another workspace");
+        assert!(other.contains("another Slack workspace"), "{other}");
+        let several = dms.open("T0123/U1,U2").await.expect_err("a list");
+        assert!(several.contains("no workspace and user"), "{several}");
+        assert_eq!(dms.store.count(), 0, "nothing was kept");
+        // What is no email is not asked of Slack, and finds nobody.
+        assert_eq!(dms.find(&[]).await, Ok(None));
+        assert_eq!(
+            dms.find(&["+5491100000000".to_string(), " ".to_string()])
+                .await,
+            Ok(None)
+        );
     }
 
     #[tokio::test]

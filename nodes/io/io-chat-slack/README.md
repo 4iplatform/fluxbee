@@ -5,8 +5,8 @@ An ED's own Slack app, reached by Socket Mode, on the IO skeleton. The design is
 [docs/io/io-skeleton-v1.md](../../../docs/io/io-skeleton-v1.md).
 
 **Stage 2** (io-slack-v1 §7, §9): the app connects, takes a person's messages in a DM with it, and
-writes the ED's answers there. Channels and threads come with stage 3: every other event is
-acknowledged at once and set aside.
+writes the ED's answers there. The ED may write first in a DM (io-slack-v1 §10). Channels and threads
+come with stage 3: every other event is acknowledged at once and set aside.
 
 ## Its contract
 
@@ -15,7 +15,9 @@ acknowledged at once and set aside.
 - no field to fill in;
 - one credential, `auth`, of resource type `slack`: `{bot_token, app_token}`, the app's Bot User
   OAuth Token (`xoxb-`) and its app-level token with `connections:write` (`xapp-`);
-- it dials out, and its messages arrive in pieces.
+- it dials out, and its messages arrive in pieces;
+- it finds its people by one more type of identifier, `email` (io-skeleton-v1-stage-2 §4): a member
+  of its workspace the node has no address of.
 
 Its package is `chat-slack` (packaging/solutions/chat-slack), of the family `chat`, with no address:
 the node learns it once connected.
@@ -76,8 +78,31 @@ the node learns it once connected.
     left unanswered keeps it, as "seen". A message that carries files is refused to its sender with
     the reason, and nothing of it is sent: files by Slack are a later stage.
 
+## The ED writes first
+
+16. **`open(address)`:** the skeleton asks for a conversation with a person, by their address in the
+    channel, `<team>/<user>`, as identity holds it. One of another workspace is refused, and so is
+    anything that is not one workspace and one user. `conversations.open` gives the DM, the one
+    there is or a new one, and nothing is sent. The conversation is the pair's and its way back the
+    kind `dm` with the DM, so the person's answers fall in the thread the ED wrote in. The DM is
+    kept with its writer, as one a person wrote in.
+17. **`find(known)`:** for a person the node has no address of, the skeleton hands their emails, as
+    identity holds them. Each is asked of Slack in order (`users.lookupByEmail`); whom Slack gives
+    is read as a writer is (item 8), and counts only when Slack answers for their email (confirmed,
+    a full member, of the app's own workspace) with the one asked, case aside. A bot's user or a
+    deactivated account is nobody. The first that passes is answered: their address, the name Slack
+    shows, and that email as proven. The skeleton writes the address on the person by the writer's
+    door, then opens.
+18. **What Slack refuses** is said in words, with no address: an email nobody has is "nobody"; a
+    wait Slack asks for, an unreachable Slack or a refused token is "could not look". An instance
+    that has not reached Slack yet opens nothing: it does not know its workspace.
+19. **The ED's first message** goes as an answer does (item 15), with no reaction: it answers no
+    message.
+
 ## Its limits
 
+- Slack finds a member by the email of their profile alone; a guest is nobody for the node, since
+  Slack does not answer for a guest's email.
 - The reading at a connection makes one call per DM: hundreds of DMs take minutes.
 - A person's edit or deletion of a message the ED already read is not told to the ED.
 - An app that is not internal to its workspace gets 15 messages a minute from Slack's history
@@ -105,6 +130,7 @@ store that cannot be opened is its `last_error`, `store_unavailable`.
 | `src/app.rs` | the channel: the contract, `listen`'s loop, the status |
 | `src/dm.rs` | a DM's way through the node: the worker that takes each message, the windows' words, the reading of what was missed, the answer |
 | `src/event.rs` | what a message is: a person's in a DM, or one left alone |
+| `src/first.rs` | the ED writes first: the DM opened with a person, and a member found by their email |
 | `src/people.rs` | who a user is: their address, their name, and their email when Slack answers for it |
 | `src/text.rs` | a text in and out: Slack's codes as words, a long answer in parts |
 | `src/mark.rs` | a DM's progress: its mark, and what is owed beyond it |

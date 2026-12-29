@@ -4,6 +4,8 @@
 //! opens the next connection when Slack warns it will close this one. A person's message in a DM
 //! with the app is taken (`dm`), and the ED's answer goes in that DM; any other event is
 //! acknowledged and set aside, and counted in the status: channels and threads come with stage 3.
+//! The ED writes first in a DM the node opens, to a person by their address in Slack or, with
+//! none, to the member Slack answers for by their email (§10, `first`).
 //! An app uninstalled says so on the socket; an app deleted says nothing, so `auth.test` runs again
 //! every 15 minutes.
 
@@ -17,7 +19,8 @@ use futures_util::{SinkExt, StreamExt};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json::{json, Map, Value};
 use io_skeleton::{
-    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Listen, Outbound, Sent,
+    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Listen, Opening, Outbound,
+    Sent, Writer,
 };
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::task::{JoinError, JoinSet};
@@ -26,6 +29,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::dm::{Dms, Job};
 use crate::event::{self, Read};
+use crate::first;
 use crate::manifest;
 use crate::socket::{self, Frame, Socket};
 use crate::web::{self, Token, Trouble, Web, Whoami};
@@ -90,6 +94,7 @@ impl Channel for Slack {
         Contract::new("slack", "slack")
             .secret("auth", "slack")
             .dials_out()
+            .finds_people_by(first::FINDS_BY)
     }
 
     async fn start(config: &Config, dir: &Path) -> Result<Self> {
@@ -319,6 +324,14 @@ impl Channel for Slack {
         self.dms.post(out).await
     }
 
+    async fn open(&self, address: &str) -> Result<Opening, String> {
+        self.dms.open(address).await
+    }
+
+    async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> {
+        self.dms.find(known).await
+    }
+
     fn status(&self) -> ChannelStatus {
         let state = lock(&self.state);
         let now = Instant::now();
@@ -480,6 +493,11 @@ mod tests {
         assert_eq!(contract.credentials()[0].name, "auth");
         assert_eq!(contract.credentials()[0].resource_type, "slack");
         assert!(contract.fields().is_empty());
+        assert_eq!(
+            contract.finds_by(),
+            Some("email"),
+            "a member the node has no address of is found by their email"
+        );
     }
 
     #[test]
@@ -564,6 +582,25 @@ mod tests {
             panic!("a file was sent");
         };
         assert!(why.contains("no files yet"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_never_listened_opens_no_dm_and_finds_nobody() {
+        let dir = crate::store::tests::dir("app-first");
+        let slack = Slack::start(
+            &config(json!({"bot_token": "xoxb-1", "app_token": "xapp-1"})),
+            &dir,
+        )
+        .await;
+        let Ok(slack) = slack else { return };
+        // Both are refused before anything is asked of Slack.
+        let why = slack.open("T0123/U1").await.expect_err("not yet");
+        assert!(why.contains("has not reached Slack yet"), "{why}");
+        let why = slack
+            .find(&["ana@lab.test".to_string()])
+            .await
+            .expect_err("not yet");
+        assert!(why.contains("has not reached Slack yet"), "{why}");
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 //! Who a Slack user is (docs/io/io-slack-v1.md §2 item 8, §9): their address in the channel, the
 //! name Slack shows, and their email when Slack answers for it. Asked of Slack (`users.info`) the
-//! first time the node meets a user, and kept an hour in memory.
+//! first time the node meets a user, or by their email (`users.lookupByEmail`) when the ED writes
+//! first to someone the node never met (§10), and kept an hour in memory.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -91,6 +92,27 @@ impl People {
         })?;
         self.keep(user, person.clone());
         Ok(person)
+    }
+
+    /// Who has `email` in the workspace, as Slack says (`users.lookupByEmail`): kept as any user
+    /// the node met. None when Slack knows nobody by it.
+    pub async fn by_email(
+        &self,
+        web: &Web,
+        bot_token: &str,
+        own_team: &str,
+        email: &str,
+    ) -> Result<Option<Person>, Trouble> {
+        let Some(told) = web.user_by_email(bot_token, email).await? else {
+            return Ok(None);
+        };
+        let Some(person) = person(&told, own_team) else {
+            return Ok(None);
+        };
+        if let Some(user) = told["id"].as_str().map(str::trim) {
+            self.keep(user, person.clone());
+        }
+        Ok(Some(person))
     }
 
     /// The name kept for `user`, when Slack was asked of them within the hour.

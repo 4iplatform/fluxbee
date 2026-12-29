@@ -237,7 +237,7 @@ conditions stay in its node.
   widened first.
 - When identity's shared memory and SY.identity disagree for a moment, whom the channel found may
   enter as someone new: nothing opens, and they are met again as that person when they write.
-- One channel declares it today: io.chat.slack, by `email`, once its part is built.
+- One channel declares it today: io.chat.slack, by `email` ([io-slack-v1](io-slack-v1.md) §10, part 2).
 
 ## 5. Who may make an IO send (A-421)
 
