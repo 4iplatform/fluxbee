@@ -941,3 +941,17 @@ tenant holds. Read in `register_ilk` and `merge_registration` (src/bin/sy_identi
   cannot show.
 - Details 1, 2, 4, 5 and 6 stand. With either answer detail 3's note and the registration's change go.
 
+**Decided 2026-12-29 (17:37Z), (A)** (the operator: *"si, el email de Slack vale igual que el mail, sigamos"*):
+the email Slack proved counts as writing from it, in every case. A writer whose Slack user identity does not
+hold is whoever a mail from that address would be (`who_writes`): the person the installation answers for, a
+Fluxbee Cloud account of any tenant, else the one the tenant knows by it, registered or temporary; their Slack
+user is written on that ILK. Nobody holds it: a temporary born with the name, the Slack user and the email.
+
+- **It replaces** point 1's *"si no es el mismo ... tendria que terminar en frontdesk"* and point 2's "another
+  tenant, a stranger who joins at the registration": nobody is held back for their tenant.
+- **One case stays out, as detail 2 said:** an email an ED holds. An ED is in Slack by its own app, never as a
+  member; a member who shows an ED's mailbox as their email is a stranger, born with the name and the Slack
+  user alone (the same care as `check_email_not_an_eds`).
+- **Part 1 as it is built:** details 1, 2 (with this rule), 4, 5 and 6. Detail 3 is gone: no note, and no change
+  of the registration.
+
