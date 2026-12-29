@@ -25,6 +25,11 @@ no change required
 
 ### IO (the skeleton, io.email.imap, the blob store, and what the next channel IOs take)
 
+- The Slack IO: stage 2 (a conversation by DM) is live in 0.1.234 (2026-12-29). Left, each its own talk:
+  stage 3 (channels and threads, Slack's stop button), files by Slack in and out, writing first by Slack
+  (docs/io/io-slack-v1.md §9).
+- A-563 🔵 No line in an IO node's log says that an answer went to its medium (the skeleton's outbound
+  writes no `info!`); a gate times its answers by the medium's own stamps (low, a log line).
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
@@ -1423,6 +1428,20 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-563 🔵 [IO skeleton, every IO] pending, small (found 2026-12-29, timing 0.1.234's gate; read in the code) — No line in an IO node's log says that an answer went to its medium
+
+- **What was seen:** the Slack node's log of the gate has "a message went to Fluxbee" for each window (its trace id
+  and its parts) and nothing for the ED's answers that it wrote in the DM seconds later. The gate took each
+  answer's time from Slack's own message stamps.
+- **Read in the code:** `nodes/io/skeleton/src/outbound.rs` writes no `info!` line (one `warn!`); the Slack node
+  writes its reading from a mark, a reaction it could not put and a message it leaves alone at `debug`
+  (`nodes/io/io-chat-slack/src/dm.rs`). So it is the skeleton's, the same for the mail node.
+- **What it costs:** a post-mortem cannot say from a hive's journal when an answer left a node, or that a DM was
+  read again; only the medium can (a mailbox, Slack's stamps), and the node's status counts.
+- **A way, to weigh with the next IO release:** one `info!` line in the skeleton per message sent (the trace id,
+  what the channel answered: done, later, failed) and one in the Slack node per reading that brought messages. No
+  address and no Slack id in either.
 
 ### A-562 🔵 [SY.identity] noted, narrow (found 2026-12-29, reading the registration for the Slack IO's stage 2; read in the code, nothing ran) — A registration with an email that a Fluxbee Cloud account of another tenant holds makes a second person
 

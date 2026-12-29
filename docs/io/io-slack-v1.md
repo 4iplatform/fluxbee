@@ -6,7 +6,8 @@ Slack's facts were read on Slack's official pages on 2026-12-14; their quotes an
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
 Fluxbee's facts were read in the code the same day. The build's order was agreed on 2026-12-17 (§7): its stage 0,
 the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
-(2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9.
+(2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9. **Stage 2 (a conversation by DM) is
+live in 0.1.234 (2026-12-29)**, its gate at §9's end.
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -792,7 +793,8 @@ word: *"si, arrancá la parte 3 con los dos chequeos"*):
 - **Two EDs in a channel,** with two apps: whether one gets what the other writes, and whether a bot's mention fires
   `app_mention` (item 9). Stage 3.
 - **How "processing" shows** in a channel's thread and goes off once the ED answers (item 13). Stage 3.
-- **How long an answer takes,** from the person's last message to the ED's (item 13). Stage 2.
+- ~~**How long an answer takes,** from the person's last message to the ED's (item 13). Stage 2.~~ Measured in
+  0.1.234's gate (§9, "Stage 2 live"): 12.4 s for three messages in a row, 10.2 s of them the window.
 - **Whether a DM keeps its history** when the app is installed again (item 10). Stage 1's proof.
 
 ## 9. Stage 2's talk (from 2026-12-29)
@@ -1112,5 +1114,23 @@ nothing of the skeleton changed.
   (`conversations.history` leaves a thread's replies out); a message with no text of its own and no
   file, as a message of another conversation shared alone, is left alone.
 - **Not in part 3:** files in and out; writing first by Slack (`Channel::open`); channels and
-  threads, and Slack's stop button (stage 3). Nothing of stage 2 ran on a hive yet: its one release
-  and its gate follow.
+  threads, and Slack's stop button (stage 3).
+
+**Stage 2 live: 0.1.234 (2026-12-29), its gate on 8.x** (lab/DEPLOYMENTS.md, 0.1.234; the lab's test member
+writes to the gate ED by DM, `scratchpad/gate-tools/slack2_gate.py`, 20 PASS, 0 FAIL):
+
+- **Three messages in a row, 3 s apart: one answer 12.4 s after the last.** The window went to the ED 10.2 s
+  after the last message, as one message of three parts; the ED's turn and the send took 2.3 s.
+- **The reaction** is on a message 0.8 s after Slack took it, off once the answer went, and stays on a message
+  the ED leaves unanswered (seen with a closing "thanks").
+- **A message written with the node stopped** got no reaction and no answer; at the node's start it was read
+  from the DM's mark and answered 13.6 s later (0.8 s to connect, the window's 10 s, the turn).
+- **Who writes:** one temporary person of the tenant, born with the name Slack shows, their Slack user and the
+  email Slack proved; the node's status holds no Slack id. The ED itself holds its own app's Slack user as an
+  identifier its IO wrote (since 0.1.220): two rows of kind `slack` in the tenant, one a writer.
+- **The gate ED's node** kept its config (it never named the old window's key) and its first start on the new
+  runtime answered nothing older than that start.
+- **Not run live:** a window that does not reach the ED, two instances at a credential change, a refused or
+  rate-limited call, several DMs, an answer over 12,000, a person with no confirmed email or with an email of
+  another tenant's account, a file in a message. **Found:** no line in the node's log says an answer went
+  (FINDINGS A-563).

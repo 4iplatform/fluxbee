@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.234** | 2026-12-29 | `4e9f5302` | motherbee + spokes (core): the Slack IO's stage 2, a conversation by DM (io.chat.slack takes a person's DM messages, puts `eyes` on each, writes the ED's answer as Markdown, keeps each DM's mark in its own SQLite and reads what it missed); the IO skeleton's window closes on its writer's silence (`io.silence_seconds` 5 to 30, 10 by default, 60 s at most; `io.consolidate_seconds` is gone) and tells its channel which messages reached their node; SY.identity keeps the name a medium shows for a temporary ILK and takes an email the medium proved as writing from it; an ED's write-first by name prefers the registered person | ✅ live since 20:14Z (17:14 ART); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slack2_gate.py`, 20:20Z to 20:33Z): 20 PASS, 0 FAIL: three DM messages in a row gave ONE answer 12.4 s after the last (the window went at 10.2 s, the turn and the send took 2.3 s); a message written with the node stopped was read from its mark and answered 13.6 s after the node's start; the reaction is on a message in 0.8 s, off once answered, and stays on one the ED leaves unanswered; the writer is ONE temporary person with the name Slack shows, their Slack user and the email Slack proved; a mail to the same ED answered in 14.6 s | snapshots `pre-0-1-234` on VMs 100 to 103 (each machine at 0.1.233), or `apt install fluxbee=0.1.233` + the installation's update |
 | **0.1.233** | 2026-12-28 | `f93b8836` | motherbee + spokes (core): A-558, A-560 and A-559's first cut: the blob on a shared store (an NFS mount at the blob's root, set by `set_installation_blob_store` through Archi; the default stays `replicated`, Syncthing), one number (600) for the `fluxbee` user on every hive made from now on, and on a shared store the workers' dist copied through the share with each hive running from its own disk; the notice of the old hive.yaml keys is gone (the keys are ignored until the lab's removal script runs); `/versions` shows `blob_store` | ✅ live since 23:57Z of 2026-12-28 (20:57 ART); smoke 24/24, the standing EDs 9/9 and their files; 8.x's store `shared` since 14:02Z of 2026-12-29 (the keys removed, the hives at 600, the share mounted on VMs 100 and 101; the switch by SY.admin's HTTP, Archi's action not run); its short test passed (dist whole on both, the files, smoke 24/24, a publish on worker1's disk within 20 s, a page from outside 200) | the store back to `replicated` first, then `apt install fluxbee=0.1.232` + the installation's update (the snapshots `pre-0-1-233` were deleted on 2026-12-29 for the disks' move) |
 | **0.1.232** | 2026-12-27 | `6dbbea40` | motherbee + spokes (core): A-553, a fixed text of every AI node: the alarm tool's card (`task_add`) says what an alarm is not for (to ask again what was already refused none is set: the result goes back to whom the case is for, as a result and not a question to them, and the case closes); what to write in `what` and the date's format are said by their inputs alone, to fit the card's 1024 characters | ✅ live since 00:22Z of 2026-12-28 (21:22 ART of the 27th); smoke 24/24, the standing EDs 9/9 and their files; gate (`a553_gate.py`, 00:27Z to 00:53Z): A-553 MET by the ED with no position (2 of 2: it tells its person, no alarm to insist) and NOT MET by the ED in a position with a boss (2 of 2: no word to its person; an alarm to insist, or the matter up to its boss), to talk; A-555 seen twice more | snapshots `pre-0-1-232` (each machine at 0.1.231), or `apt install fluxbee=0.1.231` + the installation's update |
 | **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; gate (`a554_gate.py`, 19:53Z to 22:18Z): A-551 and A-552 met, A-554's limits met; A-554's clash NOT met (4 of 4) and A-553 NOT met (2 of 2), both to talk; A-555 and A-556 found | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
@@ -241,6 +242,92 @@
 > This ledger starts at **0.1.20** (the first version formally recorded). The earlier
 > versions (0.1.0–0.1.19) were deployed without a ledger; the apt repo on fb-build keeps them
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
+
+---
+
+## 0.1.234 — the Slack IO's stage 2: a conversation by DM
+
+- **Date:** 2026-12-29 (20:09Z; 17:09 ART) · **Previous version:** 0.1.233 · **Commit:** `4e9f5302` (branches
+  `coa/slack2-who-writes` ← `coa/slack2-window` ← `coa/slack2-node`, rebased as one and joined by fast-forward; its
+  code is the CI-green `be627e12`'s, checked with an empty diff over `src crates nodes packaging docs go scripts`;
+  GitHub CI green again on `4e9f5302` itself, rust-tests 5.7 min).
+- **Scope:** motherbee and the three spokes (core). SY.identity, the AI SDK (write-first's name lookup, a tool
+  card), the IO skeleton (so io.email.imap is built again on it) and io.chat.slack. The package `chat-slack` 1 does
+  not change; no order of Cloud's changes; no ED needs an order.
+- **Why:** the Slack IO's stage 2 (docs/io/io-slack-v1.md §7, §9), agreed with the operator in three parts on
+  2026-12-29, each part's details before its code. Their word for the install (read 19:50Z): *"si, instalá la
+  etapa 2 como release 0.1.234 y corré el gate"*.
+- **What changed:**
+  - **Who writes (part 1):** a temporary ILK is born with the name its medium shows, written once
+    (`ILK_PROVISION`'s `name`); an email the medium proved (`proven`) counts as writing from that address, for
+    every tenant (the rule the mail already had), asked only by an IO of the tenant it writes in; an ED's
+    write-first by name finds a contact only where no registered person holds the name.
+  - **The window (part 2, the skeleton):** a chat's window closes 10 s after its writer's last message
+    (`io.silence_seconds`, 5 to 30) and 60 s after the first at most; `io.consolidate_seconds` is gone; the channel
+    hears which of its messages reached their node (`Listen::went`), by the 300 ms rule of a whole message.
+  - **The node (part 3):** io.chat.slack takes a person's DM messages (not its own, Slackbot's or another
+    program's), asks Slack once who wrote (name; the email only if confirmed, a full member, the app's own
+    workspace), puts `eyes` on each message the skeleton took and takes it off when the ED's answer goes, writes
+    the answer in the DM's main flow as Markdown (12,000 a message, cut at a paragraph), keeps each DM's mark and
+    what is owed in `slack.db` in its own directory, and reads each DM from its mark at a connection and after a
+    window that did not reach the ED. A new node reads nothing older than its first connection. An answer that
+    carries files is refused to the ED with the reason. Status: `conversations`, `read_again`.
+- **What it does to what was there:** no stored data converts. The gate ED's Slack node kept its config (read
+  before the deploy: it never named `io.consolidate_seconds`; the package never did) and came back `connected` on
+  the new runtime by the update; its first start made `slack.db` and answered nothing older (the test DM's
+  messages of 2026-12-18 and of 19:01Z stayed as they were). Every temporary ILK made before has no name, as before.
+- **Verified before:** GitHub CI green on each part (`a7ce1be4`, `71c2202e`, `14085da2`, `be627e12`) and on the
+  working branch's `4e9f5302`; two live checks with the ED's test app at 19:01Z (what `users.info` gives with the
+  bot's token; `markdown_text`). Nothing of it had run on a hive.
+- **Build:** 19:52:49Z to 20:08:12Z, 15 min 23 s (0.1.233: 15 min 27 s); published 20:08Z in 7 s (the repo pruned
+  0.1.224).
+- **Before the deploy (20:08Z to 20:09Z):** `ops disks` (2.9, 2.4, 2.4, 2.5 s), `ops health --since 19:30` every
+  count zero, no lock and no snapshot on VMs 100 to 103; `standing_ed.py before` and the six IOs of pruebas' EDs
+  `connected` on 0.1.233 (19:54Z).
+- **The deploy:** `ops deploy 0.1.234 --snapshot pre-0-1-234`, 20:09:34Z to 20:14:28Z, rc 0, 293 s (0.1.233: 322
+  s): snapshots 146.2 s (the four, with the 30 s pause after each), apt install on the motherbee 63.0 s, its admin
+  on the version 32.8 s, the spokes answering 9.3 s, the installation update call 17.6 s (`upd-1798575229053`), the
+  hives on the target 9.9 s, health 5.8 s. On target after the update call: motherbee 4.4 s, egress1 21.8 s,
+  ingress1 and worker1 26.0 s (worker1's own record: restarts +17.2 s to +18.6 s, settled +24.3 s). Manifest
+  `f93902648192f575`; the installation file stays version 8.
+- **The slow phases, named:** the snapshots by their pauses (half of the deploy); the motherbee's admin on the
+  version 32.8 s (25.8 s last time); worker1 among the last hives again (A-547), with ingress1 this time. Nothing
+  off the normal: no refusal, no hang, no retry.
+- **After it:** the four hives on 0.1.234 (`f93902648192f575`), `failed=0` and no denial or drop on each, at the
+  deploy's end and after the gate (20:33Z); the public door asked from outside answers (404, the edge's own, 20:14Z;
+  the watcher 20 of 20 every ten minutes through the deploy).
+- **The standing EDs (9 PASS and their files):** the five nodes on 0.1.234 with new processes from 20:14:11Z; the
+  two mails sent during the install (20:12:29Z) answered once each; a new mail answered in 5.9 s and 14.3 s; the
+  PDF and the sheet attached, one answer in 18.2 s (20:18Z).
+- **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (20:17Z); the six IOs of pruebas' EDs
+  `connected` on the new skeleton (`r227_gate.py ios`).
+- **The shared store after a deploy:** the motherbee gives and worker1 takes the same dist trees
+  (`blob_store.dist`), `page_gate.py` PASS (a page asked of Pedro Prueba answers from outside, 200, 20:19Z).
+- **The gate (`scratchpad/gate-tools/slack2_gate.py`, 20:20Z to 20:33Z): 20 PASS, 0 FAIL.** The lab's test member
+  wrote to Laura Gate by DM with its own user token; the DM was read with the app's bot token.
+  - **Three messages in a row (3 s apart): ONE answer, 12.4 s after the last** by Slack's clock. The node's log:
+    the window went to the ED 10.2 s after the last message, as one message of three parts; the turn and the send
+    took 2.3 s. The reaction was on the three and off after the answer.
+  - **The node stopped (kill_node, not retired), a message written, 25 s, start_node:** no reaction and no answer
+    while stopped; the node connected to Slack 0.8 s after its start, read the message from its mark
+    (`read_again` 1), the window went 10.5 s later, the answer 2.2 s after that: 13.6 s from the node's start.
+  - **The reaction's delay:** on the message 0.8 s after Slack took it (the DM polled every 0.4 s). That message
+    ("thanks, that was all") the ED left unanswered (its log says so): the reaction stays on it, as agreed.
+  - **Who writes:** ONE temporary person of tenant pruebas holds the member's Slack user, with the name Slack
+    shows and the email Slack proved (confirmed, a full member), both written by the node in the tenant's scope;
+    the node's status holds no Slack id. (The step's first run counted two people: the ED itself holds its own
+    app's Slack user since 0.1.220; the tool's premise, fixed.)
+  - **The control:** a mail from a fresh lab contact to the same ED was answered by mail in 14.6 s.
+- **Not run:** a window that does not reach the ED (the reading after the skeleton's wait); two instances at a
+  credential change; a refused or rate-limited Slack call; more than one DM; an answer over 12,000; a person with
+  no confirmed email; a person whose email another tenant's account holds; a file in a message.
+- **Left in the infra (tenant pruebas, it stays):** the member's temporary ILK with its conversation and Laura
+  Gate's answers in the test DM (five messages of the member's, two answers, one reaction left on); the mail
+  contact's temporary ILK and its case.
+- **Found:** A-563 (no line in an IO's log says an answer went; the gate timed its answers by Slack's clock).
+- **Rollback:** the snapshots `pre-0-1-234` on VMs 100 to 103 (each machine at 0.1.233; the blob is on the share
+  and is not in them), or `apt install fluxbee=0.1.233` + the installation's update. 0.1.233's Slack node sets
+  DMs aside again and ignores `slack.db`; the names written on temporary ILKs stay and harm nothing.
 
 ---
 
