@@ -16140,6 +16140,23 @@ router reviews.
 - **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
 - **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
+### B-34 🔴 OPEN (found 2026-12-29) [lab: fb-pve0011's local storage] — fb-pve0011's local disk writes at about 2 MB/s
+
+- **Seen 2026-12-29**, in VM 110's disk move to `local-lvm` on fb-pve0011 (80 G; my task, sent 04:34Z): 8 h 8 min
+  to copy what took 4 min for 60 G on fb-pve0012, and after the 100 % of 12:42:30Z the task did not close.
+- **Read 13:41Z to 13:45Z:** the operator's `ps` shows `qemu-img convert … /mnt/pve/fluxbee-blob/… zeroinit:/dev/pve/vm-110-disk-0`
+  alive; their `journalctl -k | grep -i nfs` since 12:00Z is empty (the NAS answers that server). The server's
+  own averages (the API's `rrddata`): io wait steady at 9 to 10 % from 04:30Z on; network in 2.2 MB/s through
+  the night (6.6 MB/s in the first half hour), 0 after 12:42Z, io wait still 9.5 %. `local-lvm` used 63.1 G at
+  13:17Z, 65.05 G at 13:41Z. **The copy ended its reading from the NAS; what is left is written to the local
+  disk, which is the slow end** (the reading had been held to the writing's speed all night).
+- **So:** B-30's bullet of 13:17Z ("not known: the NAS or its own end") is answered: its own end. The NAS is
+  not the cause here.
+- **Not known:** why that disk writes so slowly (the controller is a `megaraid_sas`; its cache, its array's
+  state and the disks were not read: no shell of mine there), and how much is left to write.
+- **What it means:** a build box on that disk would be too slow to build. To decide with the operator when
+  the task ends: leave VM 110 on its NAS disk, or on fb-pve0012's local disk, or look at the controller first.
+
 ### B-33 🔴 OPEN (found 2026-12-29) [lab: fb-pve0012's public card, the routine checks] — The public line's card loses its link, does not get it back by itself, and no routine check sees it
 
 - **Seen 2026-12-29 12:36Z**, on the operator's word to check the hive from outside (the Cloud developer had
@@ -16541,6 +16558,7 @@ router reviews.
   hour (60 GiB took 4 min on fb-pve0012), reached 100 % at 12:42:30Z, and 34 min later the task still runs
   and VM 110's configuration still names the disk on the NAS. Nothing cancelled. Not known: whether the copy
   waits on the NAS (fb-pve0011's kernel log would tell) or on its own end. The operator's to decide.
+  Answered 13:45Z: its own end, fb-pve0011's local disk (B-34).
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
