@@ -16167,7 +16167,7 @@ router reviews.
 - **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
 - **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
-### B-35 🟡 OPEN (found 2026-12-29) [lab: fb-pve0012's local storage] — The host and the five hive machines are on one spinning disk with no mirror; three more disks sit unused
+### B-35 🟡 OPEN, accepted for now by the operator (2026-12-29): the disks stay local some days, then back to the NAS if it holds (found 2026-12-29) [lab: fb-pve0012's local storage] — The host and the five hive machines are on one spinning disk with no mirror; three more disks sit unused
 
 - **Read 2026-12-29 16:2xZ (the API's disk list and volume groups, the kernel's lines of the last start):**
   fb-pve0012 has four SATA disks on one AHCI controller: `sda` (1 TB) holds Proxmox and the volume group `pve`
@@ -16182,6 +16182,11 @@ router reviews.
 - **To put to the operator (theirs to decide and to run):** a mirror for `sda` with one of the idle disks, or a
   scheduled backup of the machines to the NAS, before the old disks on the NAS are deleted. fb-pve0011's storage
   (a `megaraid_sas` controller) was not read.
+- **The operator, 2026-12-29 (read 16:30Z):** it stays as it is for now; if nothing breaks in the next days the
+  machines' disks go back to the NAS whole; a mirror only if it is simple and Proxmox's own. Told: a mirror of
+  the disk Proxmox is installed on is not simple (a reinstall on ZFS RAID1, or LVM by hand); the simple ways are
+  a ZFS mirror of two idle disks as a new storage (the machines' disks moved onto it) or a nightly backup to an
+  idle disk. Nothing done. **The old disks on the NAS (`unused0`) are kept: they are the other copy.**
 
 ### B-34 🟡 OPEN, corrected the day it was found (2026-12-29): the disk itself writes 59 MB/s inside the machine [lab: fb-pve0011's local storage] — A disk copy onto fb-pve0011's `local-lvm` ran at about 2 MB/s
 
