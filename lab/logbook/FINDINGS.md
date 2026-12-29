@@ -1425,7 +1425,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number); its code LIVE in 0.1.233 (2026-12-28 23:57Z); 8.x's four hives still hold their old numbers, the one-time renumbering waits for the operator's word (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number); its code LIVE in 0.1.233 (2026-12-28 23:57Z); 8.x's four hives renumbered to 600 on 2026-12-29 (00:22Z to 00:26Z, the lab's one-time step, on the operator's word); its refusal not seen live yet (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
   uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
@@ -1524,7 +1524,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **The operator on that point (read 2026-12-28 23:47Z):** the DMZ could be compromised; see how the change goes as
   it stands and decide after. The ingress stays on Syncthing until that talk.
 
-### A-558 🟡 IN PROGRESS: its code LIVE in 0.1.233 (2026-12-28 23:57Z, 8.x on the `replicated` store as before); the shared store not turned on, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 🟡 IN PROGRESS: its code LIVE in 0.1.233 (2026-12-28 23:57Z, 8.x on the `replicated` store as before); the old hive.yaml keys removed from 8.x's four hives (2026-12-29 00:22Z); the shared store not turned on, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar

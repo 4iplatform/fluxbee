@@ -1254,10 +1254,11 @@ again.
 
 **Downgrading from 0.1.117 or later to an earlier version:** an orchestrator of 0.1.116 or earlier
 reads its role's SY nodes and the blob's and dist's topology from `hive.yaml`, and does not start
-without `system_nodes`. The hives joined before 0.1.117 keep those keys (ignored since, never
-removed), so they go back as before: keep them. A hive whose `hive.yaml` has none (joined by
-0.1.117 or later, or a motherbee installed from 0.1.117's `hive.yaml.example`) needs them put back
-first, as 0.1.116's join wrote them:
+without `system_nodes`. No hive holds those keys any more: a hive joined by 0.1.117 or later (or
+a motherbee installed from 0.1.117's `hive.yaml.example`) never had them, and 8.x's four hives,
+joined before, had them removed on 2026-12-29 with 0.1.233 (the lab's one-time step, FINDINGS
+A-558; no release reads them). So before going back that far every hive needs them put back first,
+as 0.1.116's join wrote them:
 
 - `system_nodes`, from `git show 9616278d:packaging/hive.yaml.example` (0.1.116);
 - the role's blob flags: a worker `blob.enabled: true`, `blob.sync.enabled: true`,
