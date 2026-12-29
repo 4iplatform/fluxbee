@@ -910,8 +910,20 @@ left the VM locked `snapshot-delete`, root's `qm unlock` + `qm delsnapshot --for
 with a pause (`settle`): 30 seconds, 120 after a hard stop (`stop --force`), and `ops deploy`
 pauses the same between its snapshot commands. Never shorten it to save time
 (`PVE_SETTLE_SECS`, `PVE_SETTLE_AFTER_HARD_STOP_SECS` exist for a test of the tool alone). A
-command that fails all the same is "off the normal": stop, one read, talk. `pve.py status` shows
-no lock: never report "no lock" from it; the lock is read in Proxmox's interface.
+command that fails all the same is "off the normal": stop, one read, talk. `pve.py status` prints
+the VM's lock and where each disk is, with its size (read from the VM's configuration; nothing else
+of it is printed, it holds cloud-init's secrets).
+
+**The hive VMs' system disks are on the server's `local-lvm` (since 2026-12-29, FINDINGS B-30);
+large data stays on the NAS.** Moving a VM's disks off the NAS, the way it was done for VMs 100 to
+103: delete its snapshot while the VM runs (`pve.py delsnapshot`), shut it down cleanly (`pve.py
+stop`), `pve.py move-disk <id> scsi0 local-lvm`, `pve.py move-cloudinit <id> local-lvm`, `pve.py
+start` + `wait-agent`, then `ops disks` and `ops versions`; one VM whole before the next (6 to 8
+minutes each; 20 G copies in about 140 s). `move-disk` never deletes the source: the old volume
+stays in the VM's configuration as `unused0` until it is removed on purpose, after the VM was seen
+working. Both commands refuse a VM that runs, is locked or holds a snapshot. On `local-lvm` a
+snapshot keeps every block changed since it was taken in the pool all the VMs share: one per VM,
+as before.
 
 **A VM left locked by a snapshot that never completed** (`lock: snapshot`, the snapshot in state
 `prepare`): Proxmox refuses its stop and its start to anyone but root. The lock is root's to remove,

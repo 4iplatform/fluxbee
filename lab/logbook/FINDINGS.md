@@ -16494,6 +16494,14 @@ router reviews.
   exports, not the mount. Not the network: no ICMP loss, and 25 s into it the NAS's mount service answered a VM on
   the same server. No `OK` after: on 4.0 the server's mount does not come back; a start of VM 103 after the hard
   stops did not end (01:51Z).
+- **The four hive VMs' system disks are on `local-lvm` since 2026-12-29 03:45Z (the operator's word, my hands
+  through the lab tool).** VMs 100, 101, 102, 103: `pre-0-1-233` deleted while they ran, clean shutdown,
+  `pve.py move-disk <id> scsi0 local-lvm` (never deleting the source: the old qcow2 stays on the NAS as `unused0`),
+  `pve.py move-cloudinit <id> local-lvm`, start; 20 G in about 140 s, 30 G in 188 s, 60 G in 260 s; the hives back
+  on 0.1.233 with health at zero and the standing EDs connected. From now a silence of the NAS no longer hangs a
+  hive's system disk. Still on the NAS: VM 104 (mail), VM 110 (build), Cloud's 300 and 301, the template, and the
+  four old disks until the operator says to delete them. The finding stays open: the NAS's NFS still stops
+  answering after a change of its own, and the servers' mount of it does not come back on 4.0.
 
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
