@@ -1548,6 +1548,9 @@ pub(crate) mod tests {
         /// What the ED's mailbox answers a `CONVERSATION_OPEN` with, when scripted; else it opens a
         /// conversation with whom the request names (`opened`).
         pub(crate) open: Option<Value>,
+        /// What one of the ED's connections answers a `CONVERSATION_OPEN` with, by its node's
+        /// name: an ED with several media, each its own IO node. Before `open`.
+        pub(crate) opens: Vec<(String, Value)>,
     }
 
     /// SY.timer as the tests script it (docs/nodes/sy-timer.md, "Messages"): the timers of the
@@ -1654,11 +1657,18 @@ pub(crate) mod tests {
             if state.unreachable {
                 return Some(unreachable(request));
             }
-            // The ED's mailbox, over the same dispatcher.
+            // The ED's connections, over the same dispatcher: the one the request is for.
             if verb == MSG_CONVERSATION_OPEN {
-                let answer = state
-                    .open
-                    .clone()
+                let scripted = match &request.routing.dst {
+                    Destination::Unicast(node) => state
+                        .opens
+                        .iter()
+                        .find(|(asked, _)| asked == node)
+                        .map(|(_, answer)| answer.clone()),
+                    _ => None,
+                };
+                let answer = scripted
+                    .or_else(|| state.open.clone())
                     .unwrap_or_else(|| opened(&state.directory, &request.payload));
                 return Some(open_response(request, answer));
             }
@@ -1777,12 +1787,17 @@ pub(crate) mod tests {
         }
     }
 
-    /// The ED's mailbox's answer to `request`, a `CONVERSATION_OPEN`.
+    /// The answer of the ED's connection `request`, a `CONVERSATION_OPEN`, is for: its mailbox's
+    /// unless it names another node.
     fn open_response(request: &Message, payload: Value) -> Message {
+        let node = match &request.routing.dst {
+            Destination::Unicast(node) => node.clone(),
+            _ => MAILBOX.to_string(),
+        };
         Message {
             routing: Routing {
-                src: "uuid-of-the-mailbox".to_string(),
-                src_l2_name: Some(MAILBOX.to_string()),
+                src: "uuid-of-the-connection".to_string(),
+                src_l2_name: Some(node),
                 dst: Destination::Unicast(request.routing.src.clone()),
                 ttl: 16,
                 trace_id: request.routing.trace_id.clone(),

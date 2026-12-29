@@ -12,8 +12,9 @@
 //!   its channel's rule, which its IO keeps (on mail, its first line is `Subject: …`).
 //! - **Whom `case_write` writes to** is found as `crate::write_first` finds them: a name registered
 //!   with one, or an address; one nobody registered goes only if it is written in the message the
-//!   ED answers. The conversation is opened through the ED's own IO for that channel: today, its
-//!   mailbox.
+//!   ED answers. The conversation is opened through one of the ED's own connections: the medium
+//!   the model names in `channel`, else the turn's conversation's, then the ED's others while one
+//!   has no address of the person (docs/digital-executive-v1-writes-first.md §2.6).
 //! - **A tool given no case opens one** (§9.1): in this conversation, for its person, and says so.
 //! - **A closed case opens again** (§2.3) with a message to someone for it or a task in it, and the
 //!   tool says so. A turn shows the closed cases its message may go on with.
@@ -64,9 +65,9 @@ use crate::text_payload::{build_text_response_with_options, TextResponseOptions}
 use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
-    mailbox_of, name_matches, open_conversation, resolve_to, words_of, Mailbox, Recipient,
-    ToRefused, MAIL_CHANNEL, NOT_OPENED, NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON,
-    SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
+    connections_of, mailbox_of, name_matches, no_address_of, no_connection, open_conversation,
+    resolve_to, words_of, write_order, Connection, Recipient, ToRefused, MAIL_CHANNEL, NOT_OPENED,
+    NOT_REGISTERED, NO_CHANNEL, NO_SUCH_PERSON, SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
 };
 use crate::{AiSdkError, Result};
 
@@ -98,6 +99,9 @@ pub const CASE_READ_LINES: usize = 50;
 
 /// `case_write`'s `to` and `case_tell`'s `whom`, in characters: a name or an address.
 pub const CASE_TO_MAX_CHARS: usize = 200;
+
+/// `case_write`'s `channel`, in characters: a medium's name, as identity names it.
+pub const CASE_CHANNEL_MAX_CHARS: usize = 40;
 
 /// A message `case_write` or `case_tell` sends, in characters: it goes in one message, never past
 /// the frame's 64 KiB.
@@ -216,8 +220,8 @@ const WRITE_TO_LIMIT: &str = "`to` is a name or an address: a name finds the cas
 const WRITE_CASE_LIMIT: &str = "`case` is the case it is for. Without it, a case about `what` \
     opens in this conversation, for its person: the answer says so.";
 
-const WRITE_IO_LIMIT: &str = "It goes through your own connection for that channel: today, your \
-    mailbox.";
+const WRITE_IO_LIMIT: &str = "It goes by one of your own channels: `channel`, else this \
+    conversation's first.";
 
 const WRITE_RETURNS: &str =
     "`{status: \"ok\", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the \
@@ -301,6 +305,15 @@ const WRITE_WHAT_INPUT: &str = "With no `case`: what the case it opens is about.
 
 const TO_INPUT: &str = "Whom to write to, as you know them: a name or an address.";
 
+const WRITE_TO_INPUT: &str =
+    "Whom to write to, as you know them: a name, or a mail address, which goes by mail.";
+
+const CHANNEL_INPUT: &str = "One of your channels, by its name as your turn lists them: it goes \
+    by that one alone. Without it, by this conversation's channel, then by another of yours where \
+    that one has no address of the person; the answer says which. Off mail a first `Subject:` \
+    line is left out. An ED of your legal entity is reached by the internal path, whatever it \
+    says.";
+
 const TEXT_INPUT: &str = "The message, as it goes.";
 
 const WHOM_INPUT: &str = "Whom of the case: a name or an address, as its block names them.";
@@ -329,11 +342,11 @@ const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write
 const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person, whom your answer \
     goes to: write it there.";
 
-const IN_CONVERSATION_MEANING: &str = "The case named already has a conversation by mail with \
-    `to`: nothing was sent. case_tell writes to them there.";
+const IN_CONVERSATION_MEANING: &str = "The case named already has a conversation with `to` by \
+    a channel it would go by: nothing was sent. case_tell writes to them there.";
 
-const WRITE_THIS_CONVERSATION_MEANING: &str = "`to` is this conversation's person, by mail, in \
-    the case named: nothing was sent. Your answer goes to them: write it there.";
+const WRITE_THIS_CONVERSATION_MEANING: &str = "It would go to this conversation's person in \
+    this conversation: nothing was sent. Your answer goes to them: write it there.";
 
 const NOT_SENT_MEANING: &str = "It did not go, and nothing was recorded. `retryable` says whether \
     trying again may help.";
@@ -343,17 +356,21 @@ const NOT_RECORDED_MEANING: &str = "It went, but the case did not record it: nev
 const CASES_TOO_LONG_MEANING: &str = "A text is past its bound: the message names which. Shorten \
     it.";
 
-const NO_MAILBOX_MEANING: &str = "You have no connection of your own that writes first: tell \
-    whoever asked.";
+const NO_CHANNEL_MEANING: &str = "You have no connection of your own for it: none that writes \
+    first, or none of the channel in `channel`. The message names those you have.";
 
 const NOT_REGISTERED_MEANING: &str = "Nobody registered the address in `to`, and it is not \
-    written in the message you answer: ask for it to be written there.";
+    written in the message you answer: ask for it to be written there. Or no channel tried has \
+    an address of the person in `to`: the message names them.";
 
 const NO_SUCH_PERSON_MEANING: &str = "Nobody you can write to has the name in `to` (a name finds \
     only people known by one), or `to` is no address one writes to, yours among them.";
 
 const NOT_OPENED_MEANING: &str = "Your mailbox did not open the conversation, or did not answer: \
     nothing was sent. `retryable` says whether trying again may help.";
+
+const WRITE_NOT_OPENED_MEANING: &str = "Your connection did not open the conversation, or did not \
+    answer: nothing was sent. `retryable` says whether trying again may help.";
 
 fn write_several_meaning() -> String {
     format!(
@@ -608,8 +625,8 @@ pub(crate) fn reopened_sentence(id: &CaseId) -> String {
     format!("Case {id} was closed: it is open again. Close it once this is done.")
 }
 
-/// A conversation's channel, as a case's lines name it.
-/// Where a case already talks by mail with someone `case_write` is asked to write to.
+/// Where a case already talks with someone `case_write` is asked to write to, by the medium the
+/// message would go by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Talking {
     /// In a conversation that takes an answer, where `case_tell` writes.
@@ -618,26 +635,29 @@ enum Talking {
     Here,
 }
 
-/// Whether `case` already talks by mail with the person `same` tells, and where: in a conversation
-/// that takes an answer, which `case_tell` writes in, else in the one the turn's answer goes to
-/// (`answered`, its thread). `case_write` then opens no other (decided 2026-12-22, FINDINGS A-530):
-/// one more would part one matter with one person in two threads, as a passed case's new owner
-/// did. None when the case has no such conversation: one that takes no answer (a machine's mail)
-/// leaves `case_write` the only way, as `case_tell`'s `not_in_case` says, and one on another
-/// channel does not count, since a mail there is asked for apart.
-fn talking_by_mail(
+/// Whether `case` already talks by the medium `channel` with the person `same` tells, and where:
+/// in a conversation that takes an answer, which `case_tell` writes in, else in the one the turn's
+/// answer goes to (`answered`, its thread). `case_write` then opens no other by that medium
+/// (decided 2026-12-22, FINDINGS A-530; by medium since 2026-12-29): one more would part one
+/// matter with one person in two threads, as a passed case's new owner did. None when the case has
+/// no such conversation: one that takes no answer (a machine's mail) leaves `case_write` the only
+/// way, as `case_tell`'s `not_in_case` says, and one by another medium does not count: `case_write`
+/// asks it of every medium its message may go by, the one the model names, which it asks for
+/// apart, or with none named all of the ED's.
+fn talking_by(
     case: &Case,
+    channel: &str,
     answered: Option<&str>,
     same: impl Fn(&str) -> bool,
 ) -> Option<Talking> {
     let mut here = false;
     for entry in &case.conversations {
         let theirs = &entry.conversation;
-        let by_mail = theirs
+        let by_it = theirs
             .channel
             .as_deref()
-            .is_some_and(|channel| channel.trim().eq_ignore_ascii_case(MAIL_CHANNEL));
-        if !by_mail || !theirs.person_ilk.as_deref().is_some_and(&same) {
+            .is_some_and(|held| held.trim().eq_ignore_ascii_case(channel.trim()));
+        if !by_it || !theirs.person_ilk.as_deref().is_some_and(&same) {
             continue;
         }
         if Some(theirs.thread_id.as_str()) == answered {
@@ -649,6 +669,7 @@ fn talking_by_mail(
     here.then_some(Talking::Here)
 }
 
+/// A conversation's channel, as a case's lines name it.
 fn channel_of(conversation: &CapabilityConversation) -> &str {
     conversation
         .channel
@@ -656,6 +677,45 @@ fn channel_of(conversation: &CapabilityConversation) -> &str {
         .map(str::trim)
         .filter(|channel| !channel.is_empty())
         .unwrap_or("its channel")
+}
+
+/// `text`, a first message, as it goes by `channel` (docs/digital-executive-v1-writes-first.md
+/// §2.6): by mail as it is, its first line the subject, which its IO keeps; by any other medium
+/// without a first `Subject: …` line, mail's alone, nor the blank lines after it. A text that is a
+/// subject line and nothing else goes as its words.
+fn text_by(text: &str, channel: &str) -> String {
+    const SUBJECT: &str = "subject:";
+    if channel.trim().eq_ignore_ascii_case(MAIL_CHANNEL) {
+        return text.to_string();
+    }
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.trim();
+    let Some(subject) = first
+        .get(..SUBJECT.len())
+        .filter(|head| head.eq_ignore_ascii_case(SUBJECT))
+        .map(|_| first[SUBJECT.len()..].trim())
+    else {
+        return text.to_string();
+    };
+    match (rest.trim(), subject) {
+        ("", "") => text.to_string(),
+        ("", subject) => subject.to_string(),
+        (body, _) => body.to_string(),
+    }
+}
+
+/// How a `case_write`'s answer says the medium its message went by, and those tried before it that
+/// have no address of the person: ` by slack`, ` by email (your slack connection has no address
+/// of theirs)`.
+fn went_by(channel: &str, without: &[String]) -> String {
+    match without {
+        [] => format!(" by {channel}"),
+        [one] => format!(" by {channel} (your {one} connection has no address of theirs)"),
+        several => format!(
+            " by {channel} (your {} connections have no address of theirs)",
+            several.join(", ")
+        ),
+    }
 }
 
 /// Where a case's person is talked with, as its block says it: in the turn's conversation `here`,
@@ -1612,6 +1672,23 @@ fn to_error(refusal: ToRefused) -> Value {
     refused_by(CASE_WRITE_TOOL, refusal)
 }
 
+/// `case_write`'s refusal of a message that would go to `label`, the person the turn's answer goes
+/// to, in that very conversation: nothing is sent. `others` are the ED's other media: a message by
+/// one of them is asked for apart, by naming it.
+fn this_conversation(label: &str, others: &[String]) -> Value {
+    let mut message = format!(
+        "{label} is this conversation's person: your answer goes to them. Write it there; nothing \
+         was sent."
+    );
+    if !others.is_empty() {
+        message.push_str(&format!(
+            " To write to them by another of your channels ({}), name it in `channel`.",
+            others.join(", ")
+        ));
+    }
+    tool_error(CASE_WRITE_TOOL, THIS_CONVERSATION, &message, false)
+}
+
 /// A refusal of the person `tool` writes to, as it answers it.
 fn refused_by(tool: &str, refusal: ToRefused) -> Value {
     tool_error(tool, refusal.code, &refusal.message, refusal.retryable)
@@ -1753,6 +1830,8 @@ struct CaseOpenArgs {
 struct CaseWriteArgs {
     to: String,
     text: String,
+    #[serde(default)]
+    channel: Option<String>,
     #[serde(default)]
     case: Option<String>,
     #[serde(default)]
@@ -1968,9 +2047,14 @@ impl AgentTool for CaseWriteTool {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": CASE_TO_MAX_CHARS,
-                        "description": TO_INPUT
+                        "description": WRITE_TO_INPUT
                     },
                     "text": text_input(),
+                    "channel": {
+                        "type": "string",
+                        "maxLength": CASE_CHANNEL_MAX_CHARS,
+                        "description": CHANNEL_INPUT
+                    },
                     "case": {"type": "string", "description": CASE_INPUT},
                     "what": {
                         "type": "string",
@@ -1995,11 +2079,11 @@ impl AgentTool for CaseWriteTool {
                 no_such_case_error(),
                 ToolErrorCode::new(CASE_FULL, case_full_meaning()),
                 too_many_cases_error(),
-                ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
+                ToolErrorCode::new(NO_CHANNEL, NO_CHANNEL_MEANING),
                 ToolErrorCode::new(NOT_REGISTERED, NOT_REGISTERED_MEANING),
                 ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
                 ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
-                ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
+                ToolErrorCode::new(NOT_OPENED, WRITE_NOT_OPENED_MEANING),
                 ToolErrorCode::new(IN_CONVERSATION, IN_CONVERSATION_MEANING),
                 ToolErrorCode::new(THIS_CONVERSATION, WRITE_THIS_CONVERSATION_MEANING),
                 not_forwardable_error(),
@@ -2020,7 +2104,7 @@ impl AgentTool for CaseWriteTool {
         let tool = CASE_WRITE_TOOL;
         let args: CaseWriteArgs = arguments(
             tool,
-            "{to, text, case?, what?, forward?, files?}",
+            "{to, text, channel?, case?, what?, forward?, files?}",
             arguments_value,
         )?;
         let access = &self.access;
@@ -2041,6 +2125,13 @@ impl AgentTool for CaseWriteTool {
             .as_deref()
             .map(one_line)
             .filter(|what| !what.is_empty());
+        // The medium the model names, by the name identity gives it; none leaves it to the
+        // software (docs/digital-executive-v1-writes-first.md §2.6).
+        let named_channel = args
+            .channel
+            .as_deref()
+            .map(one_line)
+            .filter(|channel| !channel.is_empty());
         let named = args
             .case
             .as_deref()
@@ -2056,6 +2147,14 @@ impl AgentTool for CaseWriteTool {
                     "what",
                     what.as_deref().unwrap_or_default(),
                     CASE_WHAT_MAX_CHARS,
+                )
+            })
+            .and_then(|()| {
+                within(
+                    tool,
+                    "channel",
+                    named_channel.as_deref().unwrap_or_default(),
+                    CASE_CHANNEL_MAX_CHARS,
                 )
             })
             .and_then(|()| access.store(tool));
@@ -2103,8 +2202,8 @@ impl AgentTool for CaseWriteTool {
                 None
             }
         };
-        // Whom `to` names, found by the software, and their conversation, opened through the ED's
-        // own connection for the channel.
+        // Whom `to` names, found by the software, and their conversation, opened through one of
+        // the ED's own connections.
         let directory = match access.timers.directory() {
             Ok(directory) => directory,
             Err(err) => {
@@ -2119,8 +2218,9 @@ impl AgentTool for CaseWriteTool {
                 )))
             }
         };
-        // An ED of the legal entity goes by the internal path, in the case's thread; anyone else by
-        // the ED's own connection (docs/digital-executive-v1-layer-3.md, step 3).
+        // An ED of the legal entity goes by the internal path, in the case's thread, whatever
+        // `channel` says; anyone else by one of the ED's own connections
+        // (docs/digital-executive-v1-layer-3.md, step 3).
         let target = match access.member_ed(&to, &ed) {
             Some((member, label)) => WriteTarget::Ed { member, label },
             None => {
@@ -2143,35 +2243,74 @@ impl AgentTool for CaseWriteTool {
                         .map(|chart| chart.positions_of(ilk).join(", "))
                         .filter(|place| !place.is_empty())
                 };
-                let found = mailbox_of(&directory, &ed, access.system_mailbox.as_deref()).and_then(
-                    |mailbox| {
-                        match of_the_case {
-                            Some(recipient) => Ok(recipient),
-                            None => resolve_to(
-                                &directory,
-                                &ed,
-                                &mailbox,
-                                &to,
-                                access.origin.written.as_deref(),
-                                known,
-                            ),
-                        }
-                        .map(|recipient| (mailbox, recipient))
-                    },
-                );
+                // The ED's own connections, one per medium, and the ones this message is tried
+                // by, in order: the medium named, else the turn's conversation's, an IO's, first,
+                // then the others (`write_order`).
+                let connections = connections_of(&directory, &ed, access.system_mailbox.as_deref());
+                let Some(tenant) = connections
+                    .first()
+                    .map(|connection| connection.tenant.clone())
+                else {
+                    return Ok(refused(to_error(no_connection())));
+                };
+                let turn_medium = access
+                    .origin
+                    .conversation
+                    .as_ref()
+                    .filter(|conversation| is_io_node(&conversation.io_node))
+                    .and_then(|conversation| conversation.channel.as_deref());
+                let found = match of_the_case {
+                    Some(recipient) => Ok(recipient),
+                    None => resolve_to(
+                        &directory,
+                        &ed,
+                        &tenant,
+                        &to,
+                        access.origin.written.as_deref(),
+                        known,
+                    ),
+                }
+                .and_then(|recipient| {
+                    write_order(
+                        &connections,
+                        named_channel.as_deref(),
+                        turn_medium,
+                        recipient.by_address(),
+                    )
+                    .map(|order| (order, recipient))
+                });
                 match found {
-                    Ok((mailbox, recipient)) => WriteTarget::Mail { mailbox, recipient },
+                    Ok((order, recipient)) => WriteTarget::Io {
+                        order,
+                        recipient,
+                        connections,
+                    },
                     Err(refusal) => return Ok(refused(to_error(refusal))),
                 }
             }
         };
         let (person, label, by_address) = match &target {
             WriteTarget::Ed { member, label } => (Some(member.ilk.clone()), label.clone(), false),
-            WriteTarget::Mail { recipient, .. } => (
+            WriteTarget::Io { recipient, .. } => (
                 recipient.person.clone(),
                 recipient.line(),
                 recipient.by_address(),
             ),
+        };
+        // The ED's media, by name, and those other than one: what a refusal offers.
+        let media: Vec<String> = match &target {
+            WriteTarget::Ed { .. } => Vec::new(),
+            WriteTarget::Io { connections, .. } => connections
+                .iter()
+                .map(|connection| connection.channel.clone())
+                .collect(),
+        };
+        let others_than = |channel: &str| {
+            media
+                .iter()
+                .filter(|medium| !medium.eq_ignore_ascii_case(channel.trim()))
+                .cloned()
+                .collect::<Vec<_>>()
         };
         // Whether the case named has no room for `person`, someone it does not hold yet.
         let no_room = |person: Option<&str>| {
@@ -2193,48 +2332,34 @@ impl AgentTool for CaseWriteTool {
                 },
             )
         };
-        // Someone the case named already talks with by mail is written to there, never in one more
-        // conversation (`talking_by_mail`). An ED of the legal entity has one thread per case.
+        // Someone the case named already talks with by a medium the message may go by is
+        // written to there, never in one more conversation (`talking_by`): asked of every
+        // connection in its order before any opens. An ED of the legal entity has one thread per
+        // case.
         let answered = access
             .origin
             .answered()
             .map(|conversation| conversation.thread_id.as_str());
-        let talking = |person: Option<&str>, label: &str| {
+        let talking = |person: Option<&str>, label: &str, channel: &str| {
             let (case, person) = (case.as_ref()?, person?);
-            if !matches!(target, WriteTarget::Mail { .. }) {
-                return None;
-            }
             let same = |ilk: &str| directory.same_person(ilk, person);
-            Some(match talking_by_mail(case, answered, same)? {
+            Some(match talking_by(case, channel, answered, same)? {
                 Talking::InTheCase => tool_error(
                     tool,
                     IN_CONVERSATION,
                     &format!(
-                        "case {} already has a conversation with {label}, by mail: case_tell \
-                         writes to them there. Nothing was sent.",
+                        "case {} already has a conversation with {label}, by {channel}: \
+                         case_tell writes to them there. Nothing was sent.",
                         case.id
                     ),
                     false,
                 ),
-                Talking::Here => tool_error(
-                    tool,
-                    THIS_CONVERSATION,
-                    &format!(
-                        "{label} is this conversation's person: your answer goes to them. Write \
-                         it there; nothing was sent."
-                    ),
-                    false,
-                ),
+                Talking::Here => this_conversation(label, &others_than(channel)),
             })
         };
         // Who holds an address is its mailbox's to say: asked once its conversation is open.
         if !by_address && no_room(person.as_deref()) {
             return Ok(refused(case_full()));
-        }
-        if !by_address {
-            if let Some(error) = talking(person.as_deref(), &label) {
-                return Ok(refused(error));
-            }
         }
         // The case's reference, the named case's or the one it opens with, for a message between
         // EDs; its root is the parent's when the turn brought one.
@@ -2253,6 +2378,9 @@ impl AgentTool for CaseWriteTool {
                 CaseReference { reference, root }
             }
         });
+        // The media tried before the one it goes by: their connections have no address of the
+        // person (docs/digital-executive-v1-writes-first.md §2.6).
+        let mut without: Vec<String> = Vec::new();
         let conversation = match (&target, &drawn) {
             (WriteTarget::Ed { member, .. }, Some(drawn)) => {
                 match access.ed_conversation(tool, &member.ilk, &drawn.reference) {
@@ -2260,10 +2388,48 @@ impl AgentTool for CaseWriteTool {
                     Err(error) => return Ok(refused(error)),
                 }
             }
-            (WriteTarget::Mail { mailbox, recipient }, _) => {
-                match open_conversation(access.timers.router(), mailbox, recipient).await {
-                    Ok(conversation) => conversation,
-                    Err(refusal) => return Ok(refused(to_error(refusal))),
+            (
+                WriteTarget::Io {
+                    order, recipient, ..
+                },
+                _,
+            ) => {
+                // Asked of every connection it may go by, before any opens: the one named, or
+                // with none named all of them, so that a conversation the case has with them by
+                // any of the ED's media is where to write.
+                if !by_address {
+                    for connection in order {
+                        if let Some(error) = talking(person.as_deref(), &label, &connection.channel)
+                        {
+                            return Ok(refused(error));
+                        }
+                    }
+                }
+                let mut opened = None;
+                for connection in order {
+                    match open_conversation(access.timers.router(), connection, recipient).await {
+                        Ok(conversation) => {
+                            opened = Some(conversation);
+                            break;
+                        }
+                        // This connection has no address of them: the next one is tried.
+                        Err(refusal) if refusal.no_address => {
+                            without.push(connection.channel.clone());
+                        }
+                        Err(refusal) => return Ok(refused(to_error(refusal))),
+                    }
+                }
+                match opened {
+                    Some(conversation) => conversation,
+                    None => {
+                        let others = media
+                            .iter()
+                            .filter(|medium| !without.contains(*medium))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let nowhere = no_address_of(&label, &without, &others);
+                        return Ok(refused(to_error(nowhere)));
+                    }
                 }
             }
             (WriteTarget::Ed { .. }, None) => {
@@ -2283,12 +2449,23 @@ impl AgentTool for CaseWriteTool {
                     return Ok(refused(case_full()));
                 }
                 let label = person_label(&directory, holder, Some(&label));
-                if let Some(error) = talking(Some(holder), &label) {
+                if let Some(error) = talking(Some(holder), &label, channel_of(&conversation)) {
                     return Ok(refused(error));
                 }
                 label
             }
             None => label,
+        };
+        // A medium with one conversation per person gave back the one this turn answers: the
+        // turn's answer goes there, and nothing was sent at the open.
+        if drawn.is_none() && answered == Some(conversation.thread_id.as_str()) {
+            let others = others_than(channel_of(&conversation));
+            return Ok(refused(this_conversation(&label, &others)));
+        }
+        // Off mail a first message has no subject line: one written for mail is left out.
+        let text = match &drawn {
+            Some(_) => text,
+            None => text_by(&text, channel_of(&conversation)),
         };
         // It goes now.
         let went = match &drawn {
@@ -2367,8 +2544,12 @@ impl AgentTool for CaseWriteTool {
                 })
             }
         };
+        let by = match &drawn {
+            Some(_) => String::new(),
+            None => went_by(&channel, &without),
+        };
         let sent = with_matter(
-            format!("Your message to {label} went, in a new conversation of the case{with}."),
+            format!("Your message to {label} went{by}, in a new conversation of the case{with}."),
             matter.as_deref(),
         );
         let written = match recorded {
@@ -2390,6 +2571,7 @@ impl AgentTool for CaseWriteTool {
             reopened = written.reopened,
             io_node = %conversation.io_node,
             channel = %channel,
+            fell = without.len(),
             by_address,
             between_eds = drawn.is_some(),
             forwarded = forwarding.is_some(),
@@ -2423,15 +2605,17 @@ fn sent_part(forwarding: Option<&Forwarding>, files: &NamedFiles) -> String {
 }
 
 /// Whom a `case_write` writes to: an ED of the legal entity, by the internal path, or anyone else
-/// by the ED's own connection.
+/// by one of the ED's own connections: those it is tried by, in order (`write_order`), and all
+/// the ED has.
 enum WriteTarget {
     Ed {
         member: Person,
         label: String,
     },
-    Mail {
-        mailbox: Mailbox,
+    Io {
+        order: Vec<Connection>,
         recipient: Recipient,
+        connections: Vec<Connection>,
     },
 }
 
@@ -3562,6 +3746,7 @@ pub async fn cancel_alarms(timers: &TaskTimers, alarms: &[TaskId]) -> (Vec<Strin
 
 #[cfg(test)]
 mod tests {
+    use fluxbee_sdk::identity::IdentityChannel;
     use fluxbee_sdk::protocol::{Destination, Message};
     use fluxbee_sdk::{TimerStatus, IDENTIFIER_SOURCE_IO};
     use tokio::sync::mpsc;
@@ -3635,6 +3820,58 @@ mod tests {
         (access, received)
     }
 
+    /// A second connection of the ED's: the IO node that connects its chat.
+    const CHAT: &str = "IO.slack.ed4qm7k2xa@worker1";
+
+    /// An SY.timer whose identity gives the ED two media: its mailbox and a chat.
+    fn with_a_chat() -> SyTimer {
+        let sy_timer = SyTimer::new();
+        sy_timer.state().directory.channels.push(IdentityChannel {
+            ich_id: "ich:laura-chat".to_string(),
+            channel_type: "slack".to_string(),
+            ilk_id: ED.to_string(),
+            node: CHAT.to_string(),
+        });
+        sy_timer
+    }
+
+    /// A conversation by the ED's chat with `person`, in `thread`.
+    fn chat_conversation(person: &str, thread: &str) -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: thread.to_string(),
+            person_ilk: Some(person.to_string()),
+            io_node: CHAT.to_string(),
+            channel: Some("slack".to_string()),
+            ich: Some("ich:laura-chat".to_string()),
+            takes_answer: true,
+            sender_name: None,
+        }
+    }
+
+    /// What the chat's node answers an open with: the one conversation it has with `person`.
+    fn chat_opens(person: &str, thread: &str) -> Value {
+        json!({"ok": true, "thread_id": thread, "person_ilk": person,
+            "ich": "ich:laura-chat", "channel": "slack"})
+    }
+
+    /// What the chat's node answers an open with when it has no address of the person.
+    fn chat_has_no_address() -> Value {
+        json!({"ok": false, "error": {"code": "no_address",
+            "message": "identity holds no address of theirs in this channel"}})
+    }
+
+    /// The nodes asked to open a conversation, in order.
+    fn asked_to_open(sy_timer: &SyTimer) -> Vec<String> {
+        sy_timer
+            .requests(MSG_CONVERSATION_OPEN)
+            .iter()
+            .map(|request| match &request.routing.dst {
+                Destination::Unicast(node) => node.clone(),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
     /// Pedro's case as §1.1 has it: asked in his conversation, Ana written to in a new one, an
     /// alarm, and the lines of both.
     fn pedros_case(store: &CaseStore) -> CaseId {
@@ -3704,6 +3941,7 @@ mod tests {
         let write = CaseWriteTool::card().model_definition().description;
         for said in [
             "on mail, its first line is `Subject: …`",
+            "It goes by one of your own channels: `channel`, else this conversation's first",
             "a name finds the case's people, else people known by one",
             "An unregistered address goes only if written in the message you answer",
             "Without it, a case about `what` opens in this conversation, for its person",
@@ -3733,7 +3971,7 @@ mod tests {
                 NO_SUCH_CASE,
                 CASE_FULL,
                 TOO_MANY_CASES,
-                NO_MAILBOX,
+                NO_CHANNEL,
                 NOT_REGISTERED,
                 SEVERAL_PEOPLE,
                 NO_SUCH_PERSON,
@@ -3987,7 +4225,7 @@ mod tests {
         assert_eq!(
             answer["sent"],
             json!(
-                "Your message to Ana López went, in a new conversation \
+                "Your message to Ana López went by email, in a new conversation \
                  of the case."
             )
         );
@@ -4083,7 +4321,7 @@ mod tests {
         let refusal =
             |code: &str| Some(json!({"ok": false, "error": {"code": code, "message": "scripted"}}));
         for (identity, open, unreachable, to, code, retryable) in [
-            (no_mailbox, None, false, "Ana López", NO_MAILBOX, false),
+            (no_mailbox, None, false, "Ana López", NO_CHANNEL, false),
             (directory(), None, false, "Mariana", NO_SUCH_PERSON, false),
             // The ED's own address, and one nobody registered that the turn's message does not
             // write: the mailbox's node refuses each (docs/ich-and-identifiers-v1.md §7.1).
@@ -4296,6 +4534,307 @@ mod tests {
             assert_eq!(answer["status"], json!("ok"), "{answer}");
             assert!(sent.try_recv().is_ok(), "it went");
         }
+    }
+
+    /// docs/digital-executive-v1-writes-first.md §2.6: with no `channel`, a first message is tried
+    /// by the medium of the turn's conversation, then by the ED's next one where that connection
+    /// has no address of the person; the answer says which it went by and which had none. Off
+    /// mail a first `Subject:` line is left out.
+    #[tokio::test]
+    async fn a_first_message_goes_by_this_conversations_channel_then_by_another() {
+        let text = "Subject: Entrega del 15\n\nHola Ana, ¿podés entregar el 15?";
+        let to_ana = json!({"to": "Ana López", "text": text,
+            "what": "whether Ana delivers on the 15th"});
+        // The turn answers Pedro in the chat, which has no address of Ana: it falls to mail, as
+        // mail takes it.
+        let sy_timer = with_a_chat();
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_has_no_address())];
+        let asked = origin_in(chat_conversation(PEDRO, "thread:slack:pedro"));
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
+        let answer = call(&CaseWriteTool { access }, to_ana.clone()).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT, MAILBOX]);
+        let message = sent.try_recv().expect("the message");
+        assert!(matches!(
+            &message.routing.dst,
+            Destination::Unicast(dst) if dst == MAILBOX
+        ));
+        assert_eq!(message.payload["content"], json!(text));
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Ana López went by email (your slack connection has no address \
+                 of theirs), in a new conversation of the case."
+            )
+        );
+        let id = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        let case = sy_timer
+            .store()
+            .case(&id, CASE_LOG_KEPT)
+            .unwrap()
+            .expect("the case");
+        assert_eq!(case.conversations[1].conversation, new_conversation(ANA));
+        assert_eq!(
+            case.log
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["You wrote to Ana López, in a new conversation (email)."]
+        );
+
+        // The chat has an address of hers: it goes there, with no subject line, and no mail opens.
+        let sy_timer = with_a_chat();
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_opens(ANA, "thread:slack:ana"))];
+        let asked = origin_in(chat_conversation(PEDRO, "thread:slack:pedro"));
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
+        let answer = call(&CaseWriteTool { access }, to_ana.clone()).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT]);
+        let message = sent.try_recv().expect("the message");
+        assert!(matches!(
+            &message.routing.dst,
+            Destination::Unicast(dst) if dst == CHAT
+        ));
+        assert_eq!(message.meta.thread_id.as_deref(), Some("thread:slack:ana"));
+        assert_eq!(
+            message.payload["content"],
+            json!("Hola Ana, ¿podés entregar el 15?")
+        );
+        assert_eq!(
+            answer["sent"],
+            json!("Your message to Ana López went by slack, in a new conversation of the case.")
+        );
+        let id = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        let case = sy_timer
+            .store()
+            .case(&id, CASE_LOG_KEPT)
+            .unwrap()
+            .expect("the case");
+        assert_eq!(
+            case.conversations[1].conversation,
+            chat_conversation(ANA, "thread:slack:ana")
+        );
+        assert_eq!(
+            case.log
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["You wrote to Ana López, in a new conversation (slack)."]
+        );
+
+        // A turn by mail tries mail first, and the chat is not asked.
+        let sy_timer = with_a_chat();
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let answer = call(&CaseWriteTool { access }, to_ana.clone()).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [MAILBOX]);
+        assert!(sent.try_recv().is_ok(), "it went");
+
+        // No connection has an address of hers: nothing goes, and both are named.
+        let sy_timer = with_a_chat();
+        sy_timer.state().opens = vec![
+            (CHAT.to_string(), chat_has_no_address()),
+            (MAILBOX.to_string(), chat_has_no_address()),
+        ];
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let answer = call(&CaseWriteTool { access }, to_ana).await;
+        assert_eq!(answer["error_code"], json!(NOT_REGISTERED), "{answer}");
+        assert_eq!(answer["retryable"], json!(false), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(
+            said.contains("none of your connections (email, slack) has an address of Ana López"),
+            "{said}"
+        );
+        assert_eq!(asked_to_open(&sy_timer), [MAILBOX, CHAT]);
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert_eq!(sy_timer.store().open_count().unwrap(), 0, "nothing opened");
+    }
+
+    /// §2.6: a `channel` the model names is the only one tried. One the ED has no connection of is
+    /// `no_channel`, which names those it has; one with no address of the person is
+    /// `not_registered`, which names the ED's others; an address in `to` is a mail address.
+    #[tokio::test]
+    async fn the_model_names_the_channel_a_first_message_goes_by() {
+        let sy_timer = with_a_chat();
+        // The turn answers Pedro by mail.
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let write = CaseWriteTool { access };
+        let to_ana = |channel: &str| {
+            json!({"to": "Ana López", "text": "Subject: Entrega\n\nHola Ana", "channel": channel,
+                "what": "whether Ana delivers on the 15th"})
+        };
+        // A medium the ED has no connection of: no node is asked.
+        let answer = call(&write, to_ana("whatsapp")).await;
+        assert_eq!(answer["error_code"], json!(NO_CHANNEL), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(said.contains("your channels are email, slack"), "{said}");
+        assert!(asked_to_open(&sy_timer).is_empty());
+        // The chat, which has no address of hers: mail is not tried, and is named.
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_has_no_address())];
+        let answer = call(&write, to_ana(" Slack ")).await;
+        assert_eq!(answer["error_code"], json!(NOT_REGISTERED), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(
+            said.contains("your slack connection has no address of Ana López")
+                && said.contains("Your other channels: email"),
+            "{said}"
+        );
+        assert_eq!(asked_to_open(&sy_timer), [CHAT]);
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert_eq!(sy_timer.store().open_count().unwrap(), 0, "nothing opened");
+        // The chat, which has one: it goes there alone, though the turn's medium is mail.
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_opens(ANA, "thread:slack:ana"))];
+        let answer = call(&write, to_ana("slack")).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT, CHAT]);
+        let message = sent.try_recv().expect("the message");
+        assert!(matches!(
+            &message.routing.dst,
+            Destination::Unicast(dst) if dst == CHAT
+        ));
+        assert_eq!(message.payload["content"], json!("Hola Ana"));
+        assert_eq!(
+            answer["sent"],
+            json!("Your message to Ana López went by slack, in a new conversation of the case.")
+        );
+        // An address is a mail address: with the chat named it goes nowhere, and by mail it goes.
+        let by_address = |channel: &str| {
+            json!({"to": "ana@papelera.example", "text": "Subject: Copia\n\nHola",
+                "channel": channel, "what": "the signed copy"})
+        };
+        let answer = call(&write, by_address("slack")).await;
+        assert_eq!(answer["error_code"], json!(NO_SUCH_PERSON), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer).len(), 2, "no node was asked");
+        let answer = call(&write, by_address("email")).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT, CHAT, MAILBOX]);
+        assert!(sent.try_recv().is_ok(), "it went");
+    }
+
+    /// §2.6: a medium with one conversation per person gives back the conversation the turn
+    /// answers when the model writes first to the person it is answering: nothing goes, since the
+    /// turn's answer does, and the ED's other media are named. Named, another medium takes it.
+    #[tokio::test]
+    async fn a_first_message_never_lands_in_the_conversation_the_turn_answers() {
+        let sy_timer = with_a_chat();
+        // The turn answers Pedro in the chat, whose one conversation with Pedro is that one.
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_opens(PEDRO, "thread:slack:pedro"))];
+        let asked = origin_in(chat_conversation(PEDRO, "thread:slack:pedro"));
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
+        let write = CaseWriteTool { access };
+        let answer = call(
+            &write,
+            json!({"to": "Pedro Ruiz", "text": "Hola Pedro", "what": "the quote"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(THIS_CONVERSATION), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(
+            said.contains("your answer goes to them") && said.contains("(email)"),
+            "{said}"
+        );
+        assert_eq!(asked_to_open(&sy_timer), [CHAT]);
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert_eq!(sy_timer.store().open_count().unwrap(), 0, "nothing opened");
+        // By mail, named: another conversation with him, which goes.
+        let answer = call(
+            &write,
+            json!({"to": "Pedro Ruiz", "text": "Subject: La cotización\n\nHola Pedro",
+                "channel": "email", "what": "the quote"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT, MAILBOX]);
+        let message = sent.try_recv().expect("the message");
+        assert!(matches!(
+            &message.routing.dst,
+            Destination::Unicast(dst) if dst == MAILBOX
+        ));
+        assert_eq!(
+            answer["sent"],
+            json!("Your message to Pedro Ruiz went by email, in a new conversation of the case.")
+        );
+    }
+
+    /// FINDINGS A-530, by medium (§2.6): with no `channel`, a conversation the case named has
+    /// with them by any of the ED's media is where to write, and no node is asked; with one
+    /// named, only a conversation by that medium counts, and a first message by another goes.
+    #[tokio::test]
+    async fn a_cases_person_is_written_to_where_the_case_talks_with_them() {
+        let sy_timer = with_a_chat();
+        sy_timer.state().opens = vec![(CHAT.to_string(), chat_opens(ANA, "thread:slack:ana"))];
+        let store = sy_timer.store();
+        // Pedro's case talks with Ana by mail; the turn answers Pedro in the chat.
+        let id = pedros_case(&store);
+        let asked = origin_in(chat_conversation(PEDRO, "thread:slack:pedro"));
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
+        let write = CaseWriteTool { access };
+        let to_ana = |channel: Option<&str>| {
+            json!({"to": "Ana", "text": "Subject: Otra\n\nHola", "case": id.as_str(),
+                "channel": channel})
+        };
+        // None named: the chat is tried first, but the case talks with her by mail.
+        let answer = call(&write, to_ana(None)).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(
+            said.contains("by email") && said.contains("case_tell"),
+            "{said}"
+        );
+        assert!(asked_to_open(&sy_timer).is_empty());
+        // Mail named: the same.
+        let answer = call(&write, to_ana(Some("email"))).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert!(asked_to_open(&sy_timer).is_empty());
+        assert!(sent.try_recv().is_err(), "nothing went");
+        // The chat named: a first message by it, asked for apart, goes.
+        let answer = call(&write, to_ana(Some("slack"))).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(asked_to_open(&sy_timer), [CHAT]);
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(message.meta.thread_id.as_deref(), Some("thread:slack:ana"));
+        assert_eq!(message.payload["content"], json!("Hola"));
+        // Once: the case now talks with her by the chat too.
+        let answer = call(&write, to_ana(Some("slack"))).await;
+        assert_eq!(answer["error_code"], json!(IN_CONVERSATION), "{answer}");
+        assert!(
+            answer["message"].as_str().unwrap().contains("by slack"),
+            "{answer}"
+        );
+        assert_eq!(asked_to_open(&sy_timer).len(), 1, "no node was asked again");
+        assert!(sent.try_recv().is_err(), "the second did not go");
+    }
+
+    /// §2.6: by mail a first message goes as it is, its first line the subject; by any other
+    /// medium a first `Subject:` line is left out; and the answer names the medium it went by and
+    /// those that had no address.
+    #[test]
+    fn a_subject_line_is_mails_alone() {
+        let text = "Subject: Entrega del 15\n\nHola Ana";
+        assert_eq!(text_by(text, "email"), text);
+        assert_eq!(text_by(text, " Email "), text);
+        assert_eq!(text_by(text, "slack"), "Hola Ana");
+        assert_eq!(text_by("subject:Entrega\nHola", "slack"), "Hola");
+        // A subject and nothing else goes as its words; a text with no subject line as it is.
+        assert_eq!(
+            text_by("Subject: Entrega del 15", "slack"),
+            "Entrega del 15"
+        );
+        assert_eq!(
+            text_by("Hola Ana\nSubject: no", "slack"),
+            "Hola Ana\nSubject: no"
+        );
+        assert_eq!(text_by("Subject:", "slack"), "Subject:");
+        assert_eq!(text_by("Hola", "slack"), "Hola");
+        assert_eq!(went_by("slack", &[]), " by slack");
+        assert_eq!(
+            went_by("email", &["slack".to_string()]),
+            " by email (your slack connection has no address of theirs)"
+        );
+        assert_eq!(
+            went_by("sms", &["slack".to_string(), "email".to_string()]),
+            " by sms (your slack, email connections have no address of theirs)"
+        );
     }
 
     /// §1.1, §3.2: `case_tell` writes now in the conversation the case has with `whom`, named by
@@ -4572,7 +5111,7 @@ mod tests {
         assert_eq!(
             answer["sent"],
             json!(
-                "Your message to Ana López went, in a new conversation \
+                "Your message to Ana López went by email, in a new conversation \
                  of the case, with pedidos-semana.xlsx."
             )
         );
@@ -4706,8 +5245,8 @@ mod tests {
         assert_eq!(
             written["sent"],
             json!(
-                "Your message to Ana López went, in a new conversation of the case. What you \
-                 write as this turn's answer goes to Pedro Ruiz."
+                "Your message to Ana López went by email, in a new conversation of the case. \
+                 What you write as this turn's answer goes to Pedro Ruiz."
             )
         );
     }

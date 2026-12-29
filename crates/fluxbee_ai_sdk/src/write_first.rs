@@ -1,24 +1,32 @@
 //! The ED writes first (docs/digital-executive-v1-writes-first.md, FINDINGS A-114, A-475):
 //! `case_write`'s `to` names whom to write to, a name or an address, as the ED knows them. The
 //! software finds the person in identity's shared memory, never the model, and opens the
-//! conversation through the ED's own mailbox (`CONVERSATION_OPEN`). The message goes now, and the
-//! case keeps the conversation, so the person's answer falls in that thread and the case shows it.
+//! conversation through one of the ED's own connections (`CONVERSATION_OPEN`). The message goes
+//! now, and the case keeps the conversation, so the person's answer falls in that thread and the
+//! case shows it.
 //!
 //! The software reads no identifier (docs/ich-and-identifiers-v1.md §7.1): a name finds a person
-//! and gives their ILK; an address is handed on as text. The mailbox's node turns either into the
-//! identifier.
+//! and gives their ILK; an address is handed on as text. The connection's node turns either into
+//! the identifier, and it alone says whether it has an address of the person.
 //!
-//! - **The ED's mailbox** (§2.1): the IO node that connects the ED's mail, the channel of type
-//!   `email` the ED's ILK speaks through, whose node is an IO's (A-448). Mail alone in v1.
-//! - **Who `to` is** (§2.2), never the ED itself: an address, which the mailbox looks up, and
-//!   registers when nobody holds it only if it is written in the message of the turn as the IO
-//!   wrote it; or a name, each of whose words starts a word of a person's name, among the people
-//!   of the ED's tenant. A registered person's name is theirs: someone nobody registered yet,
-//!   whom identity knows by the name their medium showed, is found by it only when no registered
-//!   person bears it.
-//! - **The open** (§2.3): `CONVERSATION_OPEN` to the mailbox, naming the address `to` is, so the
-//!   mail goes to the one written, or the person a name found, waited for up to `OPEN_WAIT`. Its
-//!   answer is the conversation the case keeps, with the person's ILK.
+//! - **The ED's connections** (§2.1): the IO nodes that connect a medium as the ED, the channels
+//!   the ED's ILK speaks through whose node is an IO's (A-448), one per medium. A medium is named
+//!   by the type identity gives its channel (`email`, `slack`, whatever an IO node declares): no
+//!   list of media lives in this software, so a new channel's IO needs no change here.
+//! - **Who `to` is** (§2.2), never the ED itself: an address, a mail address, which the mailbox
+//!   looks up, and registers when nobody holds it only if it is written in the message of the turn
+//!   as the IO wrote it; or a name, each of whose words starts a word of a person's name, among
+//!   the people of the ED's tenant. A registered person's name is theirs: someone nobody
+//!   registered yet, whom identity knows by the name their medium showed, is found by it only when
+//!   no registered person bears it.
+//! - **The open** (§2.3): `CONVERSATION_OPEN` to a connection's node, naming the address `to` is,
+//!   so the mail goes to the one written, or the person a name found, waited for up to
+//!   `OPEN_WAIT`. Its answer is the conversation the case keeps, with the person's ILK.
+//! - **The medium** (§2.6, decided 2026-12-29): the model may name it; with none named the
+//!   software tries the medium of the turn's conversation first, then mail, then the others by
+//!   name, and goes on to the next only when a connection has no address of the person
+//!   (`write_order`). An address goes by mail alone. What only mail has, a subject line and an
+//!   address in `to`, stays behind `MAIL_CHANNEL`.
 
 use std::time::Duration;
 
@@ -30,6 +38,7 @@ use fluxbee_sdk::{RouterDispatcher, SystemRpcRequest};
 use serde_json::{json, Value};
 
 use crate::capabilities::CapabilityConversation;
+use crate::tasks_tools::TaskTimers;
 
 /// The request an IO opens a conversation on, and its answer (docs/io/io-skeleton-v1-stage-2.md §4).
 pub const MSG_CONVERSATION_OPEN: &str = "CONVERSATION_OPEN";
@@ -42,15 +51,22 @@ pub const OPEN_WAIT: Duration = Duration::from_secs(60);
 /// The most people a refusal of a name names (§6).
 pub const TO_PEOPLE_NAMED: usize = 5;
 
-/// What `case_write` names its refusals of `to` with (§6).
+/// What `case_write` names its refusals of `to` with (§6). `no_mailbox` is a pass's, which goes
+/// to a person by mail alone.
 pub const NO_MAILBOX: &str = "no_mailbox";
+pub const NO_CHANNEL: &str = "no_channel";
 pub const NOT_REGISTERED: &str = "not_registered";
 pub const SEVERAL_PEOPLE: &str = "several_people";
 pub const NO_SUCH_PERSON: &str = "no_such_person";
 pub const NOT_OPENED: &str = "not_opened";
 
-/// The channel the ED writes first on in v1 (§2.1): the type of its mailbox's ICH.
+/// Mail, as identity names the type of a mailbox's ICH: the one medium this software knows by
+/// name, for what only mail has (§2.6): an address in `to`, a first line that is the subject, the
+/// ED's system mailbox, and a case passed to a person.
 pub(crate) const MAIL_CHANNEL: &str = "email";
+
+/// The most media a refusal or a turn's line names.
+const MEDIA_NAMED: usize = 8;
 
 /// The longest address identity keeps, as the IO's door takes it.
 const ADDRESS_MAX_BYTES: usize = 255;
@@ -61,6 +77,9 @@ pub struct ToRefused {
     pub code: &'static str,
     pub message: String,
     pub retryable: bool,
+    /// Whether the connection asked has no address of the person (its IO's `no_address`): the one
+    /// refusal after which another of the ED's connections is tried (§2.6).
+    pub(crate) no_address: bool,
 }
 
 fn refused(code: &'static str, message: impl Into<String>) -> ToRefused {
@@ -68,23 +87,25 @@ fn refused(code: &'static str, message: impl Into<String>) -> ToRefused {
         code,
         message: message.into(),
         retryable: false,
+        no_address: false,
     }
 }
 
 /// `not_opened`, which trying again may help.
 fn not_opened(message: impl Into<String>) -> ToRefused {
     ToRefused {
-        code: NOT_OPENED,
-        message: message.into(),
         retryable: true,
+        ..refused(NOT_OPENED, message)
     }
 }
 
-/// The ED's own mailbox (§2.1): the IO node that connects its mail, and the ED's tenant, as
-/// identity holds its ILK. Its address is its node's to know.
+/// One of the ED's own connections that writes first (§2.1): the IO node that connects a medium
+/// as the ED, the medium, named by the type identity gives its channel, in lowercase (`email`,
+/// `slack`), and the ED's tenant, as identity holds its ILK. Its address is its node's to know.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mailbox {
+pub struct Connection {
     pub io_node: String,
+    pub channel: String,
     pub tenant: String,
 }
 
@@ -97,37 +118,213 @@ fn no_mailbox() -> ToRefused {
     )
 }
 
-/// The ED's mailbox in identity's `directory`: a channel of type `email` that `ed` speaks through,
-/// whose node is an IO's (`IO.<name>@<hive>`). A customer's own mailbox, a connection, writes
-/// first; the ED's system mailbox, whose IO is `system` (its config's `system_mailbox`,
-/// docs/ed-system-mailbox-v1.md §1.8), only when the ED has no other; of several, the lowest
-/// `ich_id`. Its tenant is the ED's ILK's. Without one, `no_mailbox`.
+/// `no_channel`: the ED has no connection that writes first as it, on any medium.
+pub fn no_connection() -> ToRefused {
+    refused(
+        NO_CHANNEL,
+        "you have no connection of your own that writes first: no IO node connects a channel as \
+         you. Tell whoever asked.",
+    )
+}
+
+/// The media of `connections`, by name, as a refusal or a turn's line lists them.
+fn media_named(connections: &[Connection]) -> String {
+    let mut named = connections
+        .iter()
+        .take(MEDIA_NAMED)
+        .map(|connection| connection.channel.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = connections.len().saturating_sub(MEDIA_NAMED);
+    if more > 0 {
+        named.push_str(&format!(" and {more} more"));
+    }
+    named
+}
+
+/// The ED's connections that write first, in identity's `directory` (§2.1): one per medium, the
+/// channels `ed` speaks through whose node is an IO's (`IO.<name>@<hive>`). Of several of one
+/// medium, a customer's own before the ED's system mailbox, whose IO is `system` (its config's
+/// `system_mailbox`, docs/ed-system-mailbox-v1.md §1.8), then the lowest `ich_id`. Mail first,
+/// then the others by their medium's name: the order `write_order` goes on by. Their tenant is the
+/// ED's ILK's. None for an ILK identity does not hold.
+pub fn connections_of(
+    directory: &IdentityDirectory,
+    ed: &str,
+    system: Option<&str>,
+) -> Vec<Connection> {
+    let Some(held) = directory.ilk(ed) else {
+        return Vec::new();
+    };
+    let is_system =
+        |node: &str| system.is_some_and(|system| node.eq_ignore_ascii_case(system.trim()));
+    let mut channels = directory
+        .channels_of(ed)
+        .filter(|channel| {
+            let node = channel.node.trim();
+            !channel.channel_type.trim().is_empty() && node.starts_with("IO.") && node.contains('@')
+        })
+        .collect::<Vec<_>>();
+    channels.sort_by(|a, b| {
+        is_system(a.node.trim())
+            .cmp(&is_system(b.node.trim()))
+            .then_with(|| a.ich_id.cmp(&b.ich_id))
+    });
+    let mut connections: Vec<Connection> = Vec::new();
+    for channel in channels {
+        let medium = channel.channel_type.trim().to_ascii_lowercase();
+        if connections.iter().any(|have| have.channel == medium) {
+            continue;
+        }
+        connections.push(Connection {
+            io_node: channel.node.trim().to_string(),
+            channel: medium,
+            tenant: held.tenant_id.clone(),
+        });
+    }
+    connections.sort_by(|a, b| {
+        (a.channel != MAIL_CHANNEL)
+            .cmp(&(b.channel != MAIL_CHANNEL))
+            .then_with(|| a.channel.cmp(&b.channel))
+    });
+    connections
+}
+
+/// The ED's mailbox in identity's `directory`: its connection for mail (`connections_of`), which
+/// a case passed to a person goes by. Without one, `no_mailbox`.
 pub fn mailbox_of(
     directory: &IdentityDirectory,
     ed: &str,
     system: Option<&str>,
-) -> Result<Mailbox, ToRefused> {
-    let held = directory.ilk(ed).ok_or_else(no_mailbox)?;
-    let is_system =
-        |node: &str| system.is_some_and(|system| node.eq_ignore_ascii_case(system.trim()));
-    let channel = directory
-        .channels_of(ed)
-        .filter(|channel| {
-            let node = channel.node.trim();
-            channel.channel_type.eq_ignore_ascii_case(MAIL_CHANNEL)
-                && node.starts_with("IO.")
-                && node.contains('@')
-        })
-        .min_by(|a, b| {
-            is_system(a.node.trim())
-                .cmp(&is_system(b.node.trim()))
-                .then_with(|| a.ich_id.cmp(&b.ich_id))
-        })
-        .ok_or_else(no_mailbox)?;
-    Ok(Mailbox {
-        io_node: channel.node.trim().to_string(),
-        tenant: held.tenant_id.clone(),
-    })
+) -> Result<Connection, ToRefused> {
+    connections_of(directory, ed, system)
+        .into_iter()
+        .find(|connection| connection.channel == MAIL_CHANNEL)
+        .ok_or_else(no_mailbox)
+}
+
+/// The connections a first message is tried by, in order (§2.6), of the ED's `connections`
+/// (`connections_of`):
+///
+/// - `by_address`, `to` is an address: mail alone, an address being a mail address. With another
+///   medium `named`, `no_such_person`; with no mailbox, `no_channel`.
+/// - `named`, the medium the model named: that connection alone, or `no_channel`, which names
+///   those the ED has.
+/// - else the medium of the turn's conversation, `turn`, when the ED has a connection of it, then
+///   the others as `connections` has them: mail, then by name. `case_write` goes on to the next
+///   only when one has no address of the person.
+///
+/// With no connection at all, `no_channel` (`no_connection`).
+pub fn write_order(
+    connections: &[Connection],
+    named: Option<&str>,
+    turn: Option<&str>,
+    by_address: bool,
+) -> Result<Vec<Connection>, ToRefused> {
+    if connections.is_empty() {
+        return Err(no_connection());
+    }
+    let lower = |medium: &str| medium.trim().to_ascii_lowercase();
+    let named = named.map(lower).filter(|named| !named.is_empty());
+    let of = |medium: &str| {
+        connections
+            .iter()
+            .find(|connection| connection.channel == medium)
+            .cloned()
+    };
+    if by_address {
+        if let Some(named) = named.as_deref().filter(|named| *named != MAIL_CHANNEL) {
+            return Err(refused(
+                NO_SUCH_PERSON,
+                format!(
+                    "an address in `to` is a mail address and goes by {MAIL_CHANNEL}: with \
+                     `channel` {named:?}, write the person's name in `to`"
+                ),
+            ));
+        }
+        return of(MAIL_CHANNEL).map(|mail| vec![mail]).ok_or_else(|| {
+            refused(
+                NO_CHANNEL,
+                format!(
+                    "an address in `to` is a mail address, and you have no {MAIL_CHANNEL} \
+                     connection: your channels are {}. Write the person's name in `to`.",
+                    media_named(connections)
+                ),
+            )
+        });
+    }
+    if let Some(named) = named {
+        return of(&named).map(|one| vec![one]).ok_or_else(|| {
+            refused(
+                NO_CHANNEL,
+                format!(
+                    "you have no {named:?} connection: your channels are {}. Name one of them \
+                     in `channel`, or leave it out.",
+                    media_named(connections)
+                ),
+            )
+        });
+    }
+    let turn = turn.map(lower);
+    let mut order = connections.to_vec();
+    // Stable: the turn's medium first, the rest as they were.
+    order.sort_by_key(|connection| turn.as_deref() != Some(connection.channel.as_str()));
+    Ok(order)
+}
+
+/// The refusal when no connection asked has an address of the person `label` (§2.6): `tried`, the
+/// media asked, in order, and `others`, the ED's media that were not, a medium having been named.
+pub fn no_address_of(label: &str, tried: &[String], others: &[String]) -> ToRefused {
+    let mut message = match tried {
+        [one] => format!("your {one} connection has no address of {label} to write to"),
+        several => format!(
+            "none of your connections ({}) has an address of {label} to write to",
+            several.join(", ")
+        ),
+    };
+    if others.is_empty() {
+        message.push_str(". Nothing was sent.");
+    } else {
+        message.push_str(&format!(
+            ". Nothing was sent. Your other channels: {}: name one in `channel`, or leave it \
+             out.",
+            others.join(", ")
+        ));
+    }
+    ToRefused {
+        no_address: true,
+        ..refused(NOT_REGISTERED, message)
+    }
+}
+
+/// What a turn reads of the ED's media (§2.6): one line, when `ed` has two or more connections
+/// that write first; with one there is nothing to choose, and nothing is said.
+pub fn media_line(directory: &IdentityDirectory, ed: &str, system: Option<&str>) -> Option<String> {
+    let connections = connections_of(directory, ed, system);
+    if connections.len() < 2 {
+        return None;
+    }
+    Some(format!(
+        "Your channels to write first: {}. case_write's `channel` names one; with none, it tries \
+         this conversation's first, then the others.",
+        media_named(&connections)
+    ))
+}
+
+/// `media_line`, with identity's directory read now through `timers`. None, with a WARN, when it
+/// cannot be read: the turn goes on, and `case_write` says what it finds.
+pub fn turn_media_line(timers: &TaskTimers, ed: &str, system: Option<&str>) -> Option<String> {
+    match timers.directory() {
+        Ok(directory) => media_line(&directory, ed, system),
+        Err(err) => {
+            tracing::warn!(
+                node_name = %timers.node_name(),
+                error = %err,
+                "identity's entries could not be read: the turn does not list the ED's channels"
+            );
+            None
+        }
+    }
 }
 
 /// Whom `to` names, as the software found them (§2.2): a person a name found, by ILK, or an
@@ -194,7 +391,7 @@ impl Recipient {
     }
 }
 
-/// Who `to` is (§2.2), in identity's `directory`, for the ED `ed`, whose mailbox is `mailbox`: an
+/// Who `to` is (§2.2), in identity's `directory`, for the ED `ed`, of the tenant `tenant`: an
 /// address when it has an `@` (`mailto:` or `email://` before it, too), else a name. `written` is
 /// the message of the turn as the IO wrote it, where an address nobody holds may be written; None
 /// on a task's own turn, and on a turn no IO wrote. `known` says what identity knows of a person
@@ -202,7 +399,7 @@ impl Recipient {
 pub fn resolve_to(
     directory: &IdentityDirectory,
     ed: &str,
-    mailbox: &Mailbox,
+    tenant: &str,
     to: &str,
     written: Option<&str>,
     known: impl Fn(&str) -> Option<String>,
@@ -211,7 +408,7 @@ pub fn resolve_to(
     if to.contains('@') {
         by_address(to, written)
     } else {
-        by_name(directory, ed, &mailbox.tenant, to, known)
+        by_name(directory, ed, tenant, to, known)
     }
 }
 
@@ -320,8 +517,8 @@ fn is_contact(ilk: &IdentityIlkOption) -> bool {
     status == REGISTRATION_STATUS_TEMPORARY || status == REGISTRATION_STATUS_REGISTERING
 }
 
-/// `to`, a name: the one person of `tenant` it names (§2.2). Whether the mailbox reaches them is
-/// its node's to say, at the open. Several are told apart by what identity knows of each
+/// `to`, a name: the one person of `tenant` it names (§2.2). Whether a connection reaches them
+/// is its node's to say, at the open. Several are told apart by what identity knows of each
 /// (`known`), never by an address read in identity (docs/ich-and-identifiers-v1.md §7.1).
 ///
 /// A registered person's name is theirs: when one bears the name, the people nobody registered
@@ -441,18 +638,18 @@ pub(crate) fn name_matches(words: &[String], name: &str) -> bool {
     })
 }
 
-/// Opens the conversation with `recipient` through `mailbox` (§2.3): `CONVERSATION_OPEN` over
+/// Opens the conversation with `recipient` through `connection` (§2.3): `CONVERSATION_OPEN` over
 /// `router`, waited for up to `OPEN_WAIT`. The conversation the case keeps, where the message goes
-/// now; or why not (`conversation_of`). For mail, nothing is sent at the open and nothing is kept, so an
+/// now; or why not (`conversation_of`). Nothing is sent at the open and no message is kept, so an
 /// open whose answer was lost costs nothing.
 pub async fn open_conversation(
     router: &RouterDispatcher,
-    mailbox: &Mailbox,
+    connection: &Connection,
     recipient: &Recipient,
 ) -> Result<CapabilityConversation, ToRefused> {
     let answer = router
         .send_system_rpc(SystemRpcRequest {
-            target: &mailbox.io_node,
+            target: &connection.io_node,
             request_msg: MSG_CONVERSATION_OPEN,
             response_msg: MSG_CONVERSATION_OPEN_RESPONSE,
             payload: recipient.open_payload(),
@@ -461,23 +658,26 @@ pub async fn open_conversation(
         .await
         .map_err(|err| {
             not_opened(format!(
-                "your mailbox did not answer: {err}. Nothing was sent; try again."
+                "your {} connection did not answer: {err}. Nothing was sent; try again.",
+                connection.channel
             ))
         })?;
-    conversation_of(&answer.payload, mailbox, recipient)
+    conversation_of(&answer.payload, connection, recipient)
 }
 
-/// The conversation an open's answer `payload` gives: its thread, the person's ILK as the mailbox
-/// found or registered them, the mailbox and its ICH. Refused: the IO's `no_address` (a person it
-/// has no address of) and its `not_registered` (an address nobody holds, not written in the
-/// message of the turn) are `not_registered`; its `own_address` is `no_such_person`; any other
-/// refusal is `not_opened`, with the IO's words, which trying again may help unless the IO refused
-/// who asks or what.
+/// The conversation an open's answer `payload` gives: its thread, the person's ILK as the
+/// connection's node found or registered them, the node, its ICH and its medium. Refused: the
+/// IO's `no_address` (a person it has no address of), which another connection may still take
+/// (`ToRefused::no_address`), and its `not_registered` (an address nobody holds, not written in
+/// the message of the turn) are `not_registered`; its `own_address` is `no_such_person`; any
+/// other refusal is `not_opened`, with the IO's words, which trying again may help unless the IO
+/// refused who asks or what.
 pub fn conversation_of(
     payload: &Value,
-    mailbox: &Mailbox,
+    connection: &Connection,
     recipient: &Recipient,
 ) -> Result<CapabilityConversation, ToRefused> {
+    let by = &connection.channel;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         let code = payload
             .pointer("/error/code")
@@ -488,13 +688,16 @@ pub fn conversation_of(
             .and_then(Value::as_str)
             .unwrap_or_default();
         return Err(match code {
-            "no_address" => refused(
-                NOT_REGISTERED,
-                format!(
-                    "your mailbox has no address of {} to write to: {words}",
-                    recipient.line()
-                ),
-            ),
+            "no_address" => ToRefused {
+                no_address: true,
+                ..refused(
+                    NOT_REGISTERED,
+                    format!(
+                        "your {by} connection has no address of {} to write to: {words}",
+                        recipient.line()
+                    ),
+                )
+            },
             "not_registered" => not_registered(
                 recipient.address.as_deref().unwrap_or_default(),
                 recipient.written,
@@ -508,10 +711,11 @@ pub fn conversation_of(
             ),
             "not_allowed" | "invalid_request" => refused(
                 NOT_OPENED,
-                format!("your mailbox refused to open it ({code}): {words}"),
+                format!("your {by} connection refused to open it ({code}): {words}"),
             ),
             _ => not_opened(format!(
-                "your mailbox did not open it ({code}): {words}. Nothing was sent; try again later."
+                "your {by} connection did not open it ({code}): {words}. Nothing was sent; try \
+                 again later."
             )),
         });
     }
@@ -526,16 +730,16 @@ pub fn conversation_of(
     // goes there stays in its index (docs/ich-and-identifiers-v1.md §6.2, §7.1).
     let (Some(thread_id), Some(ich)) = (text(payload.get("thread_id")), text(payload.get("ich")))
     else {
-        return Err(not_opened(
-            "your mailbox's answer has no thread or no ICH: nothing was sent; try again.",
-        ));
+        return Err(not_opened(format!(
+            "your {by} connection's answer has no thread or no ICH: nothing was sent; try again."
+        )));
     };
     Ok(CapabilityConversation {
         thread_id,
         person_ilk: text(payload.get("person_ilk")).or_else(|| recipient.person.clone()),
-        io_node: mailbox.io_node.clone(),
+        io_node: connection.io_node.clone(),
         ich: Some(ich),
-        channel: text(payload.get("channel")),
+        channel: text(payload.get("channel")).or_else(|| Some(connection.channel.clone())),
         takes_answer: true,
         sender_name: None,
     })
@@ -583,8 +787,34 @@ mod tests {
         }
     }
 
-    fn mailbox() -> Mailbox {
+    const CHAT: &str = "IO.slack.ed5nybg43t@worker1";
+
+    fn mailbox() -> Connection {
         mailbox_of(&directory(), ED, None).expect("a mailbox")
+    }
+
+    /// `directory`, with one more channel Laura speaks through: `node`, of the medium `medium`.
+    fn with_channel(
+        mut directory: IdentityDirectory,
+        ich: &str,
+        medium: &str,
+        node: &str,
+    ) -> IdentityDirectory {
+        directory.channels.push(IdentityChannel {
+            ich_id: ich.to_string(),
+            channel_type: medium.to_string(),
+            ilk_id: ED.to_string(),
+            node: node.to_string(),
+        });
+        directory
+    }
+
+    /// Laura's connections' media, in the order they are tried.
+    fn media(order: &[Connection]) -> Vec<&str> {
+        order
+            .iter()
+            .map(|connection| connection.channel.as_str())
+            .collect()
     }
 
     /// What identity knows of the test people besides their name: Ana Perez's place.
@@ -593,15 +823,16 @@ mod tests {
     }
 
     fn to(to: &str, written: Option<&str>) -> Result<Recipient, ToRefused> {
-        resolve_to(&directory(), ED, &mailbox(), to, written, known)
+        resolve_to(&directory(), ED, TENANT, to, written, known)
     }
 
     #[test]
     fn the_eds_mailbox_is_the_io_that_connects_its_mail() {
         assert_eq!(
             mailbox(),
-            Mailbox {
+            Connection {
                 io_node: MAILBOX.to_string(),
+                channel: "email".to_string(),
                 tenant: TENANT.to_string(),
             }
         );
@@ -644,6 +875,132 @@ mod tests {
                 .expect("a mailbox")
                 .io_node,
             MAILBOX
+        );
+    }
+
+    /// §2.1: the ED's connections are one per medium, named by the type identity gives each
+    /// channel, whatever it is: mail first, then the others by name. No list of media lives here.
+    #[test]
+    fn the_eds_connections_are_one_per_medium() {
+        assert_eq!(media(&connections_of(&directory(), ED, None)), ["email"]);
+        assert!(connections_of(&directory(), "ilk:ana", None).is_empty());
+        assert!(connections_of(&directory(), "ilk:nobody", None).is_empty());
+        let several = with_channel(directory(), "ich:s", "Slack", CHAT);
+        let several = with_channel(several, "ich:w", "whatsapp", "IO.wapp.ed5nybg43t@worker1");
+        // A second connection of a medium is not one more medium: the lowest `ich_id` is its.
+        let several = with_channel(several, "ich:a", "slack", "IO.slack.other@worker1");
+        // No IO connects it: it writes nothing first.
+        let several = with_channel(several, "ich:x", "sms", "AI.laura@worker1");
+        let connections = connections_of(&several, ED, None);
+        assert_eq!(media(&connections), ["email", "slack", "whatsapp"]);
+        assert_eq!(connections[1].io_node, "IO.slack.other@worker1");
+        assert!(connections
+            .iter()
+            .all(|connection| connection.tenant == TENANT));
+        // The ED with a chat alone has no mailbox, and still a connection that writes first.
+        let mut chat_alone = directory();
+        chat_alone.channels[0].channel_type = "slack".to_string();
+        chat_alone.channels[0].node = CHAT.to_string();
+        assert_eq!(media(&connections_of(&chat_alone, ED, None)), ["slack"]);
+        assert_eq!(
+            mailbox_of(&chat_alone, ED, None).unwrap_err().code,
+            NO_MAILBOX
+        );
+    }
+
+    /// §2.6: the medium is the one the model names, alone; with none named, the turn's
+    /// conversation's first, then mail, then the others by name. An address goes by mail alone.
+    #[test]
+    fn a_first_message_is_tried_by_the_turns_medium_then_the_others() {
+        let several = with_channel(directory(), "ich:s", "slack", CHAT);
+        let several = with_channel(several, "ich:w", "whatsapp", "IO.wapp.ed5nybg43t@worker1");
+        let connections = connections_of(&several, ED, None);
+        let order = |named: Option<&str>, turn: Option<&str>, by_address: bool| {
+            write_order(&connections, named, turn, by_address)
+        };
+        for (turn, tried) in [
+            (None, ["email", "slack", "whatsapp"]),
+            (Some("email"), ["email", "slack", "whatsapp"]),
+            (Some(" Slack "), ["slack", "email", "whatsapp"]),
+            (Some("whatsapp"), ["whatsapp", "email", "slack"]),
+            // A medium the ED has no connection of, the internal path among them.
+            (Some("telegram"), ["email", "slack", "whatsapp"]),
+        ] {
+            assert_eq!(
+                media(&order(None, turn, false).expect("an order")),
+                tried,
+                "{turn:?}"
+            );
+        }
+        // Named: that one alone, whatever the turn's; an empty name is none.
+        assert_eq!(
+            media(&order(Some(" SLACK "), Some("email"), false).expect("slack")),
+            ["slack"]
+        );
+        assert_eq!(
+            media(&order(Some("  "), Some("slack"), false).expect("an order")),
+            ["slack", "email", "whatsapp"]
+        );
+        let none = order(Some("telegram"), None, false).unwrap_err();
+        assert_eq!(none.code, NO_CHANNEL);
+        assert!(
+            none.message
+                .contains("your channels are email, slack, whatsapp"),
+            "{}",
+            none.message
+        );
+        // An address is a mail address.
+        assert_eq!(
+            media(&order(None, Some("slack"), true).expect("mail")),
+            ["email"]
+        );
+        assert_eq!(
+            media(&order(Some("email"), Some("slack"), true).expect("mail")),
+            ["email"]
+        );
+        assert_eq!(
+            order(Some("slack"), None, true).unwrap_err().code,
+            NO_SUCH_PERSON
+        );
+        let mut chat_alone = directory();
+        chat_alone.channels[0].channel_type = "slack".to_string();
+        chat_alone.channels[0].node = CHAT.to_string();
+        let chat_alone = connections_of(&chat_alone, ED, None);
+        assert_eq!(
+            write_order(&chat_alone, None, None, true).unwrap_err().code,
+            NO_CHANNEL
+        );
+        // No connection at all.
+        let refusal = write_order(&[], None, Some("email"), false).unwrap_err();
+        assert_eq!((refusal.code, refusal.retryable), (NO_CHANNEL, false));
+    }
+
+    /// §2.6: a turn reads its ED's media in one line, only when there is more than one to choose
+    /// from; a refusal for want of an address names what was tried and what else there is.
+    #[test]
+    fn a_turn_lists_the_eds_media_when_there_are_several() {
+        assert_eq!(media_line(&directory(), ED, None), None);
+        let several = with_channel(directory(), "ich:s", "slack", CHAT);
+        assert_eq!(
+            media_line(&several, ED, None).as_deref(),
+            Some(
+                "Your channels to write first: email, slack. case_write's `channel` names one; \
+                 with none, it tries this conversation's first, then the others."
+            )
+        );
+        let tried = ["slack".to_string(), "email".to_string()];
+        let nowhere = no_address_of("Ana López", &tried, &[]);
+        assert_eq!((nowhere.code, nowhere.no_address), (NOT_REGISTERED, true));
+        assert_eq!(
+            nowhere.message,
+            "none of your connections (slack, email) has an address of Ana López to write to. \
+             Nothing was sent."
+        );
+        let named = no_address_of("Ana López", &tried[..1], &tried[1..]);
+        assert_eq!(
+            named.message,
+            "your slack connection has no address of Ana López to write to. Nothing was sent. \
+             Your other channels: email: name one in `channel`, or leave it out."
         );
     }
 
@@ -697,10 +1054,10 @@ mod tests {
             .ilks
             .push(person("ilk:laura-old", TENANT, "Laura Gómez", true));
         merged.aliases.insert("ilk:laura-old", ED);
-        let one = resolve_to(&merged, ED, &mailbox(), "ana lopez", None, known).expect("one Ana");
+        let one = resolve_to(&merged, ED, TENANT, "ana lopez", None, known).expect("one Ana");
         assert_eq!(one.person.as_deref(), Some("ilk:ana"));
         assert_eq!(
-            resolve_to(&merged, ED, &mailbox(), "laura", None, known)
+            resolve_to(&merged, ED, TENANT, "laura", None, known)
                 .unwrap_err()
                 .code,
             NO_SUCH_PERSON
@@ -728,9 +1085,8 @@ mod tests {
         people
             .ilks
             .push(contact("ilk:ana-c", "Ana López", "temporary"));
-        let find = |people: &IdentityDirectory, to: &str| {
-            resolve_to(people, ED, &mailbox(), to, None, known)
-        };
+        let find =
+            |people: &IdentityDirectory, to: &str| resolve_to(people, ED, TENANT, to, None, known);
         for (to, ilk) in [("pedro", "ilk:pedro-c"), ("nora imp", "ilk:nora-c")] {
             let found = find(&people, to).expect("a contact, by the name their medium showed");
             assert_eq!(found.person.as_deref(), Some(ilk), "{to}");
@@ -867,9 +1223,36 @@ mod tests {
             )
             .unwrap_err()
         };
-        assert_eq!(refusal(&ana, "no_address").code, NOT_REGISTERED);
+        // The one refusal another connection may still take.
+        let no_address = refusal(&ana, "no_address");
+        assert_eq!(
+            (no_address.code, no_address.no_address),
+            (NOT_REGISTERED, true)
+        );
+        assert!(
+            no_address
+                .message
+                .contains("your email connection has no address of Ana López"),
+            "{}",
+            no_address.message
+        );
         let busy = refusal(&ana, "node_busy");
-        assert_eq!((busy.code, busy.retryable), (NOT_OPENED, true));
+        assert_eq!(
+            (busy.code, busy.retryable, busy.no_address),
+            (NOT_OPENED, true, false)
+        );
+        // A node that does not say its medium: the connection's.
+        let silent = json!({"ok": true, "thread_id": "thread:x", "ich": "ich:x"});
+        let chat = Connection {
+            io_node: CHAT.to_string(),
+            channel: "slack".to_string(),
+            tenant: TENANT.to_string(),
+        };
+        let by_chat = conversation_of(&silent, &chat, &ana).expect("a conversation");
+        assert_eq!(
+            (by_chat.channel.as_deref(), by_chat.io_node.as_str()),
+            (Some("slack"), CHAT)
+        );
         let other = refusal(&ana, "not_allowed");
         assert_eq!((other.code, other.retryable), (NOT_OPENED, false));
         let threadless = conversation_of(&json!({"ok": true}), &mailbox(), &ana).unwrap_err();

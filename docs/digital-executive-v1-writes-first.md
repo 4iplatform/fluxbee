@@ -21,6 +21,10 @@ left, with the due turn's line for a first mail (§2.4) and io.email.imap's sear
 `Subject:`. §2.1 to §2.3 hold for `case_write`'s `to` as written; the rest of §2, and §3, are how
 0.1.197 to 0.1.199 did it. The skeleton's side (§4) stays.
 
+**By more than one medium** (the operator's decisions of 2026-12-29; built for 0.1.235, not live yet): an ED
+with several connections of its own writes first by any of them, the mailbox of §2.1 being one. Which one a
+first message goes by is §2.6; the talk is in [io-slack-v1](io/io-slack-v1.md) §10.
+
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
 set. Through the ED's own mailbox, with the person found by the software, never by the model.
@@ -127,6 +131,9 @@ address (A-448). Read from identity's shared memory.
 
 - **The channel is email in v1,** the only one that opens a conversation.
 - **No mailbox:** refused, `no_mailbox`. The ED has no connection that writes first.
+- **Changed with §2.6** (2026-12-29): the ED has one connection per medium, each the IO node that
+  connects a channel as the ED, and `case_write` goes by one of them. With none it answers
+  `no_channel`. `no_mailbox` stays the refusal of a case passed to a person, which goes by mail.
 
 ### 2.2 Who `to` is
 
@@ -211,6 +218,65 @@ with the card (the card's own text is at its bound, 1024 characters):
 - **An address nobody registered** goes only if it is written in the message you are answering.
 - **Telling whoever asked:** set a task in their conversation too. When the person answers, note it
   and move that task to now.
+
+### 2.6 The medium
+
+Decided on 2026-12-29, for `case_write` (the operator: *"si recibe un mensaje por un medio, contesta
+por un medio y lo puede determinar el soft sin pensar, pero si tiene que mandarse un mensaje el
+modelo tiene que poder elegir un medio"*). Built for 0.1.235.
+
+- **An answer goes by its conversation's medium,** as always: the software's, with nothing to choose.
+- **The ED's connections:** one per medium, each the IO node that connects a channel as the ED:
+  identity's ICH entries of the ED's ILK whose node is an IO's, read from identity's shared memory
+  at each call. A medium is named by the type identity gives the channel (`email`, `slack`), in
+  lower case. With two channels of one medium, the ED's own before its system mailbox, then the
+  one of the lowest ICH id.
+- **No list of media in the code** (the operator, 2026-12-29: *"van a venir muchos mas canales"*):
+  `channel` is a text checked at each call against the ED's own connections, so a new channel IO
+  needs no change in the ED's software. Only what mail alone has is tied to `email`: an address in
+  `to`, a first line that is the subject, the system mailbox, a case passed to a person.
+- **`channel`, optional, at most 40 characters:** the medium the model names. That connection alone
+  is tried.
+  - The ED has no connection of it: refused, `no_channel`, naming those it has.
+  - That connection has no address of the person: refused, `not_registered`, naming the ED's other
+    media.
+- **With no `channel`,** the software's order. The next one is tried only when a connection's node
+  answers `no_address`:
+  1. the medium of the turn's conversation, when an IO brought it; a due task's turn has the
+     conversation its task was set in;
+  2. mail;
+  3. the ED's other media, by name.
+
+  When none has an address of the person: refused, `not_registered`, naming the media tried.
+- **Whether a connection has an address of the person** is its IO node's to say, never the ED's
+  software's: identity's identifier of theirs in that medium, or whom the channel finds by one
+  more type of identifier ([the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §4).
+- **An address in `to` is a mail address** and goes by mail alone. With another `channel`: refused,
+  `no_such_person`. With no mailbox: `no_channel`.
+- **An ED of the legal entity** is reached by the internal path, whatever `channel` says.
+- **Someone the case named already talks with** (FINDINGS A-530, by medium): asked of every medium
+  the message may go by, before any conversation opens: the one named, or with none named all of
+  the ED's. A conversation the case has with them by one of those, which takes an answer, is where
+  to write: `in_conversation` (`case_tell` writes there), or `this_conversation` when it is the one
+  the turn answers. Naming another medium asks for a first message by it, apart.
+- **A medium with one conversation per person** (a chat's DM) gives back the conversation the turn
+  answers when the model writes first to the person it is answering: refused, `this_conversation`,
+  nothing sent, naming the ED's other media. The software compares threads and knows nothing of
+  the medium.
+- **The text:** by mail the first line is `Subject: …`. By any other medium the ED's software
+  leaves a first `Subject:` line out, with the blank lines after it, so a chat's IO node learns
+  nothing of mail. A text that is a subject line and nothing else goes as its words.
+- **What the answer says:** the medium it went by, and those tried before it that had no address:
+  *"Your message to Ana López went by email (your slack connection has no address of theirs), in a
+  new conversation of the case."* The case's line names the medium as before: *"You wrote to Ana
+  López, in a new conversation (slack)."*
+- **What the model reads:** one line with the hour, in the block it reads each turn, only when the
+  ED has two connections or more: *"Your channels to write first: email, slack. case_write's
+  `channel` names one; with none, it tries this conversation's first, then the others."* With one
+  connection there is nothing to choose, and no line.
+- **Not here:** a case passed to a person, which stays by mail, through §2.1's mailbox (it is how
+  an ED hands a matter on: FINDINGS A-557); and files by a medium whose IO sends none yet, which
+  that IO refuses (io.chat.slack).
 
 ---
 

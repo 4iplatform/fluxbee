@@ -2212,7 +2212,7 @@
         "`text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.",
         "`to` is a name or an address: a name finds the case's people, else people known by one. An unregistered address goes only if written in the message you answer.",
         "`case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.",
-        "It goes through your own connection for that channel: today, your mailbox.",
+        "It goes by one of your own channels: `channel`, else this conversation's first.",
         "`forward` only when the writer of the message you answer asks for it."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person",
@@ -2221,6 +2221,11 @@
         "properties": {
           "case": {
             "description": "The case's id, as your turn writes it: `c4m2xa`.",
+            "type": "string"
+          },
+          "channel": {
+            "description": "One of your channels, by its name as your turn lists them: it goes by that one alone. Without it, by this conversation's channel, then by another of yours where that one has no address of the person; the answer says which. Off mail a first `Subject:` line is left out. An ED of your legal entity is reached by the internal path, whatever it says.",
+            "maxLength": 40,
             "type": "string"
           },
           "files": {
@@ -2243,7 +2248,7 @@
             "type": "string"
           },
           "to": {
-            "description": "Whom to write to, as you know them: a name or an address.",
+            "description": "Whom to write to, as you know them: a name, or a mail address, which goes by mail.",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2316,12 +2321,12 @@
           "meaning": "You keep 200 open cases: close the ones that are done first."
         },
         {
-          "code": "no_mailbox",
-          "meaning": "You have no connection of your own that writes first: tell whoever asked."
+          "code": "no_channel",
+          "meaning": "You have no connection of your own for it: none that writes first, or none of the channel in `channel`. The message names those you have."
         },
         {
           "code": "not_registered",
-          "meaning": "Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there."
+          "meaning": "Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there. Or no channel tried has an address of the person in `to`: the message names them."
         },
         {
           "code": "several_people",
@@ -2333,15 +2338,15 @@
         },
         {
           "code": "not_opened",
-          "meaning": "Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help."
+          "meaning": "Your connection did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help."
         },
         {
           "code": "in_conversation",
-          "meaning": "The case named already has a conversation by mail with `to`: nothing was sent. case_tell writes to them there."
+          "meaning": "The case named already has a conversation with `to` by a channel it would go by: nothing was sent. case_tell writes to them there."
         },
         {
           "code": "this_conversation",
-          "meaning": "`to` is this conversation's person, by mail, in the case named: nothing was sent. Your answer goes to them: write it there."
+          "meaning": "It would go to this conversation's person in this conversation: nothing was sent. Your answer goes to them: write it there."
         },
         {
           "code": "not_forwardable",

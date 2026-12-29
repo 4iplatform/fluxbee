@@ -1914,7 +1914,9 @@ impl GenericAiNode {
     /// starts: MEMORY.md whole, and EVENTS.md's size only, never its text
     /// (docs/digital-executive-v1-memory.md §3, §6). A file that cannot be read is a WARN, and the
     /// block says MEMORY.md could not be read, or leaves EVENTS.md's size out. On a node with cases,
-    /// the turn's cases follow the `Now:` line, from `origin` (`cases_prompt_block`).
+    /// the turn's cases follow the `Now:` line, from `origin` (`cases_prompt_block`); and an ED
+    /// with several channels to write first by reads them in one line with the hour
+    /// (`media_line`).
     async fn own_memory_prompt_block(&self, files: &OwnFiles, origin: &TurnOrigin) -> String {
         let (memory, events) = tokio::join!(
             self.own_file_for_turn(files, OwnFile::Memory),
@@ -1922,9 +1924,23 @@ impl GenericAiNode {
         );
         let events_bytes = events.map(|events| events.bytes);
         let zone = files.zone();
-        let now = zone.now_line(chrono::Utc::now());
+        let mut now = zone.now_line(chrono::Utc::now());
+        if let Some(media) = self.media_line() {
+            now.push('\n');
+            now.push_str(&media);
+        }
         let cases = self.cases_prompt_block(origin, zone);
         own_memory_block(&now, cases.as_deref(), memory.as_ref(), events_bytes)
+    }
+
+    /// What a turn reads of the ED's channels to write first by
+    /// (docs/digital-executive-v1-writes-first.md §2.6): one line, on a node with cases whose ED
+    /// identity confirms and has two connections or more of its own. None with one, where there
+    /// is nothing to choose: `case_write` goes by it.
+    fn media_line(&self) -> Option<String> {
+        let (timers, _cases) = self.tasks.as_ref().zip(self.cases.as_ref())?;
+        let ed = self.runtime_load.speaks_as_person()?;
+        fluxbee_ai_sdk::write_first::turn_media_line(timers, &ed, self.system_mailbox.as_deref())
     }
 
     /// The turn's cases (`cases_turn_block`, docs/digital-executive-v1-cases.md §3.1), from

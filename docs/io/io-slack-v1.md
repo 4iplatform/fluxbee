@@ -1229,4 +1229,35 @@ definition. A person the ED wrote to first sees the DM appear with that message;
 who never wrote to the app, a member found by email, the ED's first message in it and the person's answer; they
 are the release's gate.
 
-**Part 3, the ED's software:** its details are put before its code.
+**Part 3, the ED's software: the medium** (the operator, 2026-12-29: *"ok, sobre 2. pensa e que van a venir
+muchos mas canales, tal vez hay que pensarlo mas estable o simplemente agregar a la lista.. solo comento para que
+revises. OK, parte 3"*; written the same day, branch `coa/slack-first-medium`; all of it the AI SDK's and the AI
+node's, the skeleton and this node untouched). Its spec is [it writes first](../digital-executive-v1-writes-first.md)
+§2.6. The ten details as agreed, and what the review of detail 2 and the code settled:
+
+1. **With no medium named,** the medium of the turn's conversation first, then the ED's others; the next is
+   tried only on a node's `no_address`. Settled in code: the order after the turn's medium is mail, then the
+   others by name; a due task's turn has the conversation its task was set in, so it starts there too.
+2. **The model's `channel`.** Reviewed for many channels, as the operator asked: there is **no list of media in
+   the code**. A medium is named by the type identity gives the ED's channel, `channel` is a text checked at
+   each call against the ED's own connections, and the turn's line lists them. A new channel IO needs no change
+   in the ED's software. A medium the ED has no connection of is `no_channel`, naming those it has; one with no
+   address of the person is `not_registered`, naming the others.
+3. **An address in `to`** is a mail address and goes by mail alone; with another `channel`, `no_such_person`.
+4. **The text:** off mail the ED's software leaves a first `Subject:` line out. This node learns nothing of mail.
+5. **The ED's connection of a medium** takes the place of "its mailbox" for `case_write`. `no_channel` takes
+   `no_mailbox`'s place there; a pass keeps `no_mailbox`.
+6. **A-530's rule by medium.** Settled in code: it is asked of every medium the message may go by before any
+   conversation opens, the one named or with none named all of the ED's, so that with no medium named a
+   conversation the case has with them by any of them is where to write. And a first message that a
+   one-conversation medium would land in the very conversation the turn answers is refused
+   (`this_conversation`), by comparing threads, with nothing of Slack in it.
+7. **What the model reads:** one line with the hour, only for an ED with two connections or more.
+8. **The answer** names the medium it went by and those that had no address; the case's line as before.
+9. **The card and the catalog** of `case_write`: `channel` in, the card's text at 1020 of its 1024 characters.
+   `case_pass`'s card is as it was.
+10. **Not in part 3:** a case passed to a person (it stays by mail), files by Slack (this node refuses a message
+    with files), anything on how an ED decides or escalates (FINDINGS A-557), stage 3.
+
+**Not run live yet,** the release's gate: an ED with a mailbox and this node writing first by each, the fall from
+Slack to mail for someone Slack does not find, a medium named, and the line a turn reads.

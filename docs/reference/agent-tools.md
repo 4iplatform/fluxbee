@@ -2320,7 +2320,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.
   - `to` is a name or an address: a name finds the case's people, else people known by one. An unregistered address goes only if written in the message you answer.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
-  - It goes through your own connection for that channel: today, your mailbox.
+  - It goes by one of your own channels: `channel`, else this conversation's first.
   - `forward` only when the writer of the message you answer asks for it.
 - **Returns:** `{status: "ok", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the case it opened, or opened again.
 - **Errors:**
@@ -2330,13 +2330,13 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
   - `case_full`: The case holds 20 people or 20 conversations already.
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
-  - `no_mailbox`: You have no connection of your own that writes first: tell whoever asked.
-  - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there.
+  - `no_channel`: You have no connection of your own for it: none that writes first, or none of the channel in `channel`. The message names those you have.
+  - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there. Or no channel tried has an address of the person in `to`: the message names them.
   - `several_people`: Several people have the name in `to`: the message names up to 5, each with their place in the legal entity when they hold one. Write `to` with the whole name of the one you mean, or with their address as you read it in a message, or ask which one.
   - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people known by one), or `to` is no address one writes to, yours among them.
-  - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
-  - `in_conversation`: The case named already has a conversation by mail with `to`: nothing was sent. case_tell writes to them there.
-  - `this_conversation`: `to` is this conversation's person, by mail, in the case named: nothing was sent. Your answer goes to them: write it there.
+  - `not_opened`: Your connection did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
+  - `in_conversation`: The case named already has a conversation with `to` by a channel it would go by: nothing was sent. case_tell writes to them there.
+  - `this_conversation`: It would go to this conversation's person in this conversation: nothing was sent. Your answer goes to them: write it there.
   - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
   - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
@@ -2355,6 +2355,11 @@ Input:
   "properties": {
     "case": {
       "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "type": "string"
+    },
+    "channel": {
+      "description": "One of your channels, by its name as your turn lists them: it goes by that one alone. Without it, by this conversation's channel, then by another of yours where that one has no address of the person; the answer says which. Off mail a first `Subject:` line is left out. An ED of your legal entity is reached by the internal path, whatever it says.",
+      "maxLength": 40,
       "type": "string"
     },
     "files": {
@@ -2377,7 +2382,7 @@ Input:
       "type": "string"
     },
     "to": {
-      "description": "Whom to write to, as you know them: a name or an address.",
+      "description": "Whom to write to, as you know them: a name, or a mail address, which goes by mail.",
       "maxLength": 200,
       "minLength": 1,
       "type": "string"
