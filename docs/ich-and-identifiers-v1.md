@@ -579,7 +579,7 @@ and `ICH_SET_ENABLED` goes.
 
 | Message | Payload | Who sends it |
 |---|---|---|
-| `ILK_PROVISION` | `{type, identifier, tenant_id, ilk_type?, scope?, phone?}` | An IO, for who wrote. SY.cloud, for a signup: `type: email`, `scope: installation` |
+| `ILK_PROVISION` | `{type, identifier, tenant_id, ilk_type?, scope?, phone?, name?, proven?}` | An IO, for who wrote. SY.cloud, for a signup: `type: email`, `scope: installation` |
 | `ILK_ADD_CHANNEL` | `{ilk_id, ich_id, channel_type, identifier?}` | The node that connects the channel: an IO, or SY.cloud for its door |
 | `ICH_SET_ENABLED` | `{ich_id, enabled}` | The channel's node alone |
 | `ILK_REGISTER` | As before. Its `identification.email` and `.phone` become identifiers of the tenant, `source: registration` | The frontdesk, SY.orchestrator |
@@ -588,6 +588,11 @@ and `ICH_SET_ENABLED` goes.
 
 - **`ILK_PROVISION`** looks the identifier up by §3.2 (the installation, then the request's tenant) and, finding
   nobody, makes a temporary ILK that holds it in that tenant, `source: io`.
+  - Since the Slack IO's stage 2 ([io-slack-v1](io/io-slack-v1.md) §9) the temporary ILK is born with the name
+    its medium shows (`name`), which the registration replaces.
+  - An email the medium proved (`proven`) counts as writing from it: when nobody holds the identifier, whoever
+    a mail from that email would be, by §3.2, is who writes, and the identifier is written on their ILK in the
+    request's tenant. Nobody holds the email: the temporary ILK is born with both. An ED's email joins nobody.
 - **`ILK_ADD_CHANNEL`** writes a node's own channel, on one of two ILKs: the ED the node works for as its
   channel, or the node's own. Any other target is refused (`NOT_ITS_CHANNEL`).
   - `ich_id` is `stable_ich_id(channel_type, <what names the channel outside>)`: a mailbox's address, a Slack
@@ -1111,7 +1116,10 @@ introduction's copy (FINDINGS A-530, of the pass's own build).
   the address's form, an installation with no such server, and which mailbox writes first when an ED has two.
   The operator's idea to start from: made in `cd_deploy`, with the package.
 - **A temporary ILK's name in identity.** §6.3 takes a writer's name from the message when identity has none.
-  Whether identity keeps it is for the Slack IO's stage 2, which listed it.
+  Whether identity keeps it is for the Slack IO's stage 2, which listed it. **Decided 2026-12-29**
+  ([io-slack-v1](io/io-slack-v1.md) §9, point 3): identity keeps it. A temporary ILK is born with the name its
+  medium shows, written once, for every IO; the registration replaces it. In writing first, a registered
+  person's name wins over a contact's of the same name.
 
 ## 13. The record
 

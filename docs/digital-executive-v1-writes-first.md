@@ -59,7 +59,9 @@ router and SY.admin change in nothing.
     too (§2);
   - an address that is no mail address, or the ED's own, is `no_such_person` (§2.2);
   - a name finds only people registered with one: someone who only wrote has no name in identity,
-    and is reached by address (§2.2);
+    and is reached by address (§2.2). Changed with the Slack IO's stage 2
+    ([io-slack-v1](io/io-slack-v1.md) §9): someone who only wrote is known by the name their medium
+    showed, and a name finds them when no registered person bears it;
   - §2.5's guidance goes in `to`'s own description: the card's text is at its bound.
 - **Found by 0.1.197's gate** (2026-12-09): `person_address` took only enabled entries, and identity
   enables only an address an IO serves for an ED, never a person's. So a name found only EDs, and an
@@ -152,6 +154,11 @@ Read from identity's shared memory, never asked of SY.identity. The ED itself is
   - **Only people registered with a name** have one in identity: Fluxbee Cloud's, an ED, a person
     frontdesk completed. Someone who only wrote has none, since the IO registers a writer without
     the name in `From`, which is the writer's own word. The ED reaches them by their address.
+    **Changed with the Slack IO's stage 2** ([io-slack-v1](io/io-slack-v1.md) §9, 2026-12-29):
+    someone who only wrote is born in identity with the name their medium showed, still their own
+    word. A registered person's name is theirs: when one bears the name, the people nobody
+    registered yet are left out, so a stranger who shows a registered person's name never stands
+    between the ED and that person. With no registered person of the name, a name finds them.
 - **On a task's own turn,** when it is due, there is no message of whoever asks: only a person
   identity already holds.
 

@@ -268,8 +268,10 @@ phone. It is no channel and has no `ich:` id.
    `nodes/io/skeleton/src/inbound.rs`) charges the sender to the node's tenant. It first asks its
    hive's identity SHM who writes from the sender's identifier: the channel's type, the sender's
    address as the channel gave it, and the node's tenant (`who_writes_from_hive_id`). On a miss it
-   sends `ILK_PROVISION {type, identifier, tenant_id, ilk_type}` to `SY.identity@motherbee`
-   (`IDENTITY_TARGET`).
+   sends `ILK_PROVISION {type, identifier, tenant_id, ilk_type, name?, proven?}` to
+   `SY.identity@motherbee` (`IDENTITY_TARGET`): `name` is the name the message shows for the
+   sender, and `proven` is one more identifier of theirs that the channel proved, when it proved
+   one.
 2. **SY.identity provisions** (`provision_temporary_ilk`), by one rule for every IO (`who_writes`,
    [ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §3.2). The request names the
    identifier's `type` (at most 32 bytes) and the `identifier`, one its type takes
@@ -284,6 +286,35 @@ phone. It is no channel and has no `ich:` id.
    3. **Otherwise someone new:** a new `temporary` ILK, `human` unless the request says `agent`,
       charged to the request's tenant and born with the identifier in that tenant's scope
       (`source: io`, written by the IO). With no tenant in the request it is the root tenant.
+
+   **The name it is born with.** `name` is the name the sender's medium shows for them (a mail's
+   display name, a Slack profile's), unverified. A new temporary ILK is born with it as its
+   `identification.display_name`, cleaned and never refused (`channel_shown_name`: a control
+   character reads as a space, runs of spaces are one, at most 128 bytes, cut on a character; a
+   blank name is none). It is written once: an ILK the lookup found keeps what it has, and the
+   registration replaces it with the name the person confirms (`ILK_REGISTER` writes the
+   identification whole).
+
+   **An email the medium proved** (`proven: {type: "email", identifier}`,
+   [io-slack-v1](../io/io-slack-v1.md) §9). It counts as writing from that email. When nobody
+   holds the request's identifier, identity asks who a mail from the email would be, by the same
+   rule (the installation, then the request's tenant):
+   - **a person** (`human`, no ED): the request's identifier is written on their ILK in the
+     request's tenant's scope (`source: io`), and the ILK is answered as it is, `created: false`.
+     It may be a registered person or a contact of the tenant, or a Fluxbee Cloud account of any
+     tenant, which keeps its tenant;
+   - **nobody:** the new temporary ILK is born with both, the identifier and the email, in the
+     tenant's scope, so a mail from the email finds the same person;
+   - **an ED or a program:** nobody is joined and the email is not written. The sender is someone
+     new, born with the identifier alone;
+   - **a marked ILK keeps it:** `ILK_DELETED`, as a mail from it answers.
+
+   An ILK the request's identifier already names is answered before the email is read: the email
+   is read once, the first time identity meets the sender. Who may give it
+   (`checked_proven_email`), each refused before anything is read: it is an `email`, beside an
+   identifier of another type, for a person (`INVALID_REQUEST`); and the node asking is an IO
+   charged to the request's tenant, found by its router-stamped name (`UNAUTHORIZED`). A signup
+   brings neither `name` nor `proven` (`INVALID_REQUEST`).
 
    A key that a marked ILK keeps, in either scope, answers `ILK_DELETED`, and nothing new is
    minted. An ILK the lookup found is answered as it is, with `created: false`, its own status

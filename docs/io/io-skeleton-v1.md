@@ -490,9 +490,19 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     then on;
   - or remembered for a minute after its provision, while that memory catches up;
   - or provisioned by `ILK_PROVISION` to SY.identity@motherbee: `{type, identifier, tenant_id,
-    ilk_type}`, the IO's tenant (its cost center) and the writer's kind (a person or an agent).
-    Identity finds the writer by the same rule, or makes a temporary ILK in the tenant with the
-    identifier in that tenant's scope. The request names no channel: a writer has none.
+    ilk_type, name?, proven?}`, the IO's tenant (its cost center) and the writer's kind (a person
+    or an agent). Identity finds the writer by the same rule, or makes a temporary ILK in the
+    tenant with the identifier in that tenant's scope. The request names no channel: a writer has
+    none.
+    - `name` is the name the message shows for the writer (`shown_name`: the channel's, else the
+      part of a mail's address before its `@`). The temporary ILK is born with it, so identity
+      and the message show one name.
+    - `proven` is one more identifier of the writer that the channel proved and answers for
+      (`Writer::proven(kind, identifier)`): the email Slack confirmed for a member of its
+      workspace. Identity takes it as writing from it, the first time it meets the writer: who a
+      mail from it would be is who writes ([io-slack-v1](io-slack-v1.md) §9). Only what the
+      channel itself answers for goes there, never what the writer typed. Identity takes an
+      `email`, from an IO charged to the request's tenant.
 
   When identity does not answer, the arrival is not taken (`identity_unavailable`), and the channel
   brings it again. A message never goes with no writer.

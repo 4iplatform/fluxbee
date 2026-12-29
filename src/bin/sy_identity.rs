@@ -515,6 +515,28 @@ struct IlkProvisionRequest {
     /// anything is created (FINDINGS A-495); the registration writes it as an identifier.
     #[serde(default)]
     phone: Option<String>,
+    /// The name the writer's medium shows for them (a mail's display name, a Slack profile's),
+    /// unverified. Written once, on the temporary ILK this provision makes
+    /// (`identification.display_name`, cleaned by `channel_shown_name`), and never on an ILK that
+    /// exists already. The registration replaces it with the name the person confirms.
+    #[serde(default)]
+    name: Option<String>,
+    /// One more identifier of the writer, which their medium proved: an `email` alone, as the
+    /// one Slack confirmed for a full member of its workspace. It counts as writing from it
+    /// (docs/io/io-slack-v1.md §9): `provision_temporary_ilk`. For a person, from an IO of the
+    /// request's tenant.
+    #[serde(default)]
+    proven: Option<ProvenIdentifier>,
+}
+
+/// ILK_PROVISION's `proven`: one more identifier of the writer, by its type and as its medium
+/// gives it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProvenIdentifier {
+    #[serde(rename = "type")]
+    id_type: String,
+    identifier: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -932,6 +954,9 @@ struct LifecycleChanges {
 /// sees WHAT blocked the op (e.g. which node identities are still in the tenant).
 /// The longest display name or company a virtual person takes: the identity SHM's display name.
 const VIRTUAL_PERSON_NAME_MAX_BYTES: usize = 128;
+/// The most bytes of the name a medium shows that a temporary ILK keeps: the shared memory's
+/// room for a name.
+const SHOWN_NAME_MAX_BYTES: usize = 128;
 
 fn lifecycle_error(code: &str, detail: &str) -> String {
     format!("{code}|{detail}")
@@ -1907,7 +1932,18 @@ impl IdentityStore {
     /// An IO's (no `scope`, or the request's tenant): the lookup rule (`who_writes`): the ILK the
     /// installation answers for the identifier, else the one the tenant knows by it, each
     /// answered as it is, nothing written; else a temporary ILK charged to the tenant, born with
-    /// the identifier in the tenant's scope (`source: io`).
+    /// the identifier in the tenant's scope (`source: io`) and with the name its medium shows
+    /// (`name`).
+    ///
+    /// With an email its medium proved (`proven`, docs/io/io-slack-v1.md §9), a writer nobody
+    /// holds by the identifier is whoever a mail from that email would be, by the same rule: a
+    /// Fluxbee Cloud account of any tenant, else the person the tenant knows by it, registered
+    /// or not. The identifier is written on that ILK in the tenant's scope (`source: io`), and
+    /// the ILK is answered as it is, `created: false`. An email nobody holds is written on the
+    /// temporary ILK beside the identifier, so a mail from it finds the same person. An email
+    /// that is no person's (an ED's mailbox, a program's address) joins nobody and is not
+    /// written: who shows it is a stranger. `ILK_DELETED` when a marked ILK keeps the email, as
+    /// by mail. `checked_proven_email` says who may give one.
     ///
     /// A Fluxbee Cloud signup's (`scope: installation`): `provision_signup`. Only the relay asks
     /// it (`UNAUTHORIZED`), for a person's `email`.
@@ -1972,6 +2008,12 @@ impl IdentityStore {
                         "a signup is a person's, by their email",
                     ));
                 }
+                if req.name.is_some() || req.proven.is_some() {
+                    return Err(lifecycle_error(
+                        "INVALID_REQUEST",
+                        "a signup brings no name and nothing proven: its registration names it",
+                    ));
+                }
                 let email = identifying_email(&identifier)?;
                 return self.provision_signup(email, tenant_id, req.phone.as_deref(), writer);
             }
@@ -1988,6 +2030,13 @@ impl IdentityStore {
                 "a phone goes only with a Fluxbee Cloud signup's provision",
             ));
         }
+        let proven_email = req
+            .proven
+            .as_ref()
+            .map(|proven| {
+                self.checked_proven_email(proven, &id_type, &ilk_type, &tenant_id, caller)
+            })
+            .transpose()?;
         if let Some(holder) = self.who_writes(&id_type, &identifier, &tenant_id)? {
             return Ok(Provisioned {
                 answer: self.provision_answer(&holder),
@@ -1995,16 +2044,47 @@ impl IdentityStore {
                 change: None,
             });
         }
+        let mut identifiers = vec![identifier_record(
+            &id_type,
+            &identifier,
+            &tenant_id,
+            IDENTIFIER_SOURCE_IO,
+            writer,
+        )];
+        if let Some(email) = proven_email {
+            match self.who_writes(EMAIL_TYPE, &email, &tenant_id)? {
+                Some(holder) if self.is_a_person(&holder) => {
+                    self.put_identifier(
+                        &holder,
+                        &id_type,
+                        &identifier,
+                        &tenant_id,
+                        IDENTIFIER_SOURCE_IO,
+                        writer,
+                    );
+                    return Ok(Provisioned {
+                        answer: self.provision_answer(&holder),
+                        wrote: true,
+                        change: None,
+                    });
+                }
+                // An ED's mailbox, or a program's address: who shows it as theirs is a stranger,
+                // born without it.
+                Some(_) => {}
+                None => identifiers.push(identifier_record(
+                    EMAIL_TYPE,
+                    &email,
+                    &tenant_id,
+                    IDENTIFIER_SOURCE_IO,
+                    writer,
+                )),
+            }
+        }
         let ilk_id = self.insert_temporary_ilk(
             ilk_type,
             &tenant_id,
-            identifier_record(
-                &id_type,
-                &identifier,
-                &tenant_id,
-                IDENTIFIER_SOURCE_IO,
-                writer,
-            ),
+            channel_shown_name(req.name.as_deref()),
+            identifiers,
         );
         Ok(Provisioned {
             answer: json!({
@@ -2102,13 +2182,14 @@ impl IdentityStore {
         let ilk_id = self.insert_temporary_ilk(
             "human".to_string(),
             &tenant_id,
-            identifier_record(
+            None,
+            vec![identifier_record(
                 EMAIL_TYPE,
                 &email,
                 INSTALLATION_SCOPE,
                 IDENTIFIER_SOURCE_REGISTRATION,
                 relay,
-            ),
+            )],
         );
         Ok(Provisioned {
             answer: json!({
@@ -2123,16 +2204,69 @@ impl IdentityStore {
         })
     }
 
-    /// A new temporary ILK charged to `tenant_id`, born with one identifier; its id.
+    /// The email of ILK_PROVISION's `proven`, as an email is taken (`identifying_email`). In this
+    /// order, each refusal before anything is read or written:
+    /// - it is an `email`, beside an identifier of another type, for a person (`INVALID_REQUEST`):
+    ///   a mail's writer is found by its address already, and a program has no email of its own;
+    /// - the node asking is an IO charged to the request's tenant, found by its router-stamped
+    ///   name (`identification.node_name`), else `UNAUTHORIZED`: what it proves writes on a
+    ///   person who exists, so only the tenant's own nodes say it.
+    fn checked_proven_email(
+        &self,
+        proven: &ProvenIdentifier,
+        id_type: &str,
+        ilk_type: &str,
+        tenant_id: &str,
+        caller: Option<&str>,
+    ) -> Result<String, String> {
+        if !proven.id_type.trim().eq_ignore_ascii_case(EMAIL_TYPE)
+            || id_type == EMAIL_TYPE
+            || ilk_type != "human"
+        {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "proven is an email its medium proved, for a person who writes by another medium",
+            ));
+        }
+        let email = identifying_email(&proven.identifier)?;
+        let of_the_tenant = caller
+            .and_then(|node| self.find_active_ilk_by_identification_key("node_name", node))
+            .and_then(|own| self.ilks.get(&own))
+            .is_some_and(|own| own.tenant_id == tenant_id);
+        if !of_the_tenant {
+            return Err(lifecycle_error(
+                "UNAUTHORIZED",
+                "only an IO of the request's tenant says what its medium proved",
+            ));
+        }
+        Ok(email)
+    }
+
+    /// Whether the active ILK `ilk_id` is a person: no ED, no program.
+    fn is_a_person(&self, ilk_id: &str) -> bool {
+        self.ilks.get(ilk_id).is_some_and(|ilk| {
+            ilk.deleted_at_ms.is_none() && ilk.ilk_type.trim() == "human" && !ilk.is_virtual
+        })
+    }
+
+    /// A new temporary ILK charged to `tenant_id`, born with its identifiers and with the name its
+    /// medium shows, when it shows one; its id.
     fn insert_temporary_ilk(
         &mut self,
         ilk_type: String,
         tenant_id: &str,
-        identifier: IdentifierRecord,
+        name: Option<String>,
+        identifiers: Vec<IdentifierRecord>,
     ) -> String {
         let ilk_id = format!("ilk:{}", Uuid::new_v4());
-        self.identifier_lookup
-            .insert(record_key(&identifier), ilk_id.clone());
+        for identifier in &identifiers {
+            self.identifier_lookup
+                .insert(record_key(identifier), ilk_id.clone());
+        }
+        let identification = match name {
+            Some(name) => json!({ "display_name": name }),
+            None => json!({}),
+        };
         self.ilks.insert(
             ilk_id.clone(),
             IlkRecord {
@@ -2140,10 +2274,10 @@ impl IdentityStore {
                 ilk_type,
                 registration_status: "temporary".to_string(),
                 tenant_id: tenant_id.to_string(),
-                identification: json!({}),
+                identification,
                 definition: json!({}),
                 channels: Vec::new(),
-                identifiers: vec![identifier],
+                identifiers,
                 deleted_at_ms: None,
                 deleted_reason: None,
                 is_virtual: false,
@@ -11361,6 +11495,28 @@ fn validate_non_empty(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name a writer's medium shows for them, as a temporary ILK keeps it
+/// (`identification.display_name`): each control character read as a space, its runs of spaces
+/// made one, cut at `SHOWN_NAME_MAX_BYTES` on a character. None for a name that is absent or
+/// blank after that. It is somebody's text from outside: a name is cleaned, never refused, so
+/// no arrival waits on how its writer is shown.
+fn channel_shown_name(raw: Option<&str>) -> Option<String> {
+    let spaced: String = raw?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut name = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.len() > SHOWN_NAME_MAX_BYTES {
+        let mut end = SHOWN_NAME_MAX_BYTES;
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        name.truncate(name.trim_end().len());
+    }
+    (!name.is_empty()).then_some(name)
+}
+
 /// The email that identifies an ED (docs/digital-executive-v1-stage-4.md §1.1), trimmed and
 /// lowercased: a local part, one `@` and a domain with a dot inside it, with no spaces or control
 /// characters, at most `IDENTIFIER_MAX_LEN` bytes. Anything else answers `INVALID_REQUEST`, whose
@@ -15001,6 +15157,8 @@ mod tests {
                     ilk_type: None,
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -15322,6 +15480,8 @@ mod tests {
                     ilk_type: None,
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -15450,6 +15610,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -15787,6 +15949,8 @@ mod tests {
                     ilk_type: None,
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -15899,6 +16063,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -16493,6 +16659,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -16769,6 +16937,8 @@ mod tests {
             ilk_type: None,
             scope: Some(INSTALLATION_SCOPE.to_string()),
             phone: Some(phone.to_string()),
+            name: None,
+            proven: None,
         };
         let before = store.ilks.len();
         let bad = store
@@ -17273,6 +17443,8 @@ mod tests {
             ilk_type: None,
             scope: None,
             phone: None,
+            name: None,
+            proven: None,
         };
         let err = store
             .provision_temporary_ilk(provision, None, TEST_CLOUD_RELAY)
@@ -17398,6 +17570,8 @@ mod tests {
                         ilk_type: None,
                         scope: None,
                         phone: None,
+                        name: None,
+                        proven: None,
                     },
                     Some("IO.slack@worker1"),
                     TEST_CLOUD_RELAY,
@@ -17762,6 +17936,8 @@ mod tests {
                     ilk_type: Some("human".to_string()),
                     scope: scope.map(str::to_string),
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 caller,
                 TEST_CLOUD_RELAY,
@@ -17937,6 +18113,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: Some(INSTALLATION_SCOPE.to_string()),
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 Some(TEST_CLOUD_RELAY),
                 TEST_CLOUD_RELAY,
@@ -18944,6 +19122,8 @@ mod tests {
                         ilk_type: Some("human".to_string()),
                         scope: Some(INSTALLATION_SCOPE.to_string()),
                         phone: None,
+                        name: None,
+                        proven: None,
                     },
                     Some(TEST_CLOUD_RELAY),
                     TEST_CLOUD_RELAY,
@@ -19334,6 +19514,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 Some("IO.api@motherbee"),
                 TEST_CLOUD_RELAY,
@@ -27606,6 +27788,8 @@ mod tests {
                     ilk_type: Some("agent".to_string()),
                     scope: None,
                     phone: None,
+                    name: None,
+                    proven: None,
                 },
                 Some("IO.mail@worker1"),
                 TEST_CLOUD_RELAY,
@@ -28355,6 +28539,538 @@ mod tests {
             .expect("the scratch database goes");
         if let Err(failed) = ran {
             std::panic::resume_unwind(failed.into_panic());
+        }
+    }
+
+    // ---- Who writes: a writer's shown name and the email their medium proved
+    // (docs/io/io-slack-v1.md §9) ----
+
+    const WW_SLACK_NODE: &str = "IO.slack.laura@worker1";
+
+    /// Acme (LC_TENANT) with its Slack IO, and the other tenants of `sc_store`.
+    fn ww_store() -> IdentityStore {
+        let mut store = sc_store();
+        ed2_node(&mut store, WW_SLACK_NODE, LC_TENANT);
+        store
+    }
+
+    /// What a Slack IO named `caller` sends for a member who writes to an ED of `tenant_id`:
+    /// their Slack user, the name Slack shows and the email Slack proved.
+    fn ww_provision(
+        store: &mut IdentityStore,
+        caller: Option<&str>,
+        tenant_id: &str,
+        slack_user: &str,
+        name: Option<&str>,
+        proven_email: Option<&str>,
+    ) -> Result<Provisioned, String> {
+        store.provision_temporary_ilk(
+            IlkProvisionRequest {
+                id_type: "slack".to_string(),
+                identifier: slack_user.to_string(),
+                tenant_id: Some(tenant_id.to_string()),
+                ilk_type: None,
+                scope: None,
+                phone: None,
+                name: name.map(str::to_string),
+                proven: proven_email.map(|email| ProvenIdentifier {
+                    id_type: EMAIL_TYPE.to_string(),
+                    identifier: email.to_string(),
+                }),
+            },
+            caller,
+            TEST_CLOUD_RELAY,
+        )
+    }
+
+    /// The ILK a provision answered.
+    fn ww_ilk(done: &Provisioned) -> String {
+        done.answer["ilk_id"].as_str().expect("ilk_id").to_string()
+    }
+
+    /// What an ILK holds, as `(type, identifier, scope, source)`, sorted.
+    fn ww_identifiers(
+        store: &IdentityStore,
+        ilk_id: &str,
+    ) -> Vec<(String, String, String, String)> {
+        let mut held: Vec<_> = store.ilks[ilk_id]
+            .identifiers
+            .iter()
+            .map(|held| {
+                (
+                    held.id_type.clone(),
+                    held.identifier.clone(),
+                    held.scope.clone(),
+                    held.source.clone(),
+                )
+            })
+            .collect();
+        held.sort();
+        held
+    }
+
+    fn ww_held(id_type: &str, identifier: &str, scope: &str) -> (String, String, String, String) {
+        (
+            id_type.to_string(),
+            identifier.to_string(),
+            scope.to_string(),
+            IDENTIFIER_SOURCE_IO.to_string(),
+        )
+    }
+
+    /// A temporary person is born with the name their medium shows, cleaned; identity's shared
+    /// memory shows it. Writing again changes nothing, whatever name the medium shows then.
+    /// With no name they are born with none, as before.
+    #[test]
+    fn a_temporary_person_is_born_with_the_name_their_medium_shows() {
+        let mut store = ww_store();
+        let born = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0PEDRO",
+            Some("  Pedro\tRuiz \n"),
+            None,
+        )
+        .expect("Pedro is born");
+        assert!(born.wrote);
+        assert_eq!(born.answer["created"], true);
+        let pedro = ww_ilk(&born);
+        assert_eq!(
+            store.ilks[&pedro].identification,
+            json!({"display_name": "Pedro Ruiz"})
+        );
+        assert_eq!(shm_name(&store.ilks[&pedro]), "Pedro Ruiz");
+        assert_eq!(store.ilks[&pedro].registration_status, "temporary");
+
+        let before = store.ilks.clone();
+        let again = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0PEDRO",
+            Some("Peter R."),
+            None,
+        )
+        .expect("Pedro writes again");
+        assert!(!again.wrote);
+        assert_eq!(ww_ilk(&again), pedro);
+        assert_eq!(store.ilks, before);
+
+        let nameless = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0NADIE",
+            Some(" \u{0} "),
+            None,
+        )
+        .expect("born with no name");
+        assert_eq!(store.ilks[&ww_ilk(&nameless)].identification, json!({}));
+    }
+
+    /// The registration replaces the name a medium showed with the one the person confirmed.
+    #[test]
+    fn the_registration_replaces_the_name_a_medium_showed() {
+        let mut store = ww_store();
+        let born = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0PEDRO",
+            Some("pedro"),
+            None,
+        )
+        .expect("Pedro is born");
+        let pedro = ww_ilk(&born);
+        rg_register(
+            &mut store,
+            &pedro,
+            LC_TENANT,
+            json!({"display_name": "Pedro Ruiz"}),
+        )
+        .expect("Pedro registers");
+        assert_eq!(
+            identification_str(&store.ilks[&pedro].identification, "display_name"),
+            Some("Pedro Ruiz")
+        );
+        assert_eq!(store.ilks[&pedro].registration_status, "complete");
+    }
+
+    /// A shown name is somebody's text from outside: cleaned, cut on a character, never refused.
+    #[test]
+    fn a_shown_name_is_cleaned_and_never_refused() {
+        assert_eq!(channel_shown_name(None), None);
+        assert_eq!(channel_shown_name(Some("   ")), None);
+        assert_eq!(channel_shown_name(Some("\u{0}\u{7}")), None);
+        assert_eq!(
+            channel_shown_name(Some("Ana\nLópez\u{1b}  de   Ruiz ")).as_deref(),
+            Some("Ana López de Ruiz")
+        );
+        let long = "é".repeat(100);
+        let cut = channel_shown_name(Some(&long)).expect("a name");
+        assert_eq!(cut, "é".repeat(SHOWN_NAME_MAX_BYTES / 2));
+        let spaced = format!("{} é", "a".repeat(SHOWN_NAME_MAX_BYTES - 1));
+        assert_eq!(
+            channel_shown_name(Some(&spaced)).as_deref(),
+            Some("a".repeat(SHOWN_NAME_MAX_BYTES - 1).as_str())
+        );
+    }
+
+    /// The email Slack proved is a registered person's of the tenant: the writer is that person
+    /// from the first message. Their Slack user is written on their ILK in the tenant's scope,
+    /// nobody is born, their name stays, and the next message finds them by the Slack user.
+    #[test]
+    fn a_proven_email_of_a_registered_person_joins_the_slack_user_to_them() {
+        let mut store = ww_store();
+        let ana = rg_with_ana(&mut store);
+        let people = store.ilks.len();
+        let held = ww_identifiers(&store, &ana);
+
+        let done = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0ANA",
+            Some("Ana P."),
+            Some("Ana@Acme.com"),
+        )
+        .expect("Ana writes by Slack");
+        assert_eq!(ww_ilk(&done), ana);
+        assert!(
+            done.wrote,
+            "her ILK changed: it is persisted and replicated"
+        );
+        assert_eq!(done.answer["created"], false);
+        assert_eq!(done.answer["registration_status"], "complete");
+        assert_eq!(store.ilks.len(), people);
+        let mut expected = held;
+        expected.push(ww_held("slack", "T0ACME/U0ANA", LC_TENANT));
+        expected.sort();
+        assert_eq!(ww_identifiers(&store, &ana), expected);
+        assert_eq!(
+            rg_identifier(&store.ilks[&ana], "slack").written_by,
+            WW_SLACK_NODE
+        );
+        assert_eq!(
+            identification_str(&store.ilks[&ana].identification, "display_name"),
+            Some("Ana Perez")
+        );
+        assert_eq!(
+            store.who_writes("slack", "T0ACME/U0ANA", LC_TENANT),
+            Ok(Some(ana.clone()))
+        );
+
+        let before = store.ilks.clone();
+        let again = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0ANA",
+            Some("Ana P."),
+            Some("otra@acme.com"),
+        )
+        .expect("Ana writes again");
+        assert_eq!(ww_ilk(&again), ana);
+        assert!(
+            !again.wrote,
+            "the email is read once: a known Slack user is who they are"
+        );
+        assert_eq!(store.ilks, before);
+    }
+
+    /// The email Slack proved is one a contact of the tenant wrote from, by mail: the same
+    /// person, still not registered, with what they wrote by mail under the same ILK.
+    #[test]
+    fn a_proven_email_of_a_contact_is_the_same_person() {
+        let mut store = ww_store();
+        let pedro = rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "pedro@rumbo.example");
+        let done = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0PEDRO",
+            Some("Pedro Ruiz"),
+            Some("pedro@rumbo.example"),
+        )
+        .expect("Pedro writes by Slack");
+        assert_eq!(ww_ilk(&done), pedro);
+        assert!(done.wrote);
+        assert_eq!(done.answer["registration_status"], "temporary");
+        assert_eq!(
+            ww_identifiers(&store, &pedro),
+            vec![
+                ww_held("email", "pedro@rumbo.example", LC_TENANT),
+                ww_held("slack", "T0ACME/U0PEDRO", LC_TENANT),
+            ]
+        );
+        // A hit writes no name: he keeps none until he registers.
+        assert_eq!(store.ilks[&pedro].identification, json!({}));
+    }
+
+    /// The email Slack proved is a Fluxbee Cloud account's of another tenant: the writer is that
+    /// account, as a mail from it would be. Their Slack user is written in the scope of the
+    /// tenant they wrote to, and the account keeps its tenant.
+    #[test]
+    fn a_proven_email_of_an_account_of_another_tenant_is_that_account() {
+        let mut store = ww_store();
+        let zoe = sc_account(&mut store, SC_OTHER, "zoe@globex.example");
+        let people = store.ilks.len();
+        let done = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0ZOE",
+            Some("Zoe"),
+            Some("zoe@globex.example"),
+        )
+        .expect("Zoe writes by Slack");
+        assert_eq!(ww_ilk(&done), zoe);
+        assert!(done.wrote);
+        assert_eq!(done.answer["tenant_id"], SC_OTHER);
+        assert_eq!(store.ilks.len(), people);
+        assert!(ww_identifiers(&store, &zoe).contains(&ww_held(
+            "slack",
+            "T0ACME/U0ZOE",
+            LC_TENANT
+        )));
+        assert_eq!(store.ilks[&zoe].tenant_id, SC_OTHER);
+        assert_eq!(
+            store.who_writes("slack", "T0ACME/U0ZOE", LC_TENANT),
+            Ok(Some(zoe))
+        );
+    }
+
+    /// The email Slack proved is nobody's: the temporary person is born with their name, their
+    /// Slack user and the email, so a mail from it finds the same person.
+    #[test]
+    fn a_proven_email_nobody_holds_is_born_with_the_temporary() {
+        let mut store = ww_store();
+        let done = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0NORA",
+            Some("Nora Imprenta"),
+            Some("Nora@Rumbo.example"),
+        )
+        .expect("Nora is born");
+        let nora = ww_ilk(&done);
+        assert!(done.wrote);
+        assert_eq!(done.answer["created"], true);
+        assert_eq!(
+            store.ilks[&nora].identification,
+            json!({"display_name": "Nora Imprenta"})
+        );
+        assert_eq!(
+            ww_identifiers(&store, &nora),
+            vec![
+                ww_held("email", "nora@rumbo.example", LC_TENANT),
+                ww_held("slack", "T0ACME/U0NORA", LC_TENANT),
+            ]
+        );
+        assert_eq!(
+            rg_provision(&mut store, LC_TENANT, EMAIL_TYPE, "nora@rumbo.example"),
+            nora
+        );
+    }
+
+    /// An email that is no person's joins nobody: a member who shows an ED's mailbox, or a
+    /// program's address, as their email is a stranger, born with their name and their Slack
+    /// user alone. The ED and the program hold what they held.
+    #[test]
+    fn an_email_that_is_no_persons_joins_nobody() {
+        let mut store = ww_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let robot = store
+            .provision_temporary_ilk(
+                IlkProvisionRequest {
+                    id_type: EMAIL_TYPE.to_string(),
+                    identifier: "bot@partner.example".to_string(),
+                    tenant_id: Some(LC_TENANT.to_string()),
+                    ilk_type: Some("agent".to_string()),
+                    scope: None,
+                    phone: None,
+                    name: None,
+                    proven: None,
+                },
+                Some(ED4_IO),
+                TEST_CLOUD_RELAY,
+            )
+            .map(|done| ww_ilk(&done))
+            .expect("a robot wrote by mail");
+        let lauras = ww_identifiers(&store, &laura);
+        let robots = ww_identifiers(&store, &robot);
+
+        for (slack_user, email) in [
+            ("T0ACME/U0FALSA", ED4_EMAIL),
+            ("T0ACME/U0ROBOT", "bot@partner.example"),
+        ] {
+            let done = ww_provision(
+                &mut store,
+                Some(WW_SLACK_NODE),
+                LC_TENANT,
+                slack_user,
+                Some("Laura"),
+                Some(email),
+            )
+            .expect("a stranger is born");
+            let stranger = ww_ilk(&done);
+            assert_eq!(done.answer["created"], true);
+            assert!(stranger != laura && stranger != robot);
+            assert_eq!(
+                ww_identifiers(&store, &stranger),
+                vec![ww_held("slack", slack_user, LC_TENANT)]
+            );
+            assert_eq!(store.ilks[&stranger].registration_status, "temporary");
+        }
+        assert_eq!(ww_identifiers(&store, &laura), lauras);
+        assert_eq!(ww_identifiers(&store, &robot), robots);
+    }
+
+    /// An email a marked person keeps refuses the writer, as a mail from it is refused: nobody
+    /// is born and nothing is written.
+    #[test]
+    fn a_proven_email_a_marked_person_keeps_refuses_the_writer() {
+        let mut store = ww_store();
+        let ana = rg_with_ana(&mut store);
+        store.delete_ilk(lc_ilk(&ana), 5).expect("mark");
+        let ilks = store.ilks.clone();
+        let lookup = store.identifier_lookup.clone();
+        let err = ww_provision(
+            &mut store,
+            Some(WW_SLACK_NODE),
+            LC_TENANT,
+            "T0ACME/U0ANA",
+            Some("Ana P."),
+            Some("ana@acme.com"),
+        )
+        .expect_err("a marked person stays out");
+        assert_eq!(err, "ILK_DELETED");
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.identifier_lookup, lookup);
+    }
+
+    /// What a medium proved writes on a person who exists, so only an IO of the request's tenant
+    /// says it: no caller, a node identity does not know and a node of another tenant are
+    /// refused before anything is read. It is an email, for a person who writes by another
+    /// medium; a signup brings neither a name nor anything proven. A refusal changes nothing.
+    #[test]
+    fn a_proven_email_is_said_only_by_an_io_of_the_requests_tenant() {
+        let mut store = ww_store();
+        let ana = rg_with_ana(&mut store);
+        let others_node = "IO.slack.pablo@worker1";
+        ed2_node(&mut store, others_node, SC_OTHER);
+        let ilks = store.ilks.clone();
+        let lookup = store.identifier_lookup.clone();
+
+        for caller in [None, Some("IO.slack.nobody@worker1"), Some(others_node)] {
+            let err = ww_provision(
+                &mut store,
+                caller,
+                LC_TENANT,
+                "T0ACME/U0ANA",
+                Some("Ana P."),
+                Some("ana@acme.com"),
+            )
+            .expect_err("not this tenant's IO");
+            assert_eq!(ed_refusal(err).0, "UNAUTHORIZED", "caller {caller:?}");
+        }
+        let request = |id_type: &str, ilk_type: Option<&str>, proven_type: &str, email: &str| {
+            IlkProvisionRequest {
+                id_type: id_type.to_string(),
+                identifier: "T0ACME/U0ANA".to_string(),
+                tenant_id: Some(LC_TENANT.to_string()),
+                ilk_type: ilk_type.map(str::to_string),
+                scope: None,
+                phone: None,
+                name: None,
+                proven: Some(ProvenIdentifier {
+                    id_type: proven_type.to_string(),
+                    identifier: email.to_string(),
+                }),
+            }
+        };
+        for (case, req) in [
+            ("a phone", request("slack", None, "phone", "+5491100000001")),
+            (
+                "by mail",
+                request(EMAIL_TYPE, None, EMAIL_TYPE, "ana@acme.com"),
+            ),
+            (
+                "a program",
+                request("slack", Some("agent"), EMAIL_TYPE, "ana@acme.com"),
+            ),
+            (
+                "no email",
+                request("slack", None, EMAIL_TYPE, "ana at acme"),
+            ),
+        ] {
+            let err = store
+                .provision_temporary_ilk(req, Some(WW_SLACK_NODE), TEST_CLOUD_RELAY)
+                .expect_err(case);
+            assert_eq!(ed_refusal(err).0, "INVALID_REQUEST", "{case}");
+        }
+        for (name, proven) in [(Some("Uma"), None), (None, Some("uma@acme.com"))] {
+            let err = store
+                .provision_temporary_ilk(
+                    IlkProvisionRequest {
+                        id_type: EMAIL_TYPE.to_string(),
+                        identifier: "uma@acme.com".to_string(),
+                        tenant_id: Some(LC_TENANT.to_string()),
+                        ilk_type: Some("human".to_string()),
+                        scope: Some(INSTALLATION_SCOPE.to_string()),
+                        phone: None,
+                        name: name.map(str::to_string),
+                        proven: proven.map(|email: &str| ProvenIdentifier {
+                            id_type: EMAIL_TYPE.to_string(),
+                            identifier: email.to_string(),
+                        }),
+                    },
+                    Some(TEST_CLOUD_RELAY),
+                    TEST_CLOUD_RELAY,
+                )
+                .expect_err("a signup brings neither");
+            assert_eq!(ed_refusal(err).0, "INVALID_REQUEST");
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.identifier_lookup, lookup);
+        assert_eq!(
+            store.who_writes("slack", "T0ACME/U0ANA", LC_TENANT),
+            Ok(None)
+        );
+        assert!(store.ilks.contains_key(&ana));
+    }
+
+    /// ILK_PROVISION reads `name` and `proven`, and still takes nothing it does not know.
+    #[test]
+    fn the_provision_request_reads_a_name_and_what_was_proven() {
+        let req: IlkProvisionRequest = serde_json::from_value(json!({
+            "type": "slack",
+            "identifier": "T0ACME/U0ANA",
+            "tenant_id": LC_TENANT,
+            "ilk_type": "human",
+            "name": "Ana P.",
+            "proven": {"type": "email", "identifier": "ana@acme.com"},
+        }))
+        .expect("the request");
+        assert_eq!(req.name.as_deref(), Some("Ana P."));
+        let proven = req.proven.expect("proven");
+        assert_eq!(
+            (proven.id_type.as_str(), proven.identifier.as_str()),
+            ("email", "ana@acme.com")
+        );
+        let plain: IlkProvisionRequest = serde_json::from_value(json!({
+            "type": "email", "identifier": "ana@acme.com", "tenant_id": LC_TENANT,
+        }))
+        .expect("a request with neither");
+        assert!(plain.name.is_none() && plain.proven.is_none());
+        for extra in [
+            json!({"type": "slack", "identifier": "T/U", "names": "Ana"}),
+            json!({"type": "slack", "identifier": "T/U",
+                   "proven": {"type": "email", "identifier": "a@b.co", "scope": "installation"}}),
+        ] {
+            assert!(serde_json::from_value::<IlkProvisionRequest>(extra).is_err());
         }
     }
 }

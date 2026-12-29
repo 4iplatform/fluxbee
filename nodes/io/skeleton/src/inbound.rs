@@ -600,7 +600,9 @@ impl Inbound {
     /// Fluxbee Cloud account's verified email), else the one this IO's tenant knows the writer as.
     /// SY.identity's provision follows the same rule, and makes a temporary ILK in the tenant when
     /// nobody holds the identifier. The identifier is the writer's address as the channel gave it,
-    /// and its type is the channel's.
+    /// and its type is the channel's. The provision carries the name the message shows, which the
+    /// temporary ILK is born with, and what the channel proved of the writer (`Writer::proven`),
+    /// by which SY.identity finds someone it knows already.
     async fn writer_ilk(
         &self,
         writer: &Writer,
@@ -623,7 +625,7 @@ impl Inbound {
                 return Ok(ilk.clone());
             }
         }
-        let payload = provision_payload(&self.channel, address, &self.tenant, writer.agent);
+        let payload = provision_payload(&self.channel, writer, &self.tenant);
         let answer = self
             .dispatcher
             .send_system_rpc(SystemRpcRequest {
@@ -1333,15 +1335,23 @@ fn add_channel_payload(ilk: &str, ich_id: &str, channel: &str, identifier: Optio
 }
 
 /// `ILK_PROVISION`'s payload (docs/ich-and-identifiers-v1.md §11.1): who wrote, by the medium's type
-/// and the identifier the medium gives, for this IO's tenant. No channel is in it: a writer has
-/// none.
-fn provision_payload(channel: &str, identifier: &str, tenant: &str, agent: bool) -> Value {
-    json!({
+/// and the identifier the medium gives, for this IO's tenant; the name its message shows
+/// (`shown_name`), when there is one; and what the channel proved of the writer, when it proved
+/// something. No channel is in it: a writer has none.
+fn provision_payload(channel: &str, writer: &Writer, tenant: &str) -> Value {
+    let mut payload = json!({
         "type": channel,
-        "identifier": identifier,
+        "identifier": writer.address.trim(),
         "tenant_id": tenant,
-        "ilk_type": if agent { "agent" } else { "human" },
-    })
+        "ilk_type": if writer.agent { "agent" } else { "human" },
+    });
+    if let Some(name) = shown_name(writer) {
+        payload["name"] = json!(name);
+    }
+    if let Some(proven) = &writer.proven {
+        payload["proven"] = json!({"type": proven.kind, "identifier": proven.identifier});
+    }
+    payload
 }
 
 #[cfg(test)]
@@ -1365,13 +1375,57 @@ mod tests {
     #[test]
     fn a_writer_is_provisioned_by_the_mediums_type_and_identifier() {
         assert_eq!(
-            provision_payload("slack", "T0123/U0456", "tnt:1", false),
+            provision_payload("slack", &Writer::person(" T0123/U0456 "), "tnt:1"),
             json!({"type": "slack", "identifier": "T0123/U0456", "tenant_id": "tnt:1",
                    "ilk_type": "human"})
         );
-        let agent = provision_payload("email", "bot@lab.test", "tnt:1", true);
+        let agent = provision_payload("slack", &Writer::agent("T0123/B0456"), "tnt:1");
         assert_eq!(agent["ilk_type"], "agent");
         assert!(agent.get("ich_id").is_none(), "a writer has no channel");
+        assert!(agent.get("name").is_none() && agent.get("proven").is_none());
+    }
+
+    /// The provision carries the name the message shows, so the temporary ILK is born with it: the
+    /// channel's, else what a mail with no name shows.
+    #[test]
+    fn a_provision_carries_the_name_the_message_shows() {
+        let named = Writer::person("T0123/U0456").named(" Ana López ");
+        assert_eq!(
+            provision_payload("slack", &named, "tnt:1")["name"],
+            "Ana López"
+        );
+        let mail = Writer::person("ana.lopez@lab.test");
+        assert_eq!(
+            provision_payload("email", &mail, "tnt:1")["name"],
+            "ana.lopez"
+        );
+        for writer in [&named, &mail] {
+            let channel = if writer.address.contains('@') {
+                "email"
+            } else {
+                "slack"
+            };
+            assert_eq!(
+                provision_payload(channel, writer, "tnt:1")["name"].as_str(),
+                shown_name(writer).as_deref(),
+                "identity keeps the name the message shows"
+            );
+        }
+    }
+
+    /// What the channel proved of the writer goes as it gave it, by its type; a writer of whom
+    /// nothing was proven carries none.
+    #[test]
+    fn a_provision_carries_what_the_channel_proved() {
+        let ana = Writer::person("T0123/U0456")
+            .named("Ana")
+            .proven("email", "Ana@lab.test");
+        assert_eq!(
+            provision_payload("slack", &ana, "tnt:1"),
+            json!({"type": "slack", "identifier": "T0123/U0456", "tenant_id": "tnt:1",
+                   "ilk_type": "human", "name": "Ana",
+                   "proven": {"type": "email", "identifier": "Ana@lab.test"}})
+        );
     }
 
     #[test]

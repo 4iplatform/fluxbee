@@ -2318,7 +2318,7 @@ Write to someone new for a case: open a conversation with them and send your mes
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.
-  - `to` is a name or an address: a name finds the case's people, else people registered with one. An unregistered address goes only if written in the message you answer.
+  - `to` is a name or an address: a name finds the case's people, else people known by one. An unregistered address goes only if written in the message you answer.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
   - It goes through your own connection for that channel: today, your mailbox.
   - `forward` only when the writer of the message you answer asks for it.
@@ -2333,7 +2333,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `no_mailbox`: You have no connection of your own that writes first: tell whoever asked.
   - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there.
   - `several_people`: Several people have the name in `to`: the message names up to 5, each with their place in the legal entity when they hold one. Write `to` with the whole name of the one you mean, or with their address as you read it in a message, or ask which one.
-  - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
+  - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people known by one), or `to` is no address one writes to, yours among them.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
   - `in_conversation`: The case named already has a conversation by mail with `to`: nothing was sent. case_tell writes to them there.
   - `this_conversation`: `to` is this conversation's person, by mail, in the case named: nothing was sent. Your answer goes to them: write it there.

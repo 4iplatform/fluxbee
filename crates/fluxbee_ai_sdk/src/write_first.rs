@@ -13,14 +13,19 @@
 //! - **Who `to` is** (§2.2), never the ED itself: an address, which the mailbox looks up, and
 //!   registers when nobody holds it only if it is written in the message of the turn as the IO
 //!   wrote it; or a name, each of whose words starts a word of a person's name, among the people
-//!   of the ED's tenant.
+//!   of the ED's tenant. A registered person's name is theirs: someone nobody registered yet,
+//!   whom identity knows by the name their medium showed, is found by it only when no registered
+//!   person bears it.
 //! - **The open** (§2.3): `CONVERSATION_OPEN` to the mailbox, naming the address `to` is, so the
 //!   mail goes to the one written, or the person a name found, waited for up to `OPEN_WAIT`. Its
 //!   answer is the conversation the case keeps, with the person's ILK.
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{IdentityDirectory, IdentityIlkOption};
+use fluxbee_sdk::identity::{
+    IdentityDirectory, IdentityIlkOption, REGISTRATION_STATUS_REGISTERING,
+    REGISTRATION_STATUS_TEMPORARY,
+};
 use fluxbee_sdk::{RouterDispatcher, SystemRpcRequest};
 use serde_json::{json, Value};
 
@@ -300,16 +305,28 @@ fn written_in(text: &str, address: &str) -> bool {
     })
 }
 
-/// A person a name may be: their ILK and their name.
+/// A person a name may be: their ILK, their name, and whether nobody registered them yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Named {
     ilk: String,
     name: String,
+    contact: bool,
+}
+
+/// Whether nobody registered the person yet: identity knows them by the name their medium showed,
+/// which they did not confirm (docs/io/io-slack-v1.md §9).
+fn is_contact(ilk: &IdentityIlkOption) -> bool {
+    let status = ilk.registration_status.trim();
+    status == REGISTRATION_STATUS_TEMPORARY || status == REGISTRATION_STATUS_REGISTERING
 }
 
 /// `to`, a name: the one person of `tenant` it names (§2.2). Whether the mailbox reaches them is
 /// its node's to say, at the open. Several are told apart by what identity knows of each
 /// (`known`), never by an address read in identity (docs/ich-and-identifiers-v1.md §7.1).
+///
+/// A registered person's name is theirs: when one bears the name, the people nobody registered
+/// yet are left out, so a stranger who shows a registered person's name never stands between the
+/// ED and that person. With no registered person of the name, they are found by it.
 fn by_name(
     directory: &IdentityDirectory,
     ed: &str,
@@ -336,16 +353,20 @@ fn by_name(
             people.push(Named {
                 ilk: ilk.ilk_id.clone(),
                 name,
+                contact: is_contact(ilk),
             });
         }
+    }
+    if people.iter().any(|named| !named.contact) {
+        people.retain(|named| !named.contact);
     }
     people.sort_by(|a, b| (words_of(&a.name), &a.ilk).cmp(&(words_of(&b.name), &b.ilk)));
     match people.as_slice() {
         [] => Err(refused(
             NO_SUCH_PERSON,
             format!(
-                "nobody of your tenant is named {to:?}: a name finds only people registered with \
-                 one. If you read their address in a message, write it in `to`; else ask whoever \
+                "nobody of your tenant is named {to:?}: a name finds only people known by one. \
+                 If you read their address in a message, write it in `to`; else ask whoever \
                  asked for it"
             ),
         )),
@@ -683,6 +704,68 @@ mod tests {
                 .unwrap_err()
                 .code,
             NO_SUCH_PERSON
+        );
+    }
+
+    /// Someone nobody registered yet is known by the name their medium showed: a name finds
+    /// them when no registered person bears it, and several of them are told apart as registered
+    /// people are. A registered person's name is theirs: a stranger who shows it is left out, so
+    /// the name still reaches the person, and never answers "several" for good.
+    #[test]
+    fn a_registered_persons_name_wins_over_a_contacts() {
+        let contact = |ilk: &str, name: &str, status: &str| -> IdentityIlkOption {
+            let mut one = person(ilk, TENANT, name, false);
+            one.registration_status = status.to_string();
+            one
+        };
+        let mut people = directory();
+        people
+            .ilks
+            .push(contact("ilk:pedro-c", "Pedro Ruiz", "temporary"));
+        people
+            .ilks
+            .push(contact("ilk:nora-c", "Nora Imprenta", "registering"));
+        people
+            .ilks
+            .push(contact("ilk:ana-c", "Ana López", "temporary"));
+        let find = |people: &IdentityDirectory, to: &str| {
+            resolve_to(people, ED, &mailbox(), to, None, known)
+        };
+        for (to, ilk) in [("pedro", "ilk:pedro-c"), ("nora imp", "ilk:nora-c")] {
+            let found = find(&people, to).expect("a contact, by the name their medium showed");
+            assert_eq!(found.person.as_deref(), Some(ilk), "{to}");
+            assert_eq!(found.open_payload(), json!({ "person_ilk": ilk }));
+        }
+        // Ana López is registered: the stranger who shows her name is not found by it.
+        assert_eq!(
+            find(&people, "ana lopez")
+                .expect("the registered Ana")
+                .person
+                .as_deref(),
+            Some("ilk:ana")
+        );
+        let several = find(&people, "Ana").unwrap_err();
+        assert_eq!(several.code, SEVERAL_PEOPLE);
+        assert!(
+            several.message.contains("2 people are named \"Ana\""),
+            "{}",
+            several.message
+        );
+        // Two contacts of one name, and no registered person of it: several, as anyone.
+        people
+            .ilks
+            .push(contact("ilk:pedro-d", "Pedro Ruiz", "temporary"));
+        assert_eq!(find(&people, "pedro").unwrap_err().code, SEVERAL_PEOPLE);
+        // Once one of them registers, the name is theirs.
+        people
+            .ilks
+            .iter_mut()
+            .find(|one| one.ilk_id == "ilk:pedro-d")
+            .expect("Pedro")
+            .registration_status = "complete".to_string();
+        assert_eq!(
+            find(&people, "pedro").expect("Pedro").person.as_deref(),
+            Some("ilk:pedro-d")
         );
     }
 

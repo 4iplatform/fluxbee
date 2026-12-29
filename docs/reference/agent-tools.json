@@ -2210,7 +2210,7 @@
       "when_to_use": "When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, open or closed, use case_tell.",
       "limits": [
         "`text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.",
-        "`to` is a name or an address: a name finds the case's people, else people registered with one. An unregistered address goes only if written in the message you answer.",
+        "`to` is a name or an address: a name finds the case's people, else people known by one. An unregistered address goes only if written in the message you answer.",
         "`case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.",
         "It goes through your own connection for that channel: today, your mailbox.",
         "`forward` only when the writer of the message you answer asks for it."
@@ -2329,7 +2329,7 @@
         },
         {
           "code": "no_such_person",
-          "meaning": "Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them."
+          "meaning": "Nobody you can write to has the name in `to` (a name finds only people known by one), or `to` is no address one writes to, yours among them."
         },
         {
           "code": "not_opened",

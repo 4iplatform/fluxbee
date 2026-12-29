@@ -955,3 +955,31 @@ user is written on that ILK. Nobody holds it: a temporary born with the name, th
 - **Part 1 as it is built:** details 1, 2 (with this rule), 4, 5 and 6. Detail 3 is gone: no note, and no change
   of the registration.
 
+**Part 1 as built (branch `coa/slack2-who-writes`).** No message's shape changed, and nothing of
+identity's shared memory.
+
+- **SY.identity** (`provision_temporary_ilk`): `ILK_PROVISION` takes `name` and
+  `proven: {type, identifier}` ([identity](../reference/identity.md) §2.6).
+  - A temporary ILK is born with `name` as its `identification.display_name`, cleaned and never
+    refused (`channel_shown_name`). A hit writes nothing.
+  - `proven` is an `email`, read only when nobody holds the request's identifier. Who a mail from
+    it would be (`who_writes`) is who writes, when that is a person: the request's identifier is
+    written on their ILK in the request's tenant's scope. Nobody: the temporary ILK is born with
+    both. An ED's or a program's: a stranger, born with the identifier alone. A marked ILK keeps
+    it: `ILK_DELETED`.
+  - Who gives it (`checked_proven_email`): an IO charged to the request's tenant, found by its
+    router-stamped name, for a person who writes by a medium that is not mail. Before this, any
+    IO could provision in any tenant; that stays for a plain provision, which only ever makes a
+    stranger.
+  - A change of an ILK that existed goes by the path a new temporary goes: persisted, replicated,
+    and written in the shared memory by the incremental path.
+- **The IO skeleton:** `Writer::proven(kind, identifier)` carries what the channel proved, and
+  the provision carries it with the name the message shows (`shown_name`), the same for every IO.
+  A mail with no name is born with the part of its address before the `@`, as its message shows.
+- **The ED's software** (`write_first::by_name`): a registered person's name wins over a
+  contact's. `case_write`'s card says "people known by one" where it said "people registered with
+  one"; the catalog's two files follow.
+- **Not in part 1:** Slack's three conditions on the email (confirmed, a full member, the
+  workspace's own team) are the node's, part 3. Until the node gives `proven`, nothing reaches
+  that path in a running hive.
+

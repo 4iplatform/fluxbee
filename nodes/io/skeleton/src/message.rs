@@ -40,6 +40,19 @@ pub struct Writer {
     pub name: Option<String>,
     /// An agent (a program) rather than a person.
     pub agent: bool,
+    /// One more identifier of theirs, which the channel proved.
+    pub proven: Option<Proven>,
+}
+
+/// One more identifier of a writer, which their channel proved and answers for: the email Slack
+/// confirmed for a member of its workspace. SY.identity takes it as writing from it, the first time
+/// it meets the writer (docs/io/io-slack-v1.md §9): who a mail from it would be is who writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proven {
+    /// Its type, as SY.identity names a medium: `email`.
+    pub kind: String,
+    /// The identifier, as the channel gives it.
+    pub identifier: String,
 }
 
 impl Writer {
@@ -49,6 +62,7 @@ impl Writer {
             address: address.to_string(),
             name: None,
             agent: false,
+            proven: None,
         }
     }
 
@@ -58,12 +72,23 @@ impl Writer {
             address: address.to_string(),
             name: None,
             agent: true,
+            proven: None,
         }
     }
 
     /// The name the channel gives.
     pub fn named(mut self, name: &str) -> Self {
         self.name = Some(name.to_string());
+        self
+    }
+
+    /// One more identifier of theirs that the channel proved, by its type (`email`). Only what the
+    /// channel itself answers for: never what the writer typed.
+    pub fn proven(mut self, kind: &str, identifier: &str) -> Self {
+        self.proven = Some(Proven {
+            kind: kind.to_string(),
+            identifier: identifier.to_string(),
+        });
         self
     }
 }
