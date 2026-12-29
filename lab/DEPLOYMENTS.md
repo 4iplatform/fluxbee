@@ -22,7 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.233** | 2026-12-28 | `f93b8836` | motherbee + spokes (core): A-558, A-560 and A-559's first cut: the blob on a shared store (an NFS mount at the blob's root, set by `set_installation_blob_store` through Archi; the default stays `replicated`, Syncthing), one number (600) for the `fluxbee` user on every hive made from now on, and on a shared store the workers' dist copied through the share with each hive running from its own disk; the notice of the old hive.yaml keys is gone (the keys are ignored until the lab's removal script runs); `/versions` shows `blob_store` | ✅ live since 23:57Z of 2026-12-28 (20:57 ART); smoke 24/24, the standing EDs 9/9 and their files; 8.x still on the `replicated` store: the shared store is NOT turned on and has no gate yet (the keys' removal, the renumbering to 600, the share and Archi's action wait for the operator) | snapshots `pre-0-1-233` (each machine at 0.1.232), or `apt install fluxbee=0.1.232` + the installation's update |
+| **0.1.233** | 2026-12-28 | `f93b8836` | motherbee + spokes (core): A-558, A-560 and A-559's first cut: the blob on a shared store (an NFS mount at the blob's root, set by `set_installation_blob_store` through Archi; the default stays `replicated`, Syncthing), one number (600) for the `fluxbee` user on every hive made from now on, and on a shared store the workers' dist copied through the share with each hive running from its own disk; the notice of the old hive.yaml keys is gone (the keys are ignored until the lab's removal script runs); `/versions` shows `blob_store` | ✅ live since 23:57Z of 2026-12-28 (20:57 ART); smoke 24/24, the standing EDs 9/9 and their files; 8.x's store `shared` since 14:02Z of 2026-12-29 (the keys removed, the hives at 600, the share mounted on VMs 100 and 101; the switch by SY.admin's HTTP, Archi's action not run); its short test passed (dist whole on both, the files, smoke 24/24, a publish on worker1's disk within 20 s, a page from outside 200) | the store back to `replicated` first, then `apt install fluxbee=0.1.232` + the installation's update (the snapshots `pre-0-1-233` were deleted on 2026-12-29 for the disks' move) |
 | **0.1.232** | 2026-12-27 | `6dbbea40` | motherbee + spokes (core): A-553, a fixed text of every AI node: the alarm tool's card (`task_add`) says what an alarm is not for (to ask again what was already refused none is set: the result goes back to whom the case is for, as a result and not a question to them, and the case closes); what to write in `what` and the date's format are said by their inputs alone, to fit the card's 1024 characters | ✅ live since 00:22Z of 2026-12-28 (21:22 ART of the 27th); smoke 24/24, the standing EDs 9/9 and their files; gate (`a553_gate.py`, 00:27Z to 00:53Z): A-553 MET by the ED with no position (2 of 2: it tells its person, no alarm to insist) and NOT MET by the ED in a position with a boss (2 of 2: no word to its person; an alarm to insist, or the matter up to its boss), to talk; A-555 seen twice more | snapshots `pre-0-1-232` (each machine at 0.1.231), or `apt install fluxbee=0.1.231` + the installation's update |
 | **0.1.231** | 2026-12-27 | `83ab9a85` | motherbee + spokes (core): A-554, A-553, A-552, A-551, fixed texts of every AI node: an ED with a boss reads that what falls in its responsibilities and within their limits it decides alone; `case_close`'s card says that a case that cannot be done as it was asked ends too, after telling whom it is for; on a turn that answers a person, `case_write` and `case_tell` say whom the turn's answer goes to; an ED with no position takes what passes its limits to whoever is at the top of the structure, and in a tenant with no legal entity it decides (no text ends in "you cannot decide it") | ✅ live since 19:47Z; smoke 24/24, the standing EDs 9/9 and their files; gate (`a554_gate.py`, 19:53Z to 22:18Z): A-551 and A-552 met, A-554's limits met; A-554's clash NOT met (4 of 4) and A-553 NOT met (2 of 2), both to talk; A-555 and A-556 found | snapshots `pre-0-1-231` (each machine at 0.1.230), or `apt install fluxbee=0.1.230` + the installation's update |
 | **0.1.230** | 2026-12-24 | `b4bf6417` | motherbee + spokes (core): A-550: the fuse between EDs of one legal entity (20 messages per matter) stops cutting on its three paths; each ED's count of a matter's messages is kept with the time of the first (cases file shape 4: `between_eds_count` new, `case_fuse` dropped, nothing migrated) and is a fact its model reads, in one paragraph with the conversation's pace and who writes, with no word of what to do; an ED's place says that a matter it cannot move goes up to its boss, that stopping an exchange closes nothing, and with nobody filled above that it decides | ✅ live since 18:46Z; smoke 24/24, the standing EDs 9/9 and their files; the gate (60 PASS, 0 FAIL, after two runs of its first scenario that the test's own premise stopped): two EDs exchanged 24 messages on one matter and the 21st and 23rd went; a matter neither could move went up to their boss 75 to 124 s after its start in four runs (one over a vacant position, one with the boss silent 49 min); A-549's gate again, no loop near the brake; to talk: A-552, A-553 | snapshots `pre-0-1-230` (each machine at 0.1.229), or `apt install fluxbee=0.1.229` + the installation's update |
@@ -244,7 +244,7 @@
 
 ---
 
-## 0.1.233 — A-558, A-560, A-559's first cut: the blob and the workers' dist on a shared store (code; 8.x still replicated)
+## 0.1.233 — A-558, A-560, A-559's first cut: the blob and the workers' dist on a shared store (8.x's store `shared` since 2026-12-29)
 
 - **Date:** 2026-12-28 (23:51Z; 20:51 ART) · **Previous version:** 0.1.232 · **Commit:** `f93b8836` (branch
   `coa/a558-blob-shared-store`, rebased and joined by fast-forward; its code is the CI-green `325c69ac`'s).
@@ -293,16 +293,28 @@
   sent during the deploy (23:55:08Z) answered once each; a new mail answered in 7.8 s and 16.1 s; the PDF and
   the sheet attached (00:03Z of the 29th).
 - **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (00:01:53Z to 00:02:41Z of the 29th).
-- **The gate:** none yet. The shared store's short test (a package published on the motherbee on worker1's
-  own disk within a look, an attachment written on the worker read on the motherbee, `blob_store.dist` whole
-  on both) runs after the store is turned on.
-- **Open after it, each on the operator's word:** `a558_hive_keys.sh remove` on the four hives (its show
-  output read 23:36Z: 64, 21, 15 and 14 lines would go); `a560_fluxbee_uid.sh apply` on the four hives; the
-  NAS folder `fluxbee-8x-store` (theirs) and `a558_mount_share.sh` on VMs 100 and 101;
-  `set_installation_blob_store shared` by Archi. And the disks' move to `local-lvm` (theirs), which needs
-  each VM stopped and its snapshot `pre-0-1-233` deleted first.
-- **Rollback:** snapshots `pre-0-1-233` (each machine at 0.1.232), or `apt install fluxbee=0.1.232` + the
-  installation's update.
+- **The store turned on, 2026-12-29:** the old hive.yaml keys removed and `fluxbee` renumbered to 600 on the
+  four hives (00:22Z to 00:26Z); the hive VMs' and the build box's system disks moved to the servers'
+  `local-lvm` (B-30; their old disks on the NAS as `unused0`, no snapshot `pre-0-1-233` left); the operator's
+  NAS folder `fluxbee-8x-store` mounted on VMs 100 and 101 (`a558_mount_share.sh`: clear, seed, mount, late; 229
+  files); `PUT /installation/blob-store {"store":"shared","expected_version":7}` at 14:02:18Z: version 8, the
+  four hives `ok`. By SY.admin's HTTP from the lab tool: **Archi's `set_installation_blob_store` has not been
+  run on 8.x.**
+- **The gate (the shared store's short test, 14:03Z to 14:24Z), passed:** `blob_store.dist` whole on both (the
+  motherbee gives 51 files in five trees, worker1 takes the same five hashes); `standing_ed.py files` PASS in
+  17.6 s (the PDF and the sheet written on worker1, the same two files read from the motherbee); `r220_gate.py
+  nodes stopped records` 24 PASS; a throwaway runtime version published on the motherbee on worker1's tree at
+  the next read (≤ 20 s), its removal too (its files off worker1's disk at the next retention pass, under two
+  minutes); `page_gate.py` 5 PASS (a page asked of Pedro Prueba answers from outside, 200); `ops health` zero on
+  the four. **Not run:** a hive's start with the share absent, a NAS silence under the mount, Archi's action.
+- **Open after it:** to confirm with the operator, A-558's two rules (the write rule over a hand edit, §6's way
+  out by hand); the six old disks on the NAS, deleted on their word; A-559's next cut (no Syncthing anywhere),
+  its own talk.
+- **Rollback:** of the version, `apt install fluxbee=0.1.232` + the installation's update (the snapshots
+  `pre-0-1-233` were deleted on 2026-12-29 for the disks' move); 0.1.232 knows no shared store, so the store
+  goes back first. Of the store: `set_installation_blob_store replicated` after the share is unmounted on VMs
+  100 and 101 (not run on 8.x; each hive's own disk still holds, under the mount point, its blob as it was at
+  the seed of 2026-12-29 13:59Z: what was written since is on the share alone and is copied back first).
 
 ---
 

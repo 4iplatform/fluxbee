@@ -924,6 +924,19 @@ no answer. When it does not answer, read the link before anything else: the serv
 Proxmox's `active` flag of a network card is its administrative state, never its link. A lost link came
 back with the operator's `ethtool -r <card>` in the server's shell (a renegotiation; theirs to run).
 
+**8.x's blob is on a shared store since 2026-12-29 (FINDINGS A-558, A-559).** The NAS export
+`192.168.8.251:/mnt/array1/fluxbee-8x-store` is mounted at `/var/lib/fluxbee/blob` on the motherbee and worker1
+(VMs 100 and 101) by a line in each one's `/etc/fstab`: `<export> /var/lib/fluxbee/blob nfs
+rw,hard,bg,vers=3,nolock,proto=tcp,noatime,_netdev 0 0` (`nfs-common` installed, `rpcbind` off and masked). The
+installation file says `"blob": {"store": "shared", "source": "<export>"}`; `GET /hives/<hive>/versions` shows
+each hive's `blob_store` (its mount, its store, and `dist`: the motherbee gives its dist trees through the
+share, a worker takes them to its own disk and runs from there). With the store `shared` a hive does not start
+without its mount (the orchestrator waits and says `blob_store_absent`); a NAS that is mounted and silent makes
+what reads the blob wait (`hard`), the system disks go on. A new hive that keeps the blob needs that fstab line
+and `fluxbee` at 600 before it joins. What a node writes into `active` is root's (`640 0:0`); Syncthing still
+carries the ingress's and the egress's dist and `blob/public`. A check after anything that touches it: the two
+hives' `blob_store.dist` hashes equal, `standing_ed.py files`, `page_gate.py`.
+
 **The hive VMs' system disks are on the server's `local-lvm` (since 2026-12-29, FINDINGS B-30);
 large data stays on the NAS.** Moving a VM's disks off the NAS, the way it was done for VMs 100 to
 103: delete its snapshot while the VM runs (`pve.py delsnapshot`), shut it down cleanly (`pve.py

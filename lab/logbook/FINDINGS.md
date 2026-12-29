@@ -135,14 +135,13 @@ no change required
   declined and back to `temporary`; a mail to another ED cancelling by code), and Cloud's
   `register_human` as before. Covered by tests alone: `PERSON_REQUIRED`, the lost question, the
   frontdesk with no case, two EDs asking for one person.
-- A-559 🟡 TO TALK with the operator (asked 2026-12-28: "revisa que significa mudar todo lo compartido a NFS, porque la
-  idea es prescindir del syncthing ... mudar todas las carpetas al mismo metodo no solo el blob"). **All of dist on a
-  shared store, Syncthing off:** reviewed in the code; a different size and a different dependency than the blob alone
-  (the nodes' programs run from `dist/runtimes`). Nothing decided or built.
-- A-558 🟡 IN PROGRESS, stages 1 and 2 written on `coa/a558-blob-shared-store`, CI green on its head `e2325a1c`; not installed, not gated: the release and its gate are next, on the operator's word (asked 2026-12-28: "para el blob revisemos eso porque la idea es que quede
-  funcionando ... quisiera dejar eso listo antes de pasar al IO.slack"). **The blob on a shared store (an NFS mount)
-  in Syncthing's place:** reviewed in the code; a small change in one binary (the orchestrator) plus what the infra
-  must give (the mount); the first decision put: where the mode is chosen. Nothing built.
+- A-559 🟠 IN PROGRESS: the first cut (a worker's dist copied through the share to its own disk) LIVE in 0.1.233
+  and running on 8.x's shared store since 2026-12-29 14:02Z (a publish on the motherbee on worker1's disk within
+  20 s). **All of dist on a shared store, Syncthing off:** the next cut (no Syncthing anywhere; what the DMZ's
+  ingress mounts is the operator's to decide) is its own talk.
+- A-558 ✅ RESOLVED in 0.1.233; 8.x's store is `shared` since 2026-12-29 14:02Z and its short test passed. **The
+  blob on a shared store (an NFS mount) in Syncthing's place.** To confirm with the operator: the write rule
+  over a hand edit, §6's way out by hand. Not run on 8.x: Archi's action, a start with the share absent.
 - A-557 🟡 PARKED, the operator's to open (named 2026-12-28). **The general review of hierarchies,
   responsibilities and capabilities (the operating practices).** How an ED decides, escalates and hands a
   matter on is settled by fixed rules and general mechanisms, not by one more test or one more sentence: the
@@ -1425,7 +1424,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-560 🟡 IN PROGRESS: way (a) decided by the operator 2026-12-28 (one fixed number); its code LIVE in 0.1.233 (2026-12-28 23:57Z); 8.x's four hives renumbered to 600 on 2026-12-29 (00:22Z to 00:26Z, the lab's one-time step, on the operator's word); its refusal not seen live yet (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
+### A-560 ✅ RESOLVED in 0.1.233 (LIVE 2026-12-28 23:57Z): way (a), one fixed number (600); 8.x's four hives renumbered on 2026-12-29 (the lab's one-time step) and on the shared store since 14:02Z; its refusal covered by its tests alone, not seen live (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
   uid 110 gid 114 on the motherbee and uid 999 gid 988 on worker1 (and on egress1).
@@ -1457,8 +1456,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   one-time lab step at the deploy (shown to the operator first).
 - **A-558's gate cannot pass before this is settled:** its core step (written on the worker, read
   on the motherbee) fails on the owner.
+- **2026-12-29, on 8.x's shared store:** both hives' `fluxbee` is 600:600 and `set_installation_blob_store`'s
+  check passed on it. What the nodes write into `active` is root's (`640 0:0`: the SDK gives a blob to
+  `active`'s owner, root on the share) and every Fluxbee program runs as root, so the number matters to
+  Syncthing's folders alone (`public`, `750 600:600`). `409 BLOB_STORE_USER_DIFFERS` was not seen live: no hive
+  holds another number.
 
-### A-559 🟠 IN PROGRESS: the first cut (the workers' dist by the share) LIVE in 0.1.233 as code, never run on a shared store yet [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
+### A-559 🟠 IN PROGRESS: the first cut (the workers' dist by the share) LIVE in 0.1.233 and running on 8.x's shared store since 2026-12-29 14:02Z; the next cut (no Syncthing anywhere) is its own talk [the orchestrator: dist's distribution, Syncthing] — All of dist on a shared store, Syncthing off: what it means
 
 - **Asked (the operator, 2026-12-28):** "revisa que significa mudar todo lo compartido a NFS, porque la idea es
   prescindir del syncthing, ej en esta infra funcionaria mucho mejor con NFS (si no se colgara, pero eso lo
@@ -1523,8 +1527,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   (a read-only export of `public` and its dist alone, or another way in) is the point to put to the operator.
 - **The operator on that point (read 2026-12-28 23:47Z):** the DMZ could be compromised; see how the change goes as
   it stands and decide after. The ingress stays on Syncthing until that talk.
+- **The first cut on 8.x's shared store (2026-12-29, logbook):** at the switch the motherbee gave 51 files in
+  five trees and worker1 took the same five hashes; a throwaway runtime version published on the motherbee was
+  on worker1's `runtimes` tree at the next read (≤ 20 s), its removal too; the removed version's files left
+  worker1's own disk at its next retention pass (under two minutes; by design, up to five); a node launched on
+  worker1 from its own copy in 1.74 s. Syncthing still runs on the four hives (the ingress's and the egress's
+  dist and `blob/public`).
+- **Seen for the next cut's talk:** on a shared store the motherbee's Syncthing reads `blob/public` on the NFS
+  mount to send it to the ingress; what a worker writes there reaches the motherbee's Syncthing by its scan
+  alone (no file event crosses NFS clients). Not measured: `public` holds one file of 2026-08-05; an ED's page
+  does not go through it (`page_gate.py` passed on the shared store).
 
-### A-558 🟡 IN PROGRESS: its code LIVE in 0.1.233 (2026-12-28 23:57Z, 8.x on the `replicated` store as before); the old hive.yaml keys removed from 8.x's four hives (2026-12-29 00:22Z); the shared store not turned on, not gated [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
+### A-558 ✅ RESOLVED in 0.1.233 (LIVE 2026-12-28 23:57Z); 8.x's store `shared` since 2026-12-29 14:02Z, its short test passed; to confirm with the operator: the write rule over a hand edit, §6's way out by hand; not run on 8.x: Archi's action, a start with the share absent [the AI SDK's installation module, sy-orchestrator, sy-admin] — The blob on a shared store (an NFS mount) in Syncthing's place
 
 - **Asked (the operator, 2026-12-28):** "respecto de usar NFS o synthing para fluxbee, para el blob revisemos eso
   porque la idea es que quede funcionando.. mira lo que falta y/o problemas y quisiera dejar eso listo antes de pasar
@@ -1659,6 +1673,19 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **CI (2026-12-28):** `5880ca4a` red in `rust-tests` at the Clippy step (one `E0716` in a new sy_admin test, a
   `json!` temporary borrowed by a future); fixed by a new commit, `e2325a1c`; on it `admin-catalog-guard`,
   `posture-guards`, `router-dispatcher-guards` and `rust-tests` (5.9 min) all passed, read at 20:04Z.
+- **Turned on on 8.x, 2026-12-29 14:02:18Z (logbook):** the share `192.168.8.251:/mnt/array1/fluxbee-8x-store`
+  mounted on VMs 100 and 101 by `a558_mount_share.sh` (clear, seed, mount, late: 229 files seeded), then `PUT
+  /installation/blob-store {"store":"shared","expected_version":7}` by SY.admin's HTTP from the lab tool: the
+  installation file at version 8, the four hives `ok`. **Not by Archi:** `set_installation_blob_store` through
+  Archi has not been run on 8.x.
+- **Its short test passed:** `blob_store.dist` whole on both (the motherbee gives, worker1 takes, five equal
+  hashes); `standing_ed.py files` (a PDF and a sheet written and attached on worker1, the same two files and
+  sizes read from the motherbee); the smoke 24 PASS; a publish on the motherbee on worker1's disk within 20 s;
+  `page_gate.py` 5 PASS (a page from outside, 200); health zero. **Not run:** a hive's start with the share
+  absent, a NAS silence under the mount (`hard`: what reads the blob waits), Archi's action. **Still to confirm
+  with the operator:** over a hand edit, the section a write does not change comes from the last recorded
+  version; §6's way out by hand.
+
 ### A-557 🟡 PARKED, the operator's to open [the ED: layer 3's structure, the capabilities, layer 4] — The general review of hierarchies, responsibilities and capabilities (the operating practices)
 
 **Named 2026-12-28 by the operator, at the end of the talk on what the gates of 0.1.230 to 0.1.232 left open.
@@ -16140,7 +16167,7 @@ router reviews.
 - **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
 - **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
-### B-34 🔴 OPEN (found 2026-12-29) [lab: fb-pve0011's local storage] — fb-pve0011's local disk writes at about 2 MB/s
+### B-34 🟡 OPEN, corrected the day it was found (2026-12-29): the disk itself writes 59 MB/s inside the machine [lab: fb-pve0011's local storage] — A disk copy onto fb-pve0011's `local-lvm` ran at about 2 MB/s
 
 - **Seen 2026-12-29**, in VM 110's disk move to `local-lvm` on fb-pve0011 (80 G; my task, sent 04:34Z): 8 h 8 min
   to copy what took 4 min for 60 G on fb-pve0012, and after the 100 % of 12:42:30Z the task did not close.
@@ -16156,6 +16183,12 @@ router reviews.
   state and the disks were not read: no shell of mine there), and how much is left to write.
 - **What it means:** a build box on that disk would be too slow to build. To decide with the operator when
   the task ends: leave VM 110 on its NAS disk, or on fb-pve0012's local disk, or look at the controller first.
+- **Corrected 2026-12-29 13:59Z:** the task ended OK by itself about 13:47Z (65 minutes after its 100 %); VM 110
+  started on the new disk and inside it a direct write of 200 MB ran at 59.0 MB/s, read back at 133.8 MB/s.
+  **The disk is usable for the build box; "a build box on that disk would be too slow" was wrong.** What stays
+  not known: why the copy (`qemu-img convert` from the NAS's qcow2 onto a new thin volume) ran at about 2 MB/s
+  for eight hours with the io wait at 9 to 10 %, and what the task did in its last 65 minutes (the operator's
+  read then: nothing waiting in the page cache). To look at before the next disk move on fb-pve0011, not before.
 
 ### B-33 🔴 OPEN (found 2026-12-29) [lab: fb-pve0012's public card, the routine checks] — The public line's card loses its link, does not get it back by itself, and no routine check sees it
 
@@ -16185,6 +16218,14 @@ router reviews.
   the public door from outside in the routine after a server's start, a machine's move and each deploy
   (HANDBOOK has the command since today); a count of it in `ops health` needs a way to ask from outside the
   lab. (3) the watch of the public door from the Mac runs 24 h from 2026-12-29 12:56Z.
+- **The operator's reads, 2026-12-29 about 14:10Z (logbook):** EEE is `enabled - active` on fb-pve0012's `nic1`
+  alone (its partner offers it); `enabled - inactive`, partner not reported, on fb-pve0012's `nic0` and on
+  fb-pve0011's `nic2` and `nic3`. The one link where EEE works is the one that dropped. The rest of the
+  software's energy saving is the same and off on both servers (no boot parameter, ASPM disabled on the cards,
+  governor `performance`, cards never suspended, no tuning service), but the CPUs' idle states (`intel_idle`).
+  While the link was down `ethtool --show-eee nic1` answered `No data available`; with the link up it answers.
+  Their word: every energy saving out. Given to them: EEE off on `nic1` now, a `post-up` line a card to keep it,
+  the boot line for the idle states and the PCIe policy at a restart with the BIOS's profile.
 
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
@@ -16559,6 +16600,11 @@ router reviews.
   and VM 110's configuration still names the disk on the NAS. Nothing cancelled. Not known: whether the copy
   waits on the NAS (fb-pve0011's kernel log would tell) or on its own end. The operator's to decide.
   Answered 13:45Z: its own end, fb-pve0011's local disk (B-34).
+- **2026-12-29 14:05Z, what depends on the NAS now:** VM 110's disk is on fb-pve0011's `local-lvm` (the six old
+  disks stay on the NAS as `unused0`, deleted on the operator's word). On the NAS: Cloud's VMs 300 and 301, the
+  template, and 8.x's shared blob store (its own export, mounted `hard` by VMs 100 and 101: on a NAS silence
+  what reads the blob waits and the hives' system disks go on). No NFS `not responding` on either server since
+  its last start.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
