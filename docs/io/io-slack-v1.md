@@ -854,3 +854,25 @@ primer mensaje, sigamos"*):
 - Read in the code: the lookup of who writes answers the person's tenant and registration status
   (`IdentityIlkOption`, crates/fluxbee_sdk/src/identity.rs), so the rule needs nothing new to be read.
 
+**Point 3, a temporary ILK's name. Decided 2026-12-29** (*"coincido"*):
+
+- SY.identity keeps the name the channel shows, written once when the temporary ILK is born, for every IO, the
+  mail's too. An IO never writes it again. The registration replaces it with the name the person confirms at the
+  frontdesk. It is what the operator said on 2026-12-14 of the temporary record (*"no el puesto pero si emial
+  nombre"*), and it closes the ICH doc's §12 on it.
+- **The operator's reading, with it:** *"canal (ICH) y nombre quedan en identity.. si, y si quedan para
+  siempre, es una forma de conectar canales probados al ilk, una vez conectado no se cambia.. o esa es la idea
+  por ahora"*. In the model's words (2026-12-19) what stays on a person's ILK is their identifier, a Slack user
+  or an email; the ICH is the ED's own connection.
+- **Read in the code for it:** nothing takes off a person an identifier an IO wrote. It moves when two records
+  of one person are joined, and goes with the person's tenant; the operator's edit changes a registered
+  person's name, phones and other emails alone. So a Slack user written on the wrong person is mended only by
+  deleting that person: FINDINGS A-561, left as it is for now on the operator's words above.
+- **Slack's email is asked once:** at the first message of a Slack user identity does not hold. From then on
+  the person is found by their Slack user, and a change of their email in Slack changes nothing here.
+- What travels in a message does not change: `sender.name` stays the name the medium showed with that message
+  (the ICH doc's §6.1). With the name in identity a temporary person is found by name, by an ED that writes
+  first and by the operator.
+
+With points 1 to 3, who writes is closed for stage 2.
+

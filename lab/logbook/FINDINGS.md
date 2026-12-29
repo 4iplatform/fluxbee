@@ -1424,6 +1424,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-561 🔵 [SY.identity] noted, left as it is for now on the operator's word (found 2026-12-29, the Slack IO's stage 2 talk; read in the code, nothing ran) — Nothing takes off a person an identifier an IO wrote for them
+
+- **What was read** (src/bin/sy_identity.rs): an identifier an IO wrote for a person (a Slack user, a mail
+  address they wrote from) stays on their ILK. It moves only when two records of one person are joined
+  (`merge_registration`, `merge_temporary_ilk`) and goes only with its scope (`drop_identifiers_in_scope`). The
+  one other removal is an ED's own identifier, when its node's channel ends (`end_channels_on`). The operator's
+  edit (`ILK_UPDATE_PERSON`) changes a registered person's name, phones and other emails; no message names an
+  identifier of another type.
+- **Why it shows now:** the Slack IO's stage 2 writes a person's Slack user on the ILK whose email Slack gives
+  (docs/io/io-slack-v1.md §9, points 1 and 2). One written on the wrong person, as after an email changed by a
+  workspace's admin, is mended only by deleting that person.
+- **The operator, 2026-12-29,** on a person's proven channels kept in identity: *"si quedan para siempre, es una
+  forma de conectar canales probados al ilk, una vez conectado no se cambia.. o esa es la idea por ahora"*.
+- **Status:** noted; nothing to build until a wrong connection is seen or the operator asks.
+
 ### A-560 ✅ RESOLVED in 0.1.233 (LIVE 2026-12-28 23:57Z): way (a), one fixed number (600); 8.x's four hives renumbered on 2026-12-29 (the lab's one-time step) and on the shared store since 14:02Z; its refusal covered by its tests alone, not seen live (found 2026-12-28, before A-558's gate) [the .deb's postinst, the orchestrator's spoke bootstrap, the blob SDK] — On a shared blob store the `fluxbee` user's numbers differ between hives, so one hive cannot read what another wrote
 
 - **What was read on 8.x (2026-12-28 20:41Z, read-only scripts through `ops run`):** `fluxbee` is
