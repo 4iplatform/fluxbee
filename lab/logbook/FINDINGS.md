@@ -16140,6 +16140,35 @@ router reviews.
 - **Cleared 2026-12-23 04:56:36Z, on the operator's yes:** `systemctl start systemd-journal-flush.service` on worker1 (`ops run 101`): `start rc=0 in 0 s`, the unit `active (exited)`, no failed unit left.
 - **Pending:** a cap on the journal's size on the hive's machines (`SystemMaxUse`), to talk; whether the machines of a server should start one after the other (Proxmox's start order and delay), the operator's.
 
+### B-33 🔴 OPEN (found 2026-12-29) [lab: fb-pve0012's public card, the routine checks] — The public line's card loses its link, does not get it back by itself, and no routine check sees it
+
+- **Seen 2026-12-29 12:36Z**, on the operator's word to check the hive from outside (the Cloud developer had
+  reported no internet on Cloud's machines): from the internet neither the hive's public names nor Cloud's
+  answered; from the ingress the public line's gateway did not answer.
+- **The server's kernel log:** fb-pve0012's `nic1` (Intel I350, driver igb of kernel 7.0.14-34-pve; the port
+  of `vmbr1`, the public line of the ingress and of Cloud's VM 301) logged `NIC Link is Down` at
+  2026-12-29 02:28:57Z, 14 min after the server's start, and at 2026-12-28 23:24:16Z, 34 min after the
+  start before; each time nothing after it until a restart of the server. No task, no driver error, no
+  other kernel line around either; no link line in the five days before; fb-pve0011's public card (the
+  same chip and driver) never lost its link.
+- **The card's own view (the operator's reads):** up, in its bridge, auto-negotiation on, `Link detected: no`,
+  nothing offered by the other end, every error counter 0, the kernel's power management of the card off
+  (`power/control` = `on`). The card's energy saving of the link (EEE) could not be read with the link down.
+- **Back by the operator's `ethtool -r nic1` (a renegotiation), 12:54:26Z:** so the other end's port was
+  alive and the link does not renegotiate by itself.
+- **The cost:** the hive's door, Archi, the mail's port 25 and Cloud's public site did not answer from
+  outside for 10 h 25 min (and 2 h 51 min the evening before, inside 0.1.233's install and gate). **Nobody
+  saw it:** `ops disks`, `ops versions`, `ops health` and the gates talk to the hives from inside; none
+  asks the public door. Proxmox's `active` flag of a card is its administrative state: it read 1 all along.
+- **Not known:** what triggers the drop (twice, minutes after a start of the server); why the card does not
+  get the link back; why fb-pve0011's does not fail. EEE is the suspect left, not proven.
+- **To do:** (1) the operator's: read EEE on the four cards, turn it off (the energy saving is to be removed
+  for the whole server, their word), keep it over a restart; on the cards that carry the NAS a
+  renegotiation is a moment without the NAS (B-30): at a chosen time. (2) mine, to propose: one request to
+  the public door from outside in the routine after a server's start, a machine's move and each deploy
+  (HANDBOOK has the command since today); a count of it in `ops health` needs a way to ask from outside the
+  lab. (3) the watch of the public door from the Mac runs 24 h from 2026-12-29 12:56Z.
+
 ### B-30 🔴 OPEN (found 2026-12-21) [lab: the NAS, Proxmox] — A moment without the NAS leaves one machine's disk hung for good, and nothing says so
 
 **Seen five times in five days, the same way.**
@@ -16508,7 +16537,10 @@ router reviews.
   stopped, its configuration unchanged (disk on the NAS). Not told apart: a silence of the NAS's NFS toward
   fb-pve0011, or a copy that is only slow; that server's kernel log tells (`nfs: server … not responding`). No
   change had been made on the NAS: if it is the NAS, it stopped answering under a long read alone.
-
+- **2026-12-29 13:17Z, VM 110's move on fb-pve0011:** the copy went on through the night at about 9 GiB an
+  hour (60 GiB took 4 min on fb-pve0012), reached 100 % at 12:42:30Z, and 34 min later the task still runs
+  and VM 110's configuration still names the disk on the NAS. Nothing cancelled. Not known: whether the copy
+  waits on the NAS (fb-pve0011's kernel log would tell) or on its own end. The operator's to decide.
 
 ### B-29 🔵 DONE 2026-12-20 (left: the network between the two servers, the operator's) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 

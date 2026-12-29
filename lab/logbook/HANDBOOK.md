@@ -914,6 +914,16 @@ command that fails all the same is "off the normal": stop, one read, talk. `pve.
 the VM's lock and where each disk is, with its size (read from the VM's configuration; nothing else
 of it is printed, it holds cloud-init's secrets).
 
+**The public door is checked from OUTSIDE after a server's start, a machine's move and each deploy
+(FINDINGS B-33).** None of `ops disks`, `ops versions`, `ops health` asks it: they talk to the hives from
+inside, and the public line's card of fb-pve0012 lost its link for hours with all of them clean. From a
+machine on the internet (not through the VPN): `curl -s -o /dev/null -m 10 -w '%{http_code}\n'
+https://hive-k3m9x7q2.fluxbee.ai/` answers `404` when the edge is reached (its own answer at `/`); `000` is
+no answer. When it does not answer, read the link before anything else: the server's kernel lines
+`NIC Link is Up` / `NIC Link is Down` (the API's `GET /nodes/<node>/syslog`) say when the card lost it.
+Proxmox's `active` flag of a network card is its administrative state, never its link. A lost link came
+back with the operator's `ethtool -r <card>` in the server's shell (a renegotiation; theirs to run).
+
 **The hive VMs' system disks are on the server's `local-lvm` (since 2026-12-29, FINDINGS B-30);
 large data stays on the NAS.** Moving a VM's disks off the NAS, the way it was done for VMs 100 to
 103: delete its snapshot while the VM runs (`pve.py delsnapshot`), shut it down cleanly (`pve.py
