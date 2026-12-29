@@ -84,6 +84,11 @@ the node learns it once connected.
   (io-slack-v1 §3): the reading is built for an internal app.
 - A node that crashes loses from memory what waited in a window; the reading from the mark brings
   it again.
+- A reply a person writes inside a thread of the DM is taken as it comes by the socket, and answered
+  in the DM's main flow. One that was missed is not read again: Slack's history of a conversation
+  leaves a thread's replies out.
+- A message with no text of its own and no file (a message of another conversation shared alone) is
+  left alone.
 
 ## Its status
 

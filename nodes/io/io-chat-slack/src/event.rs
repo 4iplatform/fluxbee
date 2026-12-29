@@ -49,7 +49,8 @@ pub fn event(event: &Value, bot_user: &str) -> Read {
 /// A bot is told later, by its user (a person who writes through an app carries a `bot_id` too).
 pub fn message(message: &Value, channel: &str, bot_user: &str) -> Read {
     match message["subtype"].as_str() {
-        None | Some("file_share") => {}
+        // A person's: plain, with a file, a thread's reply also sent to the conversation, `/me`.
+        None | Some("file_share" | "thread_broadcast" | "me_message") => {}
         Some("message_changed") => return Read::Not("an edit"),
         Some("message_deleted") => return Read::Not("a deletion"),
         Some("bot_message") => return Read::Not("a bot's"),
@@ -132,9 +133,12 @@ mod tests {
         assert_eq!(piece.ts.as_str(), "1700000000.000100");
         assert_eq!(piece.text, "hola");
         assert!(piece.files.is_empty());
-        // Written inside a thread of the DM, or through an app: the same conversation, a person.
+        // Written inside a thread of the DM, also sent to the DM or not, or through an app: the
+        // same conversation, a person.
         for extra in [
             json!({"thread_ts": "1699999999.000100"}),
+            json!({"thread_ts": "1699999999.000100", "subtype": "thread_broadcast"}),
+            json!({"subtype": "me_message"}),
             json!({"bot_id": "B1", "app_id": "A1"}),
         ] {
             assert!(matches!(event(&dm(extra), BOT), Read::Piece(_)));

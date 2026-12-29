@@ -1107,6 +1107,10 @@ nothing of the skeleton changed.
     left;
   - Slack's refusal to say who wrote a message (an error of `users.info`'s own) leaves that message
     alone, with a warning in the log; a failure for the moment has its DM read again later.
+- **Its limits, found while building:** a reply written inside a thread of the DM is taken as it
+  comes by the socket and answered in the DM's main flow, but one that was missed is not read again
+  (`conversations.history` leaves a thread's replies out); a message with no text of its own and no
+  file, as a message of another conversation shared alone, is left alone.
 - **Not in part 3:** files in and out; writing first by Slack (`Channel::open`); channels and
   threads, and Slack's stop button (stage 3). Nothing of stage 2 ran on a hive yet: its one release
   and its gate follow.
