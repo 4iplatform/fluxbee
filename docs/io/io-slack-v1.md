@@ -888,3 +888,34 @@ With points 1 to 3, who writes is closed for stage 2.
 The gate: a DM to the gate ED in the platform's workspace, answered, with the time from the person's last
 message to the answer. Parts 1 and 2 cannot be proven on 8.x before the node takes a DM, so one release.
 
+**Part 1's details, put to the operator 2026-12-29 (17:21Z; waiting for their word).** Read in the code for them:
+`provision_temporary_ilk`, `insert_temporary_ilk` and the registration (src/bin/sy_identity.rs), the skeleton's
+`writer_ilk` and `provision_payload` (nodes/io/skeleton/src/inbound.rs), `by_name`
+(crates/fluxbee_ai_sdk/src/write_first.rs).
+
+1. **A temporary ILK is born with its name.** `ILK_PROVISION` carries the name the channel shows; identity
+   writes it once, at the birth, in `identification.display_name`. A hit touches nothing. The registration
+   replaces the identification whole, so the confirmed name takes its place. For every IO, the mail's too.
+2. **The email its channel proved.** A writer may bring one more identifier that its channel proved; the Slack
+   node alone gives one, and identity takes an email alone there. Identity decides in the one provision:
+   the Slack user is known, that person; else the email is held by a person of the request's tenant (registered
+   or temporary, a human, no ED), the Slack user is written on that ILK; else nobody holds it, a temporary
+   born with the name, the Slack user and the email, so a later mail of theirs finds the same person; else it
+   is held outside the tenant, a temporary born with the name and the Slack user (detail 3).
+3. **Held outside the tenant: the join at the registration.** Identity keeps the proven email on that temporary
+   as a note (as `claimed_email` is kept: shown, never indexed), and the registration takes it as its vouched
+   email when the registrar gives none, so the join that exists runs. Recommended now and not later: left out,
+   the person registers as a second complete person, and joining two complete people has no design. Covered by
+   its tests alone: 8.x has no Fluxbee Cloud account of another tenant in our workspace.
+4. **Writing first by name.** `by_name` takes any human of the tenant with a name, and until now a temporary
+   had none. A stranger who shows a registered person's name would make that name answer `SEVERAL_PEOPLE` for
+   good. So: a registered person wins, and a contact is found by name only when no registered person has it.
+5. **Who may ask for detail 2's join:** an IO of that same tenant. How identity knows the asking node's tenant
+   is read when it is coded.
+6. **What does not change:** a message (`sender.name`), the frontdesk, the mail's lookup, the shared memory's
+   layout. Slack's own conditions (a confirmed email, a full member, the workspace's own team) are the node's,
+   part 3: part 1 carries what the node gives.
+
+Its size: SY.identity, the SDK, the skeleton and the AI SDK's `by_name`, with their tests and docs, on a branch
+that GitHub's CI tests. Nothing on 8.x until the release.
+
