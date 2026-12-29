@@ -841,7 +841,16 @@ entity.. va derecho y confiamos en el email ... seria (a) con recaudos"*):
     hands it to the frontdesk. No message may carry an address (FINDINGS A-513; the ICH doc's §3.3: identity
     is the one place where an outside identifier is written), so the node gives it to SY.identity, and the
     registration finds it there. The outcome is the same.
-  - **Put to the operator next:** a writer whose email, as Slack gives it, is held by a temporary ILK of the
-    same tenant (someone who wrote to an ED by mail and never registered): the same person from the first
-    message, or a stranger until the frontdesk.
+
+**Point 2, an email a temporary ILK of the tenant holds. Decided 2026-12-29** (*"si, el mismo Pedro desde el
+primer mensaje, sigamos"*):
+
+- Someone who wrote to an ED by mail and never registered is a temporary ILK with that email. When they write by
+  Slack and Slack gives that same email, they are the same person from the first message: their Slack user is
+  written on that temporary ILK, and the ED finds their cases.
+- **So point 1's rule reads:** an email held by an ILK of the IO's tenant, registered or temporary, goes
+  straight. One held outside the tenant (a Fluxbee Cloud account of another tenant, a full member of this
+  workspace) enters as a stranger, and joins at the registration.
+- Read in the code: the lookup of who writes answers the person's tenant and registration status
+  (`IdentityIlkOption`, crates/fluxbee_sdk/src/identity.rs), so the rule needs nothing new to be read.
 
