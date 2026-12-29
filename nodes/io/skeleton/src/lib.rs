@@ -27,7 +27,7 @@ pub use contract::{Arrives, ConfigError, Contract, Credential, Field, Kind, Reac
 pub use listen::{Connection, Listen, Request};
 pub use message::{
     Arrival, ChannelProblem, ChannelStatus, Conversation, File, Forward, NotTaken, Notice, Opening,
-    Outbound, Proven, Reply, Sent, Writer,
+    Outbound, Proven, Reply, Sent, Went, Writer,
 };
 pub use runtime::run;
 

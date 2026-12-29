@@ -103,7 +103,7 @@ fn main() { io_skeleton::run::<Chat>() }
 
 - `Writer`'s address names who wrote, never where: one person in two conversations has one address.
 - The channel's config lives under its own key (`chat.*`). `io.*` and `identity.*` are the
-  skeleton's: `io.dst_node`, `io.person_ilk`, `io.consolidate_seconds`, `identity.timeout_ms`.
+  skeleton's: `io.dst_node`, `io.person_ilk`, `io.silence_seconds`, `identity.timeout_ms`.
 - What the channel must find again after a restart is kept in `start`'s `dir`, the node's own
   directory, in files of its own (0600). It goes with the node, so build it again from the server when
   it is missing, and go on without it when it cannot be written: `status` says so.

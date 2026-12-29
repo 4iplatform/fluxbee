@@ -391,6 +391,25 @@ impl NotTaken {
     }
 }
 
+/// Word of a window that closed, for a channel whose messages arrive in pieces
+/// (docs/io/io-skeleton-v1.md §4, rows 6 and 7): the arrivals it joined, and whether the one
+/// message they made reached its node. A channel that marks what it took marks these only on
+/// `Ok`, so what waited in a window when its node crashed is read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Went {
+    /// Who wrote them: the writer's address in the channel, as its arrivals gave it.
+    pub from: String,
+    /// Where they were written.
+    pub conversation: Conversation,
+    /// The ids of the arrivals the window joined, in the order they were taken.
+    pub ids: Vec<String>,
+    /// `Ok` once their message reached its node: it went, and nothing said in the first moment
+    /// that it did not arrive. `NotTaken` says why it did not, and whether that lasts. For the
+    /// moment, the skeleton forgot those arrivals, and the channel brings them again after its
+    /// `wait`; lasting, the channel goes on without them.
+    pub reached: Result<(), NotTaken>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

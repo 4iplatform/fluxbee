@@ -46,11 +46,12 @@ channel's need enters the skeleton only as a rule said without that channel's te
 Each IO says in its code, once, how its channel's messages arrive. It is the channel's nature, not
 the operator's choice, so it is not config.
 
-- **In pieces** (WhatsApp, Slack, Instagram): the window of rows 6 and 7 as today,
-  `io.consolidate_seconds` from 60 to 180 s, 60 by default.
+- **In pieces** (WhatsApp, Slack, Instagram): the window of rows 6 and 7. It was a fixed
+  `io.consolidate_seconds`, from 60 to 180 s; since the Slack IO's stage 2 it closes on its
+  writer's silence, `io.silence_seconds` from 5 to 30 s, 10 by default, and 60 s at most.
 - **Whole** (a mail; a system posting by API): each arrival goes alone, at once. With no window:
-  - `io.consolidate_seconds` is not a key of its config: `CONFIG_SET` refuses it as any unknown key;
-  - its status carries no `extensions.consolidate_seconds`;
+  - `io.silence_seconds` is not a key of its config: `CONFIG_SET` refuses it as any unknown key;
+  - its status carries no `extensions.silence_seconds`;
   - the window's repeat check (the same text again) does not apply; the 10-minute check by message
     id does.
 - **Per IO, not per message:** no channel mixes the two. If one ever does, it moves to the arrival.

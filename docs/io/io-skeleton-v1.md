@@ -245,6 +245,10 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
     messages, once its message reached its node), or why not: a `NotTaken`, with its reason; whether
     it is lasting, the arrival's own, so that as it is it will never be taken; and otherwise how long
     to wait before it is brought again (rows 6 and 7);
+  - `went()` gives word of the next window that closed, for a channel whose messages arrive in
+    pieces (a `Went`): the writer's address, the conversation, the ids of the arrivals the window
+    joined, and whether their one message reached its node, `Ok` or a `NotTaken` as `arrived`
+    gives (rows 6 and 7). Since the Slack IO's stage 2;
   - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
   - `connection(state)` reports the connection of a channel that dials out;
   - `address(address)` tells the node's own address, for a channel that learns it once connected
@@ -310,7 +314,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   | --- | --- |
   | `io.dst_node` | where arrivals go, and the node this IO sends for ([stage 2](io-skeleton-v1-stage-2.md) §5): a node's full name, `<name>@<hive>`. Without it the router resolves arrivals, and the IO sends for no node but the frontdesk (row 8) |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
-  | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default); only for a channel whose messages arrive in pieces, unknown for one whose messages arrive whole |
+  | `io.silence_seconds` | how long a writer is silent before the window that joins their pieces closes, 5 to 30 s (10 by default); only for a channel whose messages arrive in pieces, unknown for one whose messages arrive whole |
   | `identity.timeout_ms` | how long to wait for identity |
 
   The nodes that answer the IO come from the SDK's constants (R6).
@@ -458,16 +462,34 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
 - **Consolidation** (the operator, 2026-12-01): people write in pieces (a line, ENTER, a line), and
   an agent answering each piece loops.
-  - A writer's messages in one conversation wait in a window. The first message opens it, and it
-    closes `io.consolidate_seconds` later (60 to 180 s, 60 by default).
+  - A writer's messages in one conversation wait in a window. The first message opens it.
+  - **It closes when its writer stops writing** (the operator, 2026-12-16, in place of the fixed
+    window of 60 to 180 s; [io-slack-v1](io-slack-v1.md) §2, item 13): after `io.silence_seconds`
+    with no other message of theirs in that conversation (5 to 30 s, 10 by default), and 60 s from
+    the first at most, which no config changes. Each message starts the silence again. A writer
+    who goes on writing gets what they wrote sent at 60 s, and their next message opens another
+    window.
   - When it closes, the window goes as **one** message: its texts in order, a line each, and all its
     files.
   - A node that stops closes its windows at once, and they go (row 12).
-  - The window's length shows in `CONFIG_GET` and in the status (`extensions.consolidate_seconds`).
-  - **It changes with the first chat IO** (the operator, 2026-12-16; not built yet): a window closes
-    after 10 s without another message from its writer, 60 s at most from the first. And the channel
-    is told which of its messages reached their node, so it can read again what was waiting when a
-    node crashed ([io-slack-v1](io-slack-v1.md) §2, item 13).
+  - The silence shows in `CONFIG_GET` and in the status (`extensions.silence_seconds`).
+  - **Its channel is told what became of it** (`Listen::went`, a `Went`): the ids of the arrivals
+    the window joined, the repeats it dropped among them, and whether their message reached its
+    node.
+    - "Reached" is a whole message's rule: it went, and no word in 300 ms that it did not arrive
+      (row 9). A channel that marks what it took marks those arrivals then, and only then.
+    - One that did not reach its node (`router_down` after a minute with the link down,
+      `undelivered: <reason>`, `blob_failed`, `not_built`) is not lost: the skeleton forgets its
+      arrivals' ids, so the channel's next delivery of them is taken, and bringing them again is
+      the channel's. For the moment, the word's `wait` says how long before that, longer each
+      time, and the status's `extensions.arrivals.waiting` says that they wait; lasting
+      (`not_built`), the channel goes on without them, and they count as refused.
+    - Word that comes later than those 300 ms stays the skeleton's (row 9): the message goes again
+      from memory, or its writer is told.
+    - The words are the node's, not an instance's: they wait, 4,096 at most, until an instance of
+      the channel reads them, so a window opened before a new config or credential is heard of by
+      the instance that follows. A node that stops holds on half a second after each word, as
+      after an arrival it took, for its channel to mark it.
 - **Whole messages** ([stage 2](io-skeleton-v1-stage-2.md) §2): a channel whose contract says
   `whole_messages()` has no window.
   - Each arrival goes alone and at once, as a window of one part would.
@@ -475,7 +497,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     for word that it did not, which the router gives at once (row 9). One that did not go
     (`not_built`, `router_down`) or did not arrive (`undelivered: <reason>`) is not taken, and its id
     is forgotten, so the channel's next delivery brings it again.
-  - Neither the config nor the status has `consolidate_seconds`.
+  - Neither the config nor the status has `silence_seconds`, and `went` never answers.
 - **Repeats from the source** (Slack, WhatsApp, the outside):
   - a message id taken in the last 10 minutes is dropped (50,000 ids at most, in memory);
   - inside a window, the same text again, with no file, is dropped. With no window (whole messages)
@@ -517,7 +539,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - with the router's link down, the arrival is not taken (`router_down`);
   - arrivals are taken one at a time, and a new config or credential never cuts one halfway: it would
     leave its id remembered and its message unsent;
-  - `Ok` means the arrival waits in its window; for whole messages, that its message reached its node.
+  - `Ok` means the arrival waits in its window, and `went` says later whether its window's message
+    reached its node; for whole messages, that its message reached its node.
 - **Lasting or for the moment** (the operator, 2026-12-05, FINDINGS A-442): a `NotTaken` says
   which, since a channel that delivers in order and tries again itself (a mailbox) cannot tell from
   the reason's text, and reading it there would be a patch made to measure.
@@ -662,7 +685,9 @@ which sent it, keeps it and acts on the word that comes back.
   a mail waits in its mailbox, unmarked, for as long as its node is down. A `NOT_TAKEN` that is not
   retryable is the node's refusal of what the message says: the arrival is taken, and its writer is
   told.
-- **Past that, or joined from pieces, it is sent again from memory** when the word is of something that
+- **A window's message goes back too,** in those same 300 ms (since the Slack IO's stage 2): its
+  channel hears that it did not reach its node (`went`), and reads its pieces again.
+- **Past that, it is sent again from memory** when the word is of something that
   passes: `NODE_NOT_FOUND`, `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE`, `LINK_BUSY`,
   a retryable `NOT_TAKEN`, or `ai_runtime_busy` (an agent that stops gives back the turns it did not
   start).
@@ -820,9 +845,11 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   is not taken. If its node had got it, it gets it twice.
 - **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
   send. One that its server does not take holds the rest back for its five tries, some 50 s.
-- **What waits in a consolidation window is lost** if the node crashes, and also if the router's
-  link stays down for a minute when the window closes. The channel already counted it as taken.
-  A whole message waits in no window: it is taken only once it reached its node.
+- **What waits in a window is lost from memory** if the node crashes. Its channel was never told
+  that it reached its node, so one that marks what it took on that word reads it again; one that
+  cannot read again loses it. With the router's link down for a minute when the window closes, its
+  channel is told that it did not go. A whole message waits in no window: it is taken only once it
+  reached its node.
 - **What is sent again from memory is lost if the IO crashes,** or stops while its node is still down.
 - **A message its node got and then lost** (an agent that crashes in the middle of a turn) is not sent
   again: nobody says it was lost.

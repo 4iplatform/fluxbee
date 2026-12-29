@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use crate::channel::Channel;
 use crate::config::{Config, Secret};
 use crate::contract::{Arrives, Contract, Reach};
-use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
+use crate::inbound::{silence_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Login, Request};
 use crate::message::NotTaken;
 use crate::outbound::{may_make_it_send, who_asks, Asker, Refusal};
@@ -301,7 +301,7 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         "identity.timeout_ms": "number"
     });
     if contract.arrives() == Arrives::InPieces {
-        skeleton_keys["io.consolidate_seconds"] = json!("number (60 to 180, 60 by default)");
+        skeleton_keys["io.silence_seconds"] = json!("number (5 to 30, 10 by default)");
     }
     json!({
         "node_family": "IO",
@@ -461,7 +461,9 @@ impl<C: Channel> Control<C> {
         // A new instance is how a fix comes (a new credential or config): the marks clear.
         lock(&self.sends).new_instance();
         lock(&self.arrivals).new_instance();
-        let (listen, mut ends) = listen_pair(LISTEN_QUEUE, Arc::clone(&self.arrivals));
+        // The words of its windows are the node's: this instance reads those of the one before.
+        let went = (self.contract.arrives() == Arrives::InPieces).then(|| self.sink.went());
+        let (listen, mut ends) = listen_pair(LISTEN_QUEUE, Arc::clone(&self.arrivals), went);
         // An address from the config is known now; another one, once the channel tells it.
         if let Some(address) = instance.address() {
             listen.address(&address);
@@ -955,7 +957,7 @@ impl<C: Channel> Control<C> {
         }
         if self.contract.arrives() == Arrives::InPieces {
             if let Some(config) = state.effective_config.as_ref() {
-                payload["extensions"]["consolidate_seconds"] = json!(consolidate_seconds(config));
+                payload["extensions"]["silence_seconds"] = json!(silence_seconds(config));
             }
         }
         if let Some(person) = self.sink.person_status() {
@@ -1167,7 +1169,7 @@ mod tests {
     use super::*;
     use crate::contract::Kind;
     use crate::conversations::Conversations;
-    use crate::listen::Listen;
+    use crate::listen::{Listen, WentQueue};
     use crate::message::{
         Arrival, ChannelProblem, ChannelStatus, Conversation, NotTaken, Opening, Outbound, Reply,
         Sent, Writer, ADDRESS_MAX_BYTES,
@@ -1184,6 +1186,9 @@ mod tests {
     impl ArrivalSink for NoInbound {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+        fn went(&self) -> Arc<WentQueue> {
+            Arc::new(WentQueue::default())
         }
         fn start_channel(
             &self,
@@ -1223,6 +1228,9 @@ mod tests {
     impl ArrivalSink for AddressTaken {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+        fn went(&self) -> Arc<WentQueue> {
+            Arc::new(WentQueue::default())
         }
         fn start_channel(
             &self,
@@ -1270,6 +1278,9 @@ mod tests {
     impl ArrivalSink for Written {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+        fn went(&self) -> Arc<WentQueue> {
+            Arc::new(WentQueue::default())
         }
         fn start_channel(
             &self,
@@ -2149,13 +2160,17 @@ mod tests {
         assert_eq!(payload["credentials"][0]["resource_type"], "fake");
         assert_eq!(payload["reach"]["kind"], "dials_out");
         assert_eq!(payload["arrives"], "in_pieces");
-        assert!(payload["skeleton_keys"]["io.consolidate_seconds"].is_string());
+        assert_eq!(
+            payload["skeleton_keys"]["io.silence_seconds"],
+            "number (5 to 30, 10 by default)"
+        );
+        assert!(payload["skeleton_keys"]
+            .get("io.consolidate_seconds")
+            .is_none());
 
         let whole = contract_payload(&Fake::contract().whole_messages());
         assert_eq!(whole["arrives"], "whole");
-        assert!(whole["skeleton_keys"]
-            .get("io.consolidate_seconds")
-            .is_none());
+        assert!(whole["skeleton_keys"].get("io.silence_seconds").is_none());
     }
 
     #[tokio::test]
@@ -2165,10 +2180,7 @@ mod tests {
             .config_set(&config_set(2, "general", "fake-token"))
             .await;
         assert_eq!(applied["ok"], true, "{applied}");
-        assert_eq!(
-            pieces.status_payload()["extensions"]["consolidate_seconds"],
-            60
-        );
+        assert_eq!(pieces.status_payload()["extensions"]["silence_seconds"], 10);
 
         let (whole, _vault) = control_with("window-whole", Fake::contract().whole_messages());
         let applied = whole
@@ -2177,7 +2189,7 @@ mod tests {
         assert_eq!(applied["ok"], true, "{applied}");
         let status = whole.status_payload();
         assert!(
-            status["extensions"].get("consolidate_seconds").is_none(),
+            status["extensions"].get("silence_seconds").is_none(),
             "{status}"
         );
     }

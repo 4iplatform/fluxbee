@@ -2,9 +2,10 @@
 //! (docs/io/io-skeleton-v1.md §4, row 9): the router says it did not reach its node, or its node did
 //! not take it, or answered it with an error.
 //!
-//! A message is not lost while its node is down (FINDINGS A-454). A whole message, as a mail, goes
-//! back to its channel, which keeps it and brings it again. One already taken, or joined from pieces,
-//! is sent again from here, and its writer is told when it could not go.
+//! A message is not lost while its node is down (FINDINGS A-454). In its first moment it goes back
+//! to its channel, which brings it again: a whole message, as a mail, that its channel kept; a
+//! window's, whose pieces its channel reads again. Past that moment it is sent again from here, and
+//! its writer is told when it could not go.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -34,25 +35,27 @@ pub(crate) struct SentEntry {
     reply: Option<Reply>,
     /// How many times it went.
     tries: u32,
-    /// It arrived whole, so its channel can bring it again.
+    /// It arrived whole, as a mail: nobody waits in front of a chat for its answer.
     whole: bool,
-    /// A whole message's, while its channel waits to know whether it was taken.
+    /// Who hears that it did not reach its node, in its first moment: its channel then has it
+    /// again.
     first_word: Option<oneshot::Sender<NotTaken>>,
 }
 
 impl SentEntry {
-    /// A message about to go. `first_word` is a whole message's: who hears that it did not reach its
-    /// node, while its channel waits for that.
+    /// A message about to go: `whole` when it arrived so, as a mail; joined from a chat's pieces
+    /// otherwise. `first_word` hears that it did not reach its node, while that is waited for.
     pub fn new(
         message: Message,
         reply: Option<Reply>,
+        whole: bool,
         first_word: Option<oneshot::Sender<NotTaken>>,
     ) -> Self {
         Self {
             message,
             reply,
             tries: 1,
-            whole: first_word.is_some(),
+            whole,
             first_word,
         }
     }
@@ -159,10 +162,10 @@ impl SentMemory {
     /// What to do on `word` that a message did not reach its node; `None` when it is of no message
     /// sent lately to whoever says it.
     ///
-    /// - A whole message whose channel waits for its first word goes back to it, unless its node
+    /// - A message whose first word is still waited for goes back to its channel, unless its node
     ///   refused it for good.
-    /// - Past that, and for one joined from pieces, what passes is sent again after 5, 10, 20 and
-    ///   40 s, then each minute, for 15 minutes; a chat's to a busy node, twice.
+    /// - Past that, what passes is sent again after 5, 10, 20 and 40 s, then each minute, for 15
+    ///   minutes; a chat's to a busy node, twice.
     /// - What does not pass, or not in that time, is told to its writer.
     pub fn undelivered(&mut self, word: &Undelivered, now: Instant) -> Option<SentAction> {
         self.expire(now);
@@ -267,14 +270,14 @@ mod tests {
     /// A memory with one message: from a chat's pieces, or whole, with its channel's side.
     fn chat(dst: Option<&str>, now: Instant) -> SentMemory {
         let mut memory = SentMemory::default();
-        memory.remember(SentEntry::new(message(dst), reply(), None), now);
+        memory.remember(SentEntry::new(message(dst), reply(), false, None), now);
         memory
     }
 
     fn whole(now: Instant) -> (SentMemory, oneshot::Receiver<NotTaken>) {
         let (first_word, heard) = oneshot::channel();
         let mut memory = SentMemory::default();
-        let entry = SentEntry::new(message(Some(AGENT)), reply(), Some(first_word));
+        let entry = SentEntry::new(message(Some(AGENT)), reply(), true, Some(first_word));
         memory.remember(entry, now);
         (memory, heard)
     }
@@ -378,6 +381,35 @@ mod tests {
         assert_eq!(notice.notice.expect("a notice").reason, UNAVAILABLE);
     }
 
+    /// A window's message hears its first word as a whole one does, and goes back to its channel,
+    /// which reads its pieces again; past that moment a chat's rule stands: twice more to a busy
+    /// node, then its writer is told.
+    #[test]
+    fn a_windows_message_goes_back_in_its_first_moment_and_is_a_chats_after() {
+        let now = Instant::now();
+        let window = |first_word| {
+            let mut memory = SentMemory::default();
+            let entry = SentEntry::new(message(Some(AGENT)), reply(), false, Some(first_word));
+            memory.remember(entry, now);
+            memory
+        };
+        let (first_word, mut heard) = oneshot::channel();
+        let mut memory = window(first_word);
+        let action = memory.undelivered(&routers("NODE_NOT_FOUND"), now);
+        assert!(matches!(action, Some(SentAction::GivenBack)), "{action:?}");
+        let refusal = heard.try_recv().expect("its channel hears it");
+        assert_eq!(refusal.reason, "undelivered: NODE_NOT_FOUND");
+        assert!(!refusal.lasting);
+
+        // Its first moment over, nobody waits for that word.
+        let (first_word, heard) = oneshot::channel();
+        drop(heard);
+        let busy = nodes(AGENT, "node_busy", true);
+        let (seconds, notice) = waits(&mut window(first_word), &busy, now);
+        assert_eq!(seconds, [5, 10]);
+        assert_eq!(notice.notice.expect("a notice").reason, UNAVAILABLE);
+    }
+
     #[test]
     fn word_is_heard_only_from_the_router_or_the_node_the_message_went_to() {
         let now = Instant::now();
@@ -417,7 +449,7 @@ mod tests {
         assert!(memory.failed(&error(AGENT), &lasting, now).is_none());
 
         // A machine's mail: nothing answers it, so nobody is told.
-        memory.remember(SentEntry::new(message(Some(AGENT)), None, None), now);
+        memory.remember(SentEntry::new(message(Some(AGENT)), None, true, None), now);
         assert!(matches!(
             memory.failed(&error(AGENT), &lasting, now),
             Some(SentAction::Untold)

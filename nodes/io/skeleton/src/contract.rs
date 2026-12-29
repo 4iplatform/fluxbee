@@ -11,12 +11,17 @@ pub const SKELETON_KEYS: [&str; 2] = ["io", "identity"];
 pub const STAMPED_KEYS: [&str; 2] = ["_system", "tenant_id"];
 /// The longest wait for identity a config may set, in milliseconds.
 pub const IDENTITY_TIMEOUT_MAX_MS: u64 = 60_000;
-/// The shortest window that consolidates a writer's messages, in seconds (the operator, 2026-12-01).
-pub const CONSOLIDATE_MIN_S: u64 = 60;
-/// The longest window, in seconds.
-pub const CONSOLIDATE_MAX_S: u64 = 180;
-/// The window when the config sets none, in seconds.
-pub const CONSOLIDATE_DEFAULT_S: u64 = 60;
+/// The shortest silence that closes a writer's window, in seconds: how long after a writer's last
+/// message, with no other of theirs in that conversation, what they wrote goes as one (the
+/// operator, 2026-12-16).
+pub const SILENCE_MIN_S: u64 = 5;
+/// The longest silence, in seconds.
+pub const SILENCE_MAX_S: u64 = 30;
+/// The silence when the config sets none, in seconds.
+pub const SILENCE_DEFAULT_S: u64 = 10;
+/// The longest a window stays open from its first message, in seconds, however its writer goes on
+/// writing: what it holds goes then, and the next message opens another. No config changes it.
+pub const WINDOW_MAX_S: u64 = 60;
 
 /// The type of a field in a channel's config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +91,7 @@ pub enum Reach {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arrives {
     /// In pieces, as people write in a chat: a writer's messages in one conversation wait in a
-    /// window of `io.consolidate_seconds`, then go as one.
+    /// window until the writer is silent for `io.silence_seconds`, then go as one.
     InPieces,
     /// Whole, as a mail: each arrival goes alone, at once.
     Whole,
@@ -192,7 +197,7 @@ impl Contract {
     }
 
     /// The channel's messages arrive whole, as a mail does: each goes alone, at once, with no
-    /// window, and the config has no `io.consolidate_seconds`.
+    /// window, and the config has no `io.silence_seconds`.
     pub fn whole_messages(mut self) -> Self {
         self.arrives = Arrives::Whole;
         self
@@ -416,7 +421,7 @@ fn is_full_node_name(name: &str) -> bool {
 }
 
 /// The skeleton's `io` keys: `dst_node`, `person_ilk` and, for a channel whose messages arrive in
-/// pieces, `consolidate_seconds`. An IO has no frontdesk of its own: the router sends a writer
+/// pieces, `silence_seconds`. An IO has no frontdesk of its own: the router sends a writer
 /// without an identity there, by its policy (the operator, 2026-12-01).
 fn check_io(io: Option<&Value>, arrives: Arrives) -> Result<(), ConfigError> {
     let Some(io) = io else { return Ok(()) };
@@ -432,13 +437,13 @@ fn check_io(io: Option<&Value>, arrives: Arrives) -> Result<(), ConfigError> {
                     ));
                 }
             }
-            "consolidate_seconds" if arrives == Arrives::InPieces => {
+            "silence_seconds" if arrives == Arrives::InPieces => {
                 let ok = value
                     .as_u64()
-                    .is_some_and(|s| (CONSOLIDATE_MIN_S..=CONSOLIDATE_MAX_S).contains(&s));
+                    .is_some_and(|s| (SILENCE_MIN_S..=SILENCE_MAX_S).contains(&s));
                 if !ok {
                     return Err(ConfigError::invalid(format!(
-                        "'io.consolidate_seconds' must be a whole number from {CONSOLIDATE_MIN_S} to {CONSOLIDATE_MAX_S}"
+                        "'io.silence_seconds' must be a whole number from {SILENCE_MIN_S} to {SILENCE_MAX_S}"
                     )));
                 }
             }
@@ -514,7 +519,7 @@ mod tests {
                 "room": "general",
                 "auth": {"type": "vault_ref", "resource_type": "chat", "key": "chat-token"}
             },
-            "io": {"dst_node": "AI.sales@motherbee", "consolidate_seconds": 120},
+            "io": {"dst_node": "AI.sales@motherbee", "silence_seconds": 20},
             "identity": {"timeout_ms": 5000},
             "_system": {"config_version": 3},
             "tenant_id": "tnt:1"
@@ -607,8 +612,10 @@ mod tests {
             ("io", json!({"workspace_id": "T1"})),
             ("io", json!({"frontdesk": {"enabled": true}})),
             ("io", json!({"person_ilk": "person-1"})),
-            ("io", json!({"consolidate_seconds": 30})),
-            ("io", json!({"consolidate_seconds": 181})),
+            ("io", json!({"silence_seconds": 4})),
+            ("io", json!({"silence_seconds": 31})),
+            // The fixed window of 2026-12-01 is gone with its key.
+            ("io", json!({"consolidate_seconds": 60})),
             ("identity", json!({"timeout_ms": 0})),
             (
                 "identity",
@@ -632,7 +639,7 @@ mod tests {
         let err = mail.check_config(&good()).unwrap_err();
         assert_eq!(err.code, "invalid_config");
         assert!(
-            err.message.contains("'io.consolidate_seconds' is unknown"),
+            err.message.contains("'io.silence_seconds' is unknown"),
             "{err}"
         );
 

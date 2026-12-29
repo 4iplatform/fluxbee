@@ -555,8 +555,9 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
     matter and its model reads the count, which bounds nothing (FINDINGS A-550; a fuse of 20 before it;
     [the ED's layer 3](../digital-executive-v1-layer-3.md), step 3). On channels of messages a problem passed goes one
     to one, "never a group" (its §6).
-  - A chat's message waits in the skeleton's window before the ED gets it: `io.consolidate_seconds`, 60 to 180 s, 60 by
-    default, per writer and conversation (stage 2 §2, which names Slack).
+  - A chat's message waits in the skeleton's window before the ED gets it, per writer and conversation (stage 2 §2,
+    which names Slack). Read on 2026-12-15 it was a fixed `io.consolidate_seconds`, 60 to 180 s; since stage 2's part 2
+    it closes on its writer's silence (`io.silence_seconds`, 5 to 30 s, 10 by default; 60 s at most).
 - **A connection's life, as mail has it** (read 2026-12-15 for topic 5; [sy-deploy](../nodes/sy-deploy.md),
   [io-cloud-api](../io-cloud-api.md)):
   - It is a package of kind `connection`, with a sheet (what Cloud asks for) and a credential with its fields, ordered
@@ -796,8 +797,8 @@ the skeleton and the node. Nothing ran on 8.x; the gate ED's Slack node passed t
 | A registration that completes the ILK of someone who wrote first (the old stage 4) | Built (0.1.220) |
 | A stranger whom a capability sends to register | Built for every IO (0.1.227, 0.1.228): the skeleton sends for the frontdesk too |
 | A bound on answers by a count | Gone: SY.cognition counts the pace on every channel (0.1.229) |
-| The window that ends at 10 s of silence, 60 s at most | Not built: a fixed window of 60 to 180 s |
-| The word to the channel of what reached its node | Built for whole messages (FINDINGS A-454), not for a window's |
+| The window that ends at 10 s of silence, 60 s at most | Not built: a fixed window of 60 to 180 s (built in part 2, below) |
+| The word to the channel of what reached its node | Built for whole messages (FINDINGS A-454), not for a window's (built in part 2, below) |
 | A registered person recognised by the email Slack gives | Not built; point 1 below |
 | A temporary ILK with a name in identity | Not built: `ILK_PROVISION` takes none, and the name travels in each message |
 | In the node: a DM taken, the reaction, the answer, each conversation's mark, the reading of what was missed | Not built: every event is set aside |
@@ -982,4 +983,50 @@ identity's shared memory.
 - **Not in part 1:** Slack's three conditions on the email (confirmed, a full member, the
   workspace's own team) are the node's, part 3. Until the node gives `proven`, nothing reaches
   that path in a running hive.
+
+**Part 2's five details** (put 2026-12-29; the operator, *"si, arrancá el código de la parte 2"*).
+Read in the skeleton before: a window slept a fixed `io.consolidate_seconds` from its first piece,
+kept its first message's id alone, and told its channel nothing of its message's fate.
+
+1. **When it closes:** 10 s after its writer's last message in that conversation, and 60 s from the
+   first at most. A writer who goes on writing gets what there is sent at 60 s, and what follows
+   opens another window.
+2. **The setting:** `io.silence_seconds`, 5 to 30, 10 by default, shown in the status. The old key
+   `io.consolidate_seconds` (60 to 180) is gone. The 60 s are fixed in the code.
+3. **The word to the channel, the new thing:** when a window's message went, the skeleton tells the
+   channel which of its messages reached their node. "Reached" is the rule a mail has: it went,
+   and the router did not say in 300 ms that it did not arrive. One that did not is forgotten by
+   the memory of repeats, so reading it again is not dropped, and reading it again is the
+   channel's (in Slack, by its mark, part 3). A later "it did not arrive" stays as it was: the
+   skeleton sends it again or tells its writer.
+4. **Unchanged:** a message is taken as soon as it waits in its window, so the node can react at
+   once; a window per writer and conversation; a node that stops closes its windows and they go;
+   mail has no window.
+5. **The limit:** a node that crashes loses from memory what waited in a window. Part 3's reading
+   by the mark covers it.
+
+**Part 2 as built (branch `coa/slack2-window`, on top of part 1's).** The skeleton alone
+(`nodes/io/skeleton`); no message's shape changed.
+
+- **The window** (`inbound.rs`): each arrival starts its window's silence again (`Window::add`),
+  and its task waits for the earlier of the silence's end and 60 s from the first (`quiet`,
+  `closes_at`). A window keeps the id of every arrival it joined, the repeat it dropped too.
+- **The setting** (`contract.rs`, `control.rs`): `io.silence_seconds` in the config's check, in
+  `CONFIG_GET`'s `skeleton_keys` and in the status (`extensions.silence_seconds`).
+  `io.consolidate_seconds` is an unknown key: a stored config that names it is refused, and is
+  given again without it.
+- **The word** (`listen.rs`, `message.rs`): `Listen::went()` gives a `Went {from, conversation,
+  ids, reached}`. The words wait in the node, 4,096 at most, for whichever instance reads them:
+  a window opened before a new config or credential is heard of by the instance that follows.
+- **"Reached"** (`sent.rs`, `inbound.rs`): a window's message now hears its first word as a whole
+  one did (300 ms). In that moment it goes back to its channel; past it, a chat's rule stands as
+  before (sent again from memory, twice to a busy node, then its writer is told).
+- **Not reached:** its ids are forgotten, its channel is told with how long to wait (5 s, then
+  longer each time while nothing reaches its node), and the status's `extensions.arrivals.waiting`
+  says that its messages wait. Before this a window's message that did not go was logged "lost".
+- **A node that stops** holds on half a second after each word, as after an arrival, so its
+  channel marks what reached its node; without that, what it read again after the restart would
+  reach the ED twice.
+- **Not in part 2:** the Slack node reads no word yet and sets every event aside (part 3). No chat
+  IO runs a window in a hive but the gate ED's Slack node, which takes no message yet.
 

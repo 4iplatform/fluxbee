@@ -1,11 +1,17 @@
-//! What comes in (docs/io/io-skeleton-v1.md §4, rows 6 and 7): a channel's arrivals, consolidated per
-//! writer and conversation in a fixed window, made one Fluxbee message with its writer's ILK.
+//! What comes in (docs/io/io-skeleton-v1.md §4, rows 6 and 7): a channel's arrivals, joined per
+//! writer and conversation in a window, made one Fluxbee message with its writer's ILK.
 //!
 //! The operator, 2026-12-01: people write in pieces (a line, ENTER, a line), and an agent answering
 //! each piece loops, so a writer's messages in one conversation wait in a window that opens with the
-//! first and closes after `io.consolidate_seconds` (60 to 180 s), then go as one. A message the
-//! source sends twice is dropped. A node that stops closes its windows at once; one that crashes loses
-//! what waits in them (a v1 limit).
+//! first, then go as one. Since 2026-12-16 the window closes when its writer stops writing: after
+//! `io.silence_seconds` (5 to 30 s, 10 by default) with no other message of theirs in that
+//! conversation, and 60 s from the first at most. A message the source sends twice is dropped.
+//!
+//! When a window's message went, its channel is told which arrivals it joined and whether the
+//! message reached its node (`Went`): a channel that marks what it took marks them then. One that
+//! did not reach it is forgotten here, and its channel brings its arrivals again. A node that
+//! stops closes its windows at once, and they go; one that crashes loses what waits in them, which
+//! its channel reads again from its mark.
 //!
 //! A channel whose messages arrive whole, as a mail, has no window (stage 2 §2): each arrival goes
 //! alone, at once, and is taken only once its message reached its node (FINDINGS A-454).
@@ -33,10 +39,10 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
+use crate::contract::{Arrives, SILENCE_DEFAULT_S, WINDOW_MAX_S};
 use crate::conversations::{now_ms, Conversations};
-use crate::listen::Login;
-use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
+use crate::listen::{Login, WentQueue};
+use crate::message::{Arrival, Conversation, NotTaken, Reply, Went, Writer, STOPPED};
 use crate::open::{refused, OpenRefused, NOT_REGISTERED};
 use crate::outbound::AnsweredError;
 use crate::sent::{SentAction, SentEntry, SentMemory};
@@ -57,8 +63,11 @@ const ROUTER_WAIT: Duration = Duration::from_secs(60);
 const IDENTITY_TARGET: &str = "SY.identity@motherbee";
 /// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
-/// How long a channel has to mark an arrival the skeleton took, before the node stops.
+/// How long a channel has to mark an arrival the skeleton took, or the arrivals of a window whose
+/// message went, before the node stops.
 const MARK_WAIT: Duration = Duration::from_millis(500);
+/// The longest a window stays open from its first message.
+const WINDOW_MAX: Duration = Duration::from_secs(WINDOW_MAX_S);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
 /// names it once the IO runs, and waits for the IO to say so (FINDINGS A-453).
 const PERSON_CHECK_UNCONFIRMED: Duration = Duration::from_secs(1);
@@ -83,9 +92,9 @@ pub(crate) struct Origin {
     pub dst_node: Option<String>,
     /// `identity.timeout_ms`.
     pub identity_timeout: Duration,
-    /// `io.consolidate_seconds`, for a channel whose messages arrive in pieces; None for one whose
-    /// messages arrive whole.
-    pub consolidate: Option<Duration>,
+    /// `io.silence_seconds`, for a channel whose messages arrive in pieces: how long its writer is
+    /// silent before a window closes. None for one whose messages arrive whole.
+    pub silence: Option<Duration>,
     /// `io.person_ilk`: the ED this IO works for (row 10).
     pub person: Option<String>,
 }
@@ -102,8 +111,8 @@ impl Origin {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             identity_timeout: identity_timeout(config),
-            consolidate: match arrives {
-                Arrives::InPieces => Some(Duration::from_secs(consolidate_seconds(config))),
+            silence: match arrives {
+                Arrives::InPieces => Some(Duration::from_secs(silence_seconds(config))),
                 Arrives::Whole => None,
             },
             person: io
@@ -123,12 +132,22 @@ pub(crate) fn identity_timeout(config: &Value) -> Duration {
         .unwrap_or(IDENTITY_TIMEOUT_DEFAULT)
 }
 
-/// `io.consolidate_seconds`, or its default.
-pub(crate) fn consolidate_seconds(config: &Value) -> u64 {
+/// `io.silence_seconds`, or its default.
+pub(crate) fn silence_seconds(config: &Value) -> u64 {
     config
-        .pointer("/io/consolidate_seconds")
+        .pointer("/io/silence_seconds")
         .and_then(Value::as_u64)
-        .unwrap_or(CONSOLIDATE_DEFAULT_S)
+        .unwrap_or(SILENCE_DEFAULT_S)
+}
+
+/// When a window closes: `silence` after its writer's last message, and `WINDOW_MAX` after the
+/// first at most, however the writer goes on writing.
+fn closes_at(
+    opened: tokio::time::Instant,
+    last: tokio::time::Instant,
+    silence: Duration,
+) -> tokio::time::Instant {
+    (last + silence).min(opened + WINDOW_MAX)
 }
 
 /// Where a channel's arrivals go.
@@ -137,6 +156,10 @@ pub(crate) trait ArrivalSink: Send + Sync {
     /// Takes an arrival from the instance at `origin`: `Ok` once it waits in its window, or, for a
     /// channel whose messages arrive whole, once its message went.
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
+
+    /// The node's queue of its windows' words (`Went`): what became of the arrivals each window
+    /// joined, for whichever instance of the channel reads it.
+    fn went(&self) -> Arc<WentQueue>;
 
     /// Starts an instance's task in identity (row 10): the node's channel is written there once the
     /// channel told the node's address (`address`) and its server took its login (`login`), which
@@ -304,6 +327,12 @@ pub(crate) struct Window {
     pub conversation: Conversation,
     pub first_id: String,
     pub first_at: Option<String>,
+    /// The id of each arrival it joined, in the order they were taken: what its channel is told of
+    /// once its message went.
+    pub ids: Vec<String>,
+    /// When it opened, and when its writer's last message came: what closes it.
+    opened: tokio::time::Instant,
+    last: tokio::time::Instant,
     pub texts: Vec<String>,
     pub attachments: Vec<BlobRef>,
     pub left_out: Vec<String>,
@@ -316,12 +345,16 @@ pub(crate) struct Window {
 
 impl Window {
     pub fn new(arrival: &Arrival, writer_ilk: String) -> Self {
+        let now = tokio::time::Instant::now();
         Self {
             writer: arrival.from.clone(),
             writer_ilk,
             conversation: arrival.conversation.clone(),
             first_id: arrival.id.clone(),
             first_at: arrival.at.clone(),
+            ids: Vec::new(),
+            opened: now,
+            last: now,
             texts: Vec::new(),
             attachments: Vec::new(),
             left_out: Vec::new(),
@@ -331,16 +364,21 @@ impl Window {
         }
     }
 
-    /// Adds an arrival's text, files, reply and own data. An arrival whose text the window already
-    /// holds, with no files, is the source's repeat: false, and nothing changes.
+    /// Adds the arrival `id`: its text, files, reply and own data. Its writer wrote now, so the
+    /// window's silence starts again, and its id is one the window joined. An arrival whose text
+    /// the window already holds, with no files, is the source's repeat: false, and nothing else
+    /// changes.
     pub fn add(
         &mut self,
+        id: &str,
         text: &str,
         attachments: Vec<BlobRef>,
         left_out: Vec<String>,
         reply: Option<Reply>,
         data: &Map<String, Value>,
     ) -> bool {
+        self.ids.push(id.trim().to_string());
+        self.last = tokio::time::Instant::now();
         let text = text.trim();
         if attachments.is_empty()
             && left_out.is_empty()
@@ -362,6 +400,11 @@ impl Window {
         }
         self.parts += 1;
         true
+    }
+
+    /// When it closes, its writer silent for `silence`.
+    fn closes_at(&self, silence: Duration) -> tokio::time::Instant {
+        closes_at(self.opened, self.last, silence)
     }
 
     /// The window's text: its messages in order, a line each, then a line for each file left out.
@@ -501,14 +544,15 @@ fn blob_write_failed(error: &anyhow::Error) -> bool {
     )
 }
 
-/// The id a message is remembered by: its conversation and its id in the channel.
-fn seen_key(arrival: &Arrival) -> String {
-    let place = match &arrival.conversation {
+/// The id a message is remembered by: its conversation and its id in the channel. `from` is its
+/// writer's address, which names a conversation between two.
+fn seen_key(from: &str, conversation: &Conversation, id: &str) -> String {
+    let place = match conversation {
         Conversation::Thread { id, thread } => format!("{id}/{thread}"),
         Conversation::Channel { id } => id.clone(),
-        Conversation::Pair => arrival.from.address.trim().to_string(),
+        Conversation::Pair => from.trim().to_string(),
     };
-    format!("{place}\u{1f}{}", arrival.id.trim())
+    format!("{place}\u{1f}{}", id.trim())
 }
 
 /// The line that names a file left out.
@@ -530,6 +574,8 @@ pub(crate) struct Inbound {
     dispatcher: Arc<RouterDispatcher>,
     blobs: BlobToolkit,
     windows: Mutex<HashMap<String, Window>>,
+    /// What became of each window that closed, for the channel (`Listen::went`).
+    went: Arc<WentQueue>,
     seen: Mutex<Seen>,
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
     sent: Mutex<SentMemory>,
@@ -570,6 +616,7 @@ impl Inbound {
             dispatcher,
             blobs: BlobToolkit::new(BlobConfig::default())?,
             windows: Mutex::new(HashMap::new()),
+            went: Arc::new(WentQueue::default()),
             seen: Mutex::new(Seen::default()),
             provisioned: Mutex::new(HashMap::new()),
             sent: Mutex::new(SentMemory::default()),
@@ -951,21 +998,53 @@ impl Inbound {
         }
     }
 
-    /// Closes the window `key`: its message goes to Fluxbee. With the router's link down it waits up
-    /// to a minute; then the message is lost, and the log says so (a v1 limit).
+    /// Waits until the window `key` closes: its writer silent for `silence`, the window's longest
+    /// time over, or the node stopping. Each message of its writer starts the silence again.
+    async fn quiet(&self, key: &str, silence: Duration) {
+        loop {
+            let at = {
+                let windows = lock(&self.windows);
+                windows.get(key).map(|window| window.closes_at(silence))
+            };
+            let Some(at) = at else { return };
+            if tokio::time::Instant::now() >= at {
+                return;
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(at) => {}
+                () = self.stop.begun() => return,
+            }
+        }
+    }
+
+    /// Closes the window `key`: its message goes to Fluxbee, and its channel is told which
+    /// arrivals it joined and whether the message reached its node (`Went`). With the router's
+    /// link down it waits up to a minute. One that did not reach its node is not lost: its
+    /// arrivals are forgotten, so the channel's next delivery of them is taken.
     async fn close(&self, key: String, origin: Origin) {
         let Some(window) = lock(&self.windows).remove(&key) else {
             return;
         };
-        if self.send(&window, &origin).await.is_err() {
-            tracing::error!(node_name = %self.node, parts = window.parts,
-                "a window's message is lost");
+        let reached = self.send(&window, &origin).await;
+        if let Err(not_taken) = &reached {
+            tracing::warn!(node_name = %self.node, parts = window.parts, reason = %not_taken.reason,
+                "a window's message did not reach its node: its channel is told");
+            let mut seen = lock(&self.seen);
+            for id in &window.ids {
+                seen.forget(&seen_key(&window.writer.address, &window.conversation, id));
+            }
         }
+        self.went.push(Went {
+            from: window.writer.address.trim().to_string(),
+            conversation: window.conversation,
+            ids: window.ids,
+            reached,
+        });
     }
 
     /// Sends a window's message to Fluxbee, waiting up to a minute while the router's link is down.
-    /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`. A whole
-    /// message that did not reach its node is not taken either (`first_word`).
+    /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`. One
+    /// that did not reach its node in its first moment is not taken either (`first_word`).
     async fn send(&self, window: &Window, origin: &Origin) -> Result<(), NotTaken> {
         let message = self.message(window, origin).map_err(|error| {
             if blob_write_failed(&error) {
@@ -993,18 +1072,19 @@ impl Inbound {
         }
         let note = TraceNote { to: None, act };
         let trace_id = message.routing.trace_id.clone();
-        let (first_word, heard) = if origin.consolidate.is_none() {
-            let (first_word, heard) = oneshot::channel();
-            (Some(first_word), Some(heard))
-        } else {
-            (None, None)
-        };
+        let (first_word, heard) = oneshot::channel();
         // Its way back is kept before it goes: its answer may come at once.
         if let Some(thread_id) = message.meta.thread_id.as_deref() {
             self.conversations
                 .came(thread_id, &window.first_id, window.reply.as_ref(), now_ms());
         }
-        let entry = SentEntry::new(message.clone(), window.reply.clone(), first_word);
+        let whole = origin.silence.is_none();
+        let entry = SentEntry::new(
+            message.clone(),
+            window.reply.clone(),
+            whole,
+            Some(first_word),
+        );
         lock(&self.sent).remember(entry, Instant::now());
         if let Err(error) = sender.send_traced(message, note).await {
             lock(&self.sent).forget(&trace_id);
@@ -1015,17 +1095,15 @@ impl Inbound {
                 _ => NotTaken::new("router_down"),
             });
         }
-        if let Some(heard) = heard {
-            self.first_word(&trace_id, heard).await?;
-        }
+        self.first_word(&trace_id, heard).await?;
         tracing::info!(node_name = %self.node, trace_id = %trace_id, parts = window.parts,
             "a message went to Fluxbee");
         Ok(())
     }
 
-    /// Waits for the first word of a whole message that went: an error when it did not reach its node,
-    /// so its channel keeps it. With none in 300 ms it is taken, and word that comes later is acted on
-    /// from the memory of what was sent.
+    /// Waits for the first word of a message that went: an error when it did not reach its node, so
+    /// its channel keeps it, or reads its pieces again. With none in 300 ms it reached it, and word
+    /// that comes later is acted on from the memory of what was sent.
     async fn first_word(
         &self,
         trace_id: &str,
@@ -1106,6 +1184,10 @@ impl ArrivalSink for InboundHandle {
         person_rule(own.as_ref(), held.as_ref(), person, &inbound.tenant)
             .ok()
             .flatten()
+    }
+
+    fn went(&self) -> Arc<WentQueue> {
+        Arc::clone(&self.0.went)
     }
 
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
@@ -1202,20 +1284,22 @@ impl InboundHandle {
         if self.address_refused().is_some() {
             return Err(NotTaken::new("address_refused"));
         }
-        let seen = seen_key(&arrival);
-        match origin.consolidate {
-            Some(consolidate) => self.take_piece(arrival, origin, seen, consolidate).await,
+        let seen = seen_key(&arrival.from.address, &arrival.conversation, &arrival.id);
+        match origin.silence {
+            Some(silence) => self.take_piece(arrival, origin, seen, silence).await,
             None => self.take_whole(arrival, origin, seen).await,
         }
     }
 
-    /// A piece: it waits in its writer's window, which opens with the first.
+    /// A piece: it waits in its writer's window, which opens with the first and closes once the
+    /// writer is silent for `silence` (`quiet`). Its channel hears of it again when the window's
+    /// message went (`close`).
     async fn take_piece(
         &self,
         arrival: Arrival,
         origin: &Origin,
         seen: String,
-        consolidate: Duration,
+        silence: Duration,
     ) -> Result<(), NotTaken> {
         let inbound = &self.0;
         if lock(&inbound.seen).contains(&seen, Instant::now()) {
@@ -1246,6 +1330,7 @@ impl InboundHandle {
                     }
                     let window = windows.get_mut(&key).expect("the window just checked");
                     if !window.add(
+                        &arrival.id,
                         &arrival.text,
                         stored,
                         left_out,
@@ -1260,7 +1345,7 @@ impl InboundHandle {
             }
         };
         let Some(opened) = opened else {
-            return Box::pin(self.take_piece(arrival, origin, seen, consolidate)).await;
+            return Box::pin(self.take_piece(arrival, origin, seen, silence)).await;
         };
         lock(&inbound.seen).insert(seen, Instant::now());
         if opened {
@@ -1268,11 +1353,10 @@ impl InboundHandle {
             let origin = origin.clone();
             let held = inbound.stop.hold();
             tokio::spawn(async move {
-                tokio::select! {
-                    () = tokio::time::sleep(consolidate) => {}
-                    () = handle.0.stop.begun() => {}
-                }
+                handle.0.quiet(&key, silence).await;
                 handle.0.close(key, origin).await;
+                // Its channel marks them now; a node that stopped first would read them again.
+                tokio::time::sleep(MARK_WAIT).await;
                 drop(held);
             });
         }
@@ -1308,6 +1392,7 @@ impl InboundHandle {
         let (stored, left_out) = inbound.store_files(arrival)?;
         let mut window = Window::new(arrival, writer_ilk);
         window.add(
+            &arrival.id,
             &arrival.text,
             stored,
             left_out,
@@ -1458,13 +1543,21 @@ mod tests {
         );
         let mut window = Window::new(&arrival, "ilk:ana".to_string());
         let none = Map::new();
-        assert!(window.add("hola", vec![], vec![], None, &none));
-        assert!(window.add("quiero cambiar mi turno", vec![], vec![], None, &none));
+        assert!(window.add("m-1", "hola", vec![], vec![], None, &none));
+        assert!(window.add(
+            "m-2",
+            "quiero cambiar mi turno",
+            vec![],
+            vec![],
+            None,
+            &none
+        ));
         assert!(
-            !window.add("hola", vec![], vec![], None, &none),
+            !window.add(" m-3 ", "hola", vec![], vec![], None, &none),
             "the same text again"
         );
         assert!(window.add(
+            "m-4",
             "",
             vec![],
             vec![left_out_line("video.mp4")],
@@ -1481,6 +1574,63 @@ mod tests {
             "hola\nquiero cambiar mi turno\n[The file 'video.mp4' was left out: it is larger than 100 MB.]"
         );
         assert_eq!(window.reply.as_ref().unwrap().address, "chat-1");
+        // Every arrival it joined, the repeat too: its channel is told of them all.
+        assert_eq!(window.ids, ["m-1", "m-2", "m-3", "m-4"]);
+        assert_eq!(window.first_id, "m-1");
+    }
+
+    /// A window closes once its writer is silent (the operator, 2026-12-16): each message starts
+    /// the silence again, and 60 s from the first it closes however the writer goes on.
+    #[test]
+    fn a_window_closes_on_its_writers_silence_and_a_minute_at_most() {
+        let opened = tokio::time::Instant::now();
+        let silence = Duration::from_secs(10);
+        let after = |seconds: u64| opened + Duration::from_secs(seconds);
+        assert_eq!(closes_at(opened, opened, silence), after(10), "one message");
+        assert_eq!(closes_at(opened, after(9), silence), after(19));
+        assert_eq!(closes_at(opened, after(49), silence), after(59));
+        assert_eq!(closes_at(opened, after(50), silence), after(60));
+        assert_eq!(
+            closes_at(opened, after(58), silence),
+            after(WINDOW_MAX_S),
+            "a writer who goes on writing"
+        );
+        assert_eq!(
+            closes_at(opened, after(4), Duration::from_secs(30)),
+            after(34)
+        );
+    }
+
+    /// A message's silence starts when it is added to its window.
+    #[test]
+    fn a_message_added_starts_its_windows_silence_again() {
+        let arrival = Arrival::new(Writer::person("u-1"), Conversation::pair(), "m-1", "hola");
+        let mut window = Window::new(&arrival, "ilk:ana".to_string());
+        let silence = Duration::from_secs(10);
+        let first = window.closes_at(silence);
+        assert_eq!(first, window.opened + silence);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(window.add("m-1", "hola", vec![], vec![], None, &Map::new()));
+        assert!(window.closes_at(silence) > first, "the writer wrote again");
+    }
+
+    /// What names a taken message is its conversation and its id: the key its window forgets it
+    /// by is the one it was remembered by.
+    #[test]
+    fn a_message_is_forgotten_by_the_key_it_was_remembered_by() {
+        let pair = seen_key(" T1/U1 ", &Conversation::pair(), " 17.0001 ");
+        assert_eq!(pair, "T1/U1\u{1f}17.0001");
+        assert_ne!(pair, seen_key("T1/U2", &Conversation::pair(), "17.0001"));
+        let thread = Conversation::thread("C1", "17.0000");
+        assert_eq!(
+            seen_key("T1/U1", &thread, "17.0001"),
+            seen_key("T1/U2", &thread, "17.0001"),
+            "a thread's message is one, whoever wrote it"
+        );
+        assert_ne!(
+            seen_key("T1/U1", &Conversation::channel("C1"), "17.0001"),
+            seen_key("T1/U1", &thread, "17.0001")
+        );
     }
 
     #[test]
@@ -1497,10 +1647,10 @@ mod tests {
             data
         };
         let mut window = Window::new(&arrival, "ilk:ana".to_string());
-        assert!(window.add("hola", vec![], vec![], None, &data("copy")));
-        assert!(window.add("otra", vec![], vec![], None, &data("bounce")));
-        assert!(!window.add("hola", vec![], vec![], None, &data("copy")));
-        assert!(window.add("y otra", vec![], vec![], None, &Map::new()));
+        assert!(window.add("m-1", "hola", vec![], vec![], None, &data("copy")));
+        assert!(window.add("m-2", "otra", vec![], vec![], None, &data("bounce")));
+        assert!(!window.add("m-3", "hola", vec![], vec![], None, &data("copy")));
+        assert!(window.add("m-4", "y otra", vec![], vec![], None, &Map::new()));
         let io = io_context(&window, "email", "pair");
         assert_eq!(io["notice"]["kind"], "bounce", "the last data brought");
         assert_eq!(io["channel"], "email");
@@ -1550,25 +1700,22 @@ mod tests {
     fn the_origin_reads_the_configs_keys() {
         let origin = Origin::of(
             "room-1".to_string(),
-            &json!({"io": {"dst_node": "AI.a@motherbee", "consolidate_seconds": 120},
+            &json!({"io": {"dst_node": "AI.a@motherbee", "silence_seconds": 20},
                     "identity": {"timeout_ms": 3000}}),
             Arrives::InPieces,
         );
         assert_eq!(origin.dst_node.as_deref(), Some("AI.a@motherbee"));
-        assert_eq!(origin.consolidate, Some(Duration::from_secs(120)));
+        assert_eq!(origin.silence, Some(Duration::from_secs(20)));
         assert_eq!(origin.identity_timeout, Duration::from_millis(3000));
         let bare = Origin::of("room-1".to_string(), &json!({}), Arrives::InPieces);
         assert_eq!(bare.dst_node, None);
-        assert_eq!(
-            bare.consolidate,
-            Some(Duration::from_secs(CONSOLIDATE_DEFAULT_S))
-        );
+        assert_eq!(bare.silence, Some(Duration::from_secs(SILENCE_DEFAULT_S)));
         let whole = Origin::of(
             "box@example.com".to_string(),
             &json!({"io": {"dst_node": "AI.a@motherbee"}}),
             Arrives::Whole,
         );
-        assert_eq!(whole.consolidate, None);
+        assert_eq!(whole.silence, None);
     }
 
     #[test]

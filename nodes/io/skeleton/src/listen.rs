@@ -1,15 +1,62 @@
-//! What a channel's `listen` uses: hand an arrival over, take a call from SY.edge, report its
-//! connection (docs/io/io-skeleton-v1.md §3). The skeleton holds the other ends.
+//! What a channel's `listen` uses: hand an arrival over, hear what became of a window's messages,
+//! take a call from SY.edge, report its connection (docs/io/io-skeleton-v1.md §3). The skeleton
+//! holds the other ends.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use fluxbee_sdk::delivery::retry_delay;
 use serde_json::{json, Map, Value};
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 
-use crate::message::{Arrival, NotTaken, STOPPED};
+use crate::message::{Arrival, NotTaken, Went, STOPPED};
 use crate::tally::{Tally, IN_A_ROW};
+
+/// How many words of closed windows wait for the channel to read them, at most: past that the
+/// oldest goes, as when a channel never reads them.
+const WENT_MAX: usize = 4_096;
+
+/// The words of the windows that closed (`Went`), kept by the node for whichever instance of its
+/// channel runs: a window one instance opened may close under the next (a new config or
+/// credential), which reads its word.
+#[derive(Default)]
+pub(crate) struct WentQueue {
+    words: std::sync::Mutex<VecDeque<Went>>,
+    told: Notify,
+}
+
+impl WentQueue {
+    /// Adds a window's word.
+    pub fn push(&self, went: Went) {
+        {
+            let mut words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
+            if words.len() >= WENT_MAX {
+                words.pop_front();
+                tracing::debug!("nobody reads the windows' words: the oldest is dropped");
+            }
+            words.push_back(went);
+        }
+        self.told.notify_one();
+    }
+
+    fn pop(&self) -> Option<Went> {
+        self.words
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+
+    /// The next word, waited for. Dropped while it waits, it took none.
+    pub async fn next(&self) -> Went {
+        loop {
+            if let Some(went) = self.pop() {
+                return went;
+            }
+            self.told.notified().await;
+        }
+    }
+}
 
 /// The connection of a channel that dials out, as its status reports it (`extensions.connection`,
 /// the fields SY.deploy reads).
@@ -128,6 +175,9 @@ pub struct Listen {
     address: Arc<watch::Sender<Option<String>>>,
     /// What `arrived` answered, for the status (FINDINGS A-442).
     tally: Arc<std::sync::Mutex<Tally>>,
+    /// The words of the windows that closed, for a channel whose messages arrive in pieces; none
+    /// for one whose messages arrive whole.
+    went: Option<Arc<WentQueue>>,
 }
 
 /// The skeleton's ends of a `Listen`.
@@ -139,10 +189,12 @@ pub(crate) struct ListenEnds {
 }
 
 /// A `Listen` and the skeleton's ends, each queue holding `capacity` items; what `arrived` answers
-/// is counted in `tally`.
+/// is counted in `tally`. `went` is the node's queue of its windows' words, for a channel whose
+/// messages arrive in pieces.
 pub(crate) fn listen_pair(
     capacity: usize,
     tally: Arc<std::sync::Mutex<Tally>>,
+    went: Option<Arc<WentQueue>>,
 ) -> (Listen, ListenEnds) {
     let (arrivals_tx, arrivals_rx) = mpsc::channel(capacity);
     let (requests_tx, requests_rx) = mpsc::channel(capacity);
@@ -155,6 +207,7 @@ pub(crate) fn listen_pair(
             connection: Arc::new(connection_tx),
             address: Arc::new(address_tx),
             tally,
+            went,
         },
         ListenEnds {
             arrivals: arrivals_rx,
@@ -220,10 +273,11 @@ impl Login {
 
 impl Listen {
     /// Hands an arrival to the skeleton. `Ok` once the skeleton took it: for a channel whose messages
-    /// arrive in pieces, once it waits in its window; for one whose messages arrive whole, once its
-    /// message reached its node. `NotTaken` says why not, and whether that lasts: for the moment, the
-    /// channel keeps the arrival and brings it again after its `wait`; lasting, it goes on without it.
-    /// The answer is counted for the status (`extensions.arrivals`).
+    /// arrive in pieces, once it waits in its window, and `went` says later whether its window's
+    /// message reached its node; for one whose messages arrive whole, once its message reached its
+    /// node. `NotTaken` says why not, and whether that lasts: for the moment, the channel keeps the
+    /// arrival and brings it again after its `wait`; lasting, it goes on without it. The answer is
+    /// counted for the status (`extensions.arrivals`).
     pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
         let id = arrival.id.trim().to_string();
         let mut taken = self.hand_over(arrival).await;
@@ -265,9 +319,13 @@ impl Listen {
             }
             _ => {}
         }
-        if let Some(waited) = tally.waited(now) {
-            tracing::info!(id = %id, waited_s = waited.as_secs(),
-                "the arrival that waited in its channel waits no more");
+        // A piece only waits in its window: `went` says when what waited in the channel waits no more.
+        let in_a_window = self.went.is_some() && taken.is_ok();
+        if !in_a_window {
+            if let Some(waited) = tally.waited(now) {
+                tracing::info!(id = %id, waited_s = waited.as_secs(),
+                    "the arrival that waited in its channel waits no more");
+            }
         }
         match taken {
             Ok(()) => {
@@ -282,6 +340,61 @@ impl Listen {
                 tracing::warn!(id = %id, reason = %refusal.reason,
                     "an arrival was refused for good: the channel goes on without it");
                 let tag = Some(id).filter(|id| !id.is_empty());
+                if tally.not_ok(now, &refusal.reason, tag) {
+                    tracing::warn!(
+                        in_a_row = IN_A_ROW,
+                        "arrivals in a row were refused for good: the node reads DEGRADED \
+                         (arrivals_refused) until as many are taken or a new instance starts"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Word of the next window that closed, for a channel whose messages arrive in pieces: the
+    /// arrivals it joined, and whether their one message reached its node. A channel that marks
+    /// what it took marks them on `Ok`. Not reached for the moment, the skeleton forgot them: the
+    /// channel brings them again after the word's `wait`, longer each time, and the status says
+    /// that they wait (`extensions.arrivals.waiting`); lasting, it goes on without them, and they
+    /// are counted as refused. The node keeps the words while no instance reads them, so a new
+    /// instance reads those of the windows the one before opened. A future dropped while it waits
+    /// took no word. For a channel whose messages arrive whole it never answers.
+    pub async fn went(&self) -> Went {
+        let Some(queue) = self.went.as_ref() else {
+            return std::future::pending().await;
+        };
+        let mut went = queue.next().await;
+        self.count_went(&mut went);
+        went
+    }
+
+    /// Counts a window's word: one that did not reach its node waits in its channel (A-454), or
+    /// was refused for good (A-442); one that reached it ends the wait.
+    fn count_went(&self, went: &mut Went) {
+        let now = Instant::now();
+        let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut went.reached {
+            Ok(()) => {
+                if let Some(waited) = tally.waited(now) {
+                    tracing::info!(
+                        waited_s = waited.as_secs(),
+                        "the messages that waited in their channel wait no more"
+                    );
+                }
+            }
+            Err(refusal) if refusal.reason == STOPPED => {}
+            Err(refusal) if !refusal.lasting => {
+                let tries = tally.waits(now, &refusal.reason);
+                refusal.wait = retry_delay(tries);
+                if tries == 1 {
+                    tracing::warn!(reason = %refusal.reason, messages = went.ids.len(),
+                        "a window's message did not reach its node: its messages wait in their channel, and are brought again");
+                }
+            }
+            Err(refusal) => {
+                tracing::warn!(reason = %refusal.reason, messages = went.ids.len(),
+                    "a window's message was refused for good: the channel goes on without its messages");
+                let tag = went.ids.first().map(String::as_str);
                 if tally.not_ok(now, &refusal.reason, tag) {
                     tracing::warn!(
                         in_a_row = IN_A_ROW,
@@ -333,7 +446,98 @@ mod tests {
     }
 
     fn pair(capacity: usize) -> (Listen, ListenEnds) {
-        listen_pair(capacity, tally())
+        listen_pair(capacity, tally(), None)
+    }
+
+    /// A `Listen` of a channel whose messages arrive in pieces, with the node's queue of words.
+    fn pieces() -> (Listen, ListenEnds, Arc<WentQueue>) {
+        let queue = Arc::new(WentQueue::default());
+        let (listen, ends) = listen_pair(8, tally(), Some(Arc::clone(&queue)));
+        (listen, ends, queue)
+    }
+
+    fn went(ids: &[&str], reached: Result<(), NotTaken>) -> Went {
+        Went {
+            from: "u-1".to_string(),
+            conversation: Conversation::pair(),
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+            reached,
+        }
+    }
+
+    /// The words of the windows are the node's: one pushed while no instance reads is read by
+    /// the next, in order, and a reader that waits is woken by the next word.
+    #[tokio::test]
+    async fn a_windows_word_waits_for_whichever_instance_reads_it() {
+        let (first, _ends, queue) = pieces();
+        queue.push(went(&["m-1", "m-2"], Ok(())));
+        queue.push(went(&["m-3"], Ok(())));
+        drop(first);
+        let (listen, _ends) = listen_pair(8, tally(), Some(Arc::clone(&queue)));
+        assert_eq!(listen.went().await.ids, ["m-1", "m-2"]);
+        assert_eq!(listen.went().await.ids, ["m-3"]);
+        let reader = {
+            let listen = listen.clone();
+            tokio::spawn(async move { listen.went().await })
+        };
+        tokio::task::yield_now().await;
+        queue.push(went(&["m-4"], Ok(())));
+        assert_eq!(reader.await.expect("the reader").ids, ["m-4"]);
+        // A wait that is dropped took none.
+        let dropped = tokio::time::timeout(std::time::Duration::from_millis(20), listen.went());
+        assert!(dropped.await.is_err());
+        queue.push(went(&["m-5"], Ok(())));
+        assert_eq!(listen.went().await.ids, ["m-5"]);
+    }
+
+    /// A window whose message did not reach its node waits in its channel, longer each time, and
+    /// the status says so; pieces that wait in a window again do not end that wait, the word that
+    /// they reached their node does. A lasting one is counted as refused.
+    #[tokio::test]
+    async fn a_window_that_did_not_reach_its_node_waits_longer_each_time() {
+        let (listen, mut ends, queue) = pieces();
+        let core = tokio::spawn(async move {
+            while let Some(handoff) = ends.arrivals.recv().await {
+                handoff.answer.send(Ok(())).expect("answer");
+            }
+        });
+        for wait in [5, 10, 20] {
+            assert_eq!(listen.arrived(arrival("m-1")).await, Ok(()));
+            queue.push(went(
+                &["m-1"],
+                Err(NotTaken::new("undelivered: NODE_NOT_FOUND")),
+            ));
+            let word = listen.went().await;
+            let refusal = word.reached.unwrap_err();
+            assert!(!refusal.lasting);
+            assert_eq!(refusal.wait.as_secs(), wait, "later each time");
+        }
+        let status = listen.tally.lock().unwrap().status(Instant::now());
+        assert_eq!(status["waiting"]["reason"], "undelivered: NODE_NOT_FOUND");
+        assert_eq!(status["waiting"]["tries"], 3);
+        assert_eq!(status["taken"], 3, "each piece was taken into a window");
+
+        assert_eq!(listen.arrived(arrival("m-1")).await, Ok(()));
+        queue.push(went(&["m-1"], Ok(())));
+        assert_eq!(listen.went().await.reached, Ok(()));
+        let status = listen.tally.lock().unwrap().status(Instant::now());
+        assert!(status.get("waiting").is_none(), "nothing waits any more");
+
+        queue.push(went(&["m-9", "m-10"], Err(NotTaken::lasting("not_built"))));
+        assert!(listen.went().await.reached.unwrap_err().lasting);
+        let status = listen.tally.lock().unwrap().status(Instant::now());
+        assert_eq!(status["refused"], 1);
+        assert_eq!(status["last_refusal"]["id"], "m-9");
+        drop(listen);
+        core.await.expect("core");
+    }
+
+    /// A channel whose messages arrive whole has no window: no word ever comes.
+    #[tokio::test]
+    async fn a_whole_channel_hears_no_word_of_windows() {
+        let (listen, _ends) = pair(1);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(20), listen.went());
+        assert!(waited.await.is_err());
     }
 
     #[tokio::test]
