@@ -975,20 +975,25 @@ impl<C: Channel> Sends<C> {
     ) -> Result<(), NotSent> {
         let node = self.control.settings.node_name.as_str();
         out.person_name = self.control.person_name();
+        // Its line in the log says when it left the node, on which trace, and no address or id of
+        // its medium (FINDINGS A-563).
+        let (files, started) = (out.files.len(), Instant::now());
         match send_through(instance, &out, SEND_DEADLINE).await {
-            Ok(id) => {
+            Ok(_) => {
                 // Its conversation is kept 400 days from its last message, this one (§6.2).
                 if let Some(thread_id) = out.thread_id.as_deref() {
                     self.inbound.0.conversations().went(thread_id, now_ms());
                 }
                 self.control.send_went();
-                tracing::debug!(node_name = %node, trace_id = %trace_id, id = ?id, "{what} went out");
+                tracing::info!(node_name = %node, trace_id = %trace_id, files,
+                    ms = started.elapsed().as_millis() as u64, "{what} went to its medium");
                 Ok(())
             }
             Err(not_sent) => {
                 self.control.send_failed(&not_sent.why, trace_id);
                 tracing::warn!(node_name = %node, trace_id = %trace_id, error = %not_sent.why,
-                    may_go_later = not_sent.may_go_later, "{what} was not sent");
+                    may_go_later = not_sent.may_go_later, files,
+                    ms = started.elapsed().as_millis() as u64, "{what} was not sent");
                 Err(not_sent)
             }
         }

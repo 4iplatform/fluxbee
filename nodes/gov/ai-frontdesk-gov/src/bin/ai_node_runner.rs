@@ -1453,7 +1453,10 @@ impl GenericAiNode {
                 openai.model_settings.clone(),
                 account,
             );
-            let runner = FunctionCallingRunner::new(FunctionCallingConfig::default());
+            let runner = FunctionCallingRunner::new(FunctionCallingConfig {
+                trace_id: ctx.trace_id.clone(),
+                ..FunctionCallingConfig::default()
+            });
             let immediate_memory = self.load_immediate_memory_for_input(openai, ctx).await;
             let run_input = self.build_function_run_input(
                 input.clone(),

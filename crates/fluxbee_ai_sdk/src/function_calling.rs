@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -289,6 +290,9 @@ pub struct FunctionCallingConfig {
     /// `ToolChoice::None` the run runs no tool: a turn that returns a call anyway ends the run with
     /// an error, and the call is never made.
     pub tool_choice: ToolChoice,
+    /// The trace of the turn the run answers, when it answers one: the log line of each tool call
+    /// names it (FINDINGS A-564).
+    pub trace_id: Option<String>,
 }
 
 impl Default for FunctionCallingConfig {
@@ -297,6 +301,7 @@ impl Default for FunctionCallingConfig {
             max_turns: DEFAULT_MAX_TURNS,
             output_schema: None,
             tool_choice: ToolChoice::Auto,
+            trace_id: None,
         }
     }
 }
@@ -478,7 +483,7 @@ impl FunctionCallingRunner {
                 content: response.assistant_text,
                 calls: tool_calls.clone(),
             });
-            let results = dispatch_tool_calls(tools, tool_calls).await;
+            let results = dispatch(tools, tool_calls, self.config.trace_id.as_deref()).await;
             for result in results {
                 items.push(FunctionLoopItem::ToolResult { result });
             }
@@ -791,8 +796,20 @@ pub async fn dispatch_tool_calls(
     tools: &FunctionToolRegistry,
     calls: Vec<FunctionToolCall>,
 ) -> Vec<FunctionToolResult> {
+    dispatch(tools, calls, None).await
+}
+
+/// Runs a turn's tool calls, in order, and writes a line in the log for each: the tool, how it
+/// ended, how long it took, and the turn's trace when the run has one (FINDINGS A-564). Never an
+/// argument, and never a word of what the tool answered.
+async fn dispatch(
+    tools: &FunctionToolRegistry,
+    calls: Vec<FunctionToolCall>,
+    trace_id: Option<&str>,
+) -> Vec<FunctionToolResult> {
     let mut out = Vec::with_capacity(calls.len());
     for call in calls {
+        let started = Instant::now();
         let maybe_tool = tools.get(&call.name);
         let result = match maybe_tool {
             Some(tool) => match tool.call(call.arguments.clone()).await {
@@ -818,13 +835,40 @@ pub async fn dispatch_tool_calls(
                 response_id: call.response_id,
                 name: call.name,
                 arguments: call.arguments,
-                output: Value::String("unknown_tool".to_string()),
+                output: Value::String(UNKNOWN_TOOL.to_string()),
                 is_error: true,
             },
         };
+        tracing::info!(
+            trace_id = trace_id.unwrap_or_default(),
+            tool = %result.name,
+            outcome = outcome_of(&result),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a tool ran"
+        );
         out.push(result);
     }
     out
+}
+
+/// What a call of a tool the agent does not have gets for an answer.
+const UNKNOWN_TOOL: &str = "unknown_tool";
+
+/// How a tool call ended, for its line in the log: `ok`; the code of the refusal its answer
+/// carries (a tool's refusal is an answer with an `error_code`); `failed` when the tool gave an
+/// error; `unknown_tool` when the agent has no such tool.
+fn outcome_of(result: &FunctionToolResult) -> &str {
+    if !result.is_error {
+        return result
+            .output
+            .get("error_code")
+            .and_then(Value::as_str)
+            .unwrap_or("ok");
+    }
+    match result.output.as_str() {
+        Some(UNKNOWN_TOOL) => UNKNOWN_TOOL,
+        _ => "failed",
+    }
 }
 
 #[cfg(test)]
@@ -943,6 +987,31 @@ mod tests {
         async fn call(&self, _arguments: Value) -> Result<Value> {
             Ok(json!({}))
         }
+    }
+
+    #[test]
+    fn a_tool_calls_line_says_how_it_ended_and_no_word_of_its_answer() {
+        let result = |output: Value, is_error: bool| FunctionToolResult {
+            call_id: "call_1".to_string(),
+            response_id: None,
+            name: "case_write".to_string(),
+            arguments: json!({}),
+            output,
+            is_error,
+        };
+        assert_eq!(outcome_of(&result(json!({"status": "ok"}), false)), "ok");
+        assert_eq!(outcome_of(&result(json!("a plain answer"), false)), "ok");
+        let refusal = json!({"status": "error", "error_code": "not_sent",
+            "message": "case_write: the mail did not go."});
+        assert_eq!(outcome_of(&result(refusal, false)), "not_sent");
+        assert_eq!(
+            outcome_of(&result(json!("unknown_tool"), true)),
+            "unknown_tool"
+        );
+        assert_eq!(
+            outcome_of(&result(json!("the store did not answer"), true)),
+            "failed"
+        );
     }
 
     #[test]

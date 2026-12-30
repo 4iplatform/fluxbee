@@ -229,6 +229,7 @@ async fn explanation_turn(
         max_turns: 1,
         output_schema: None,
         tool_choice: ToolChoice::None,
+        trace_id: None,
     });
     let mut tools = FunctionToolRegistry::new();
     for definition in chat_tools {

@@ -105,6 +105,18 @@ pub struct Run {
     heard_until: Option<Ts>,
 }
 
+/// The line of a DM's reading that went through messages no event of the socket had just brought:
+/// those that came while the node was not listening, and those that waited (FINDINGS A-563). It
+/// names no DM.
+fn caught_line(messages: u32) {
+    if messages > 0 {
+        tracing::info!(
+            messages,
+            "a DM was read from its mark: it held messages the socket had not just brought"
+        );
+    }
+}
+
 /// How taking a message went.
 enum Taken {
     /// Handed to the skeleton, or left alone for good.
@@ -481,6 +493,8 @@ impl Dms {
             );
         }
         let mut held: BTreeSet<Ts> = BTreeSet::new();
+        // The messages this reading goes through that the socket's event did not bring.
+        let mut caught = 0u32;
         for message in messages.iter().rev() {
             let ts = message["ts"].as_str().and_then(Ts::read);
             if let Some(ts) = &ts {
@@ -492,13 +506,16 @@ impl Dms {
                     if settled {
                         continue;
                     }
-                    if !owed && live != Some(&piece.ts) {
+                    let again = live != Some(&piece.ts);
+                    if !owed && again {
                         self.read_again.fetch_add(1, Ordering::Relaxed);
                     }
                     if let Taken::Later(wait) = self.take(run, &piece).await {
                         agenda.add(channel, wait);
+                        caught_line(caught);
                         return false;
                     }
+                    caught += u32::from(again);
                 }
                 // The app's own, and whatever else is no person's: the mark passes it.
                 Read::Not(_) => {
@@ -530,6 +547,7 @@ impl Dms {
                 );
             }
         }
+        caught_line(caught);
         self.read_set().insert(channel.to_string());
         true
     }

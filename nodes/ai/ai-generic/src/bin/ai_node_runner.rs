@@ -1745,6 +1745,7 @@ impl GenericAiNode {
     ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
         let runner = FunctionCallingRunner::new(FunctionCallingConfig {
             output_schema: contract.and_then(MessageContract::output_schema).cloned(),
+            trace_id: ctx.trace_id.clone(),
             ..FunctionCallingConfig::default()
         });
         // The agent's memory is cognition's package, in the input's memory block: never the AI

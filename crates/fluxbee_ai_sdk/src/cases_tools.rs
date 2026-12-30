@@ -2490,7 +2490,16 @@ impl AgentTool for CaseWriteTool {
         };
         let matter = match went {
             Ok(matter) => matter,
-            Err(error) => return Ok(refused(error)),
+            Err(error) => {
+                // The medium it was tried by, which its refusal's line does not say (A-564).
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = tool,
+                    channel = %channel_of(&conversation),
+                    "a case's message did not go by the medium it was tried by"
+                );
+                return Ok(refused(error));
+            }
         };
         // The case records it, in one write: the case named, or the one it opens with it.
         let channel = channel_of(&conversation).to_string();
