@@ -1353,3 +1353,31 @@ holds today is not known. Full, an upload is refused and rule 5 applies.
 **For the live checks and the gate:** the test member's token holds no `files:write` (read live: 9 scopes,
 none of files): as it is, the test member uploads no file by the API.
 
+**Point 4, the build's order (decided 2026-12-30).** The operator: *"Si, coincido con todo. Continúa"*. Two
+live checks before the code; two parts in the Slack node (what comes in, what goes out), each with its
+details agreed before its code and tested by GitHub's CI; one release, 0.1.236, with the two log lines of
+FINDINGS A-563 (an IO node says an answer went) and A-564 (an AI node says which tool ran); one gate: a PDF
+with a question answered from its content, a file asked for and answered in the DM, a text and a file sent
+apart joined in one message, and the controls (a DM of text alone, files by mail).
+
+**Live check A (2026-12-30 01:34Z, the gate ED's app in the test DM; the tool is outside the repo).** One
+message was left in the test DM, with two small text files. The live node left it alone (its own app's).
+
+- `files.getUploadURLExternal` (0.2 s) answers `upload_url` (Slack's files host) and `file_id`; the bytes go
+  by POST with no token, answered `200`, `OK - <size>` (0.4 s).
+- `files.completeUploadExternal` with **two files, the DM's id as `channel_id` and `blocks` holding one
+  `markdown` block** (0.5 s): accepted, and **ONE message** carries the text and both files (`files: 2`,
+  `upload: true`, no subtype). Its text is stored as today's answers are, Markdown turned into `rich_text`
+  blocks (a list, a `table` block for a table): **point 2's (a) holds.**
+- Its answer brings the whole file objects, and the share's `ts` is in them
+  (`shares.private.<the DM>[].ts`); the message was in the DM's history 0.2 s later. `files.info` answers the
+  same.
+- A file object in the DM's history is whole: `name`, `title`, `mimetype`, `filetype`, `size`, `mode`,
+  `file_access: visible`, `url_private` and `url_private_download` on Slack's files host. A small text file
+  is `mode: snippet`, and its bytes are read as any file's.
+- `url_private` and `url_private_download` with the app's token: `200`, the bytes sent. With no token: `302`.
+  So a redirect is never followed with the token: it means the file is not given.
+- Not checked by A (check B's, a file a PERSON uploads): the person's message as the node hears it
+  (`file_share`), and the app's token reading that person's file. The test member's token needs `files:write`
+  for it (the operator adds it to the member's app).
+
