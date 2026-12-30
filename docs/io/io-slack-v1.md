@@ -1600,3 +1600,22 @@ session's own record (the operator's messages and my answers), the node's code, 
   a stage 0 of live checks as a member of what was not tried, with a member account for the test ED and its key app
   (their step); then the node's change, its details agreed before its code; then stage 3 on it.
 
+### 12.8 After the decision: stage 0 agreed, why an app stays, and a parenthesis on one app per workspace (2026-12-30)
+
+- **Stage 0 agreed** (the operator: *"OK, cambio de rumbo con datos, listo arranca etapa0"*). Nothing of it was
+  created or run: they stopped it at once with a question (below).
+- **For later, theirs:** *"despues veremos como automatizar lo mejor posible el registro del ED, usando el email del
+  ED para mi sera retransmitir el mensaje y listo"*. The ED's own mailbox is its account's email in Slack, and
+  Slack's mail to it (the invitation, the code) is passed on. Not designed.
+- **Why an app at all** (their question: *"porque APP ?"*). Slack lets no program in with a user and a password: a
+  program acts as an account only with a token, and Slack issues a token only to an app that the account
+  authorizes once in a browser. Read again in the talk of 2026-12-14, where the same was answered. The app that
+  goes is the agent app, the ED's face with its bot user and its label. The one that stays is where the member's
+  token comes from: it appears in no message, channel or member list (checked live 2026-12-15, the member's posts
+  carried no label). Set aside, each with its reason: driving Slack's web with a password (not supported, against
+  its terms, broken by a captcha or a second factor); the old real-time API (closed to new apps); Slack's MCP
+  (it needs a registered app as well and pushes nothing).
+- **The parenthesis they opened** (*"quiero entender que implica costo/beneficio tener una app en slack, una sola
+  por workspace y llevar el problema al IO, hacer que el IO mantenga todos los canales de comunicacion del
+  workspace con varios eds ... incluso si hay cosas que cambiar en lo hecho"*). Stage 0 waits on it. What was read
+  for it and what was put: §12.9.
