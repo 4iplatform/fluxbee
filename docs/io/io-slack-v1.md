@@ -1661,14 +1661,16 @@ session's own record (the operator's messages and my answers), the node's code, 
   - the connection package launches one node for each ED, `IO.slack.<short id>`, with the ED's conscious as
     `io.dst_node` (packaging/solutions/chat-slack/1.json);
   - SY.edge's fan-out row broadcasts a call's raw body to an IO family (`fanout_family`, src/bin/sy_edge.rs, built
-    for WhatsApp); the skeleton has a lane for a call from SY.edge that never ran live, and takes no broadcast yet.
+    for WhatsApp); the skeleton has a lane for a call from SY.edge that never ran live. **Corrected the same day:**
+    that lane already takes a family's broadcast, with no reply (`request_of`, nodes/io/skeleton/src/runtime.rs:
+    "one sent to a family (a shared webhook) does not" wait); my first reading missed it.
 - **The three shapes:**
 
   | | A key app for each ED | One app, SY.edge hands out, one IO for each ED | One app, one IO for the workspace |
   |---|---|---|---|
   | EDs on the free plan | 10, less the company's other apps | no limit | no limit |
   | An ED's setup in Slack | the account, then an app made as that member, installed, two tokens pasted | the account, then one authorization as that member; the token arrives by the callback | the same |
-  | New inside Fluxbee | nothing | the fan-out row for Slack (its challenge is a POST, its signature rides in two headers); the skeleton takes the broadcast; the node leaves its socket for it and checks Slack's signature; the OAuth callback with the app's secret | the skeleton redefined for an IO that works for several EDs (several `io.dst_node`, people, addresses, credentials and connection states); SY.deploy; the node keyed by account; the OAuth callback |
+  | New inside Fluxbee | nothing | the fan-out row for Slack (its challenge is a POST, its signature rides in two headers); the skeleton's lane for the edge's calls, live for the first time; the node leaves its socket for it and checks Slack's signature; the OAuth callback with the app's secret | the skeleton redefined for an IO that works for several EDs (several `io.dst_node`, people, addresses, credentials and connection states); SY.deploy; the node keyed by account; the OAuth callback |
   | The model | one node, one binding | one node, one binding | one node, every ED's binding: row 10 changes |
   | How events arrive | Socket Mode, a socket for each ED | HTTP alone, through the public door | Socket Mode, one socket |
   | What stops every ED at once | nothing | the app, its installer leaving, the public door | the same, and the node: a crash, an upgrade |
@@ -1686,3 +1688,51 @@ session's own record (the operator's messages and my answers), the node's code, 
   that comes with the automation of an ED's registration, which needs the same callback. Stage 0 can check live
   the two facts it rests on (a second member authorizing the same app; an event both see arriving once). Waiting
   for their word.
+
+### 12.10 Decided: one app for a workspace, SY.edge hands out, one IO for each ED. The changes, read (2026-12-30)
+
+- **The operator's decision:** *"No, vamos a planear esto de una vez por todos como se debía. Vamos a hacer que el
+  edge reparta comunicación a varios io internamente y resuelva como con wapp, una vez y listo.. revisa cambios y
+  charlamos. El código muerto mejor borrarlo"*. So: no key app for each ED now and a shared one later; the shared
+  app behind the edge is built once, general, as WhatsApp's way in will be; what this leaves unused is deleted.
+- **What exists, read in the code that day:**
+  - SY.edge's fan-out row and SY.admin's `externalize` as a fan-out (the operator's alone) were built to Meta's
+    shape: a GET challenge answered with a verify token kept in SY.vault (`edge_fanout_verify:<ich>`), then each
+    POST answered 200 at once and broadcast to a name pattern as `{raw_body_base64, signature}`, the signature
+    being Meta's header alone (src/bin/sy_edge.rs, src/bin/sy_admin.rs). The path has had no consumer since io.wapp
+    left in 0.1.178 (FINDINGS A-364: *reuse the path, or remove it*), and it never ran with a real provider nor
+    across hives.
+  - The router lets SY.edge reach an IO node of any hive with a message that is not a system one
+    (`edge_data_path_allowed`), matches a broadcast's target pattern against each node's whole name, and forwards a
+    broadcast to the other hives (src/router/mod.rs). On 8.x the edge is on the ingress and the Slack nodes on a
+    worker: never run for this.
+  - The skeleton's lane for the edge's calls takes a call to one node, which waits for the channel's reply, and a
+    call to a family, which does not (`request_of`). Neither ran live. It reads the call's headers from the
+    message's context, where the fan-out puts none today.
+  - The Slack node is 5,240 lines; its socket client is 134 (`socket.rs`), and its connection loop lives in
+    `app.rs`.
+  - Slack disables an app's events when more than 95% of its deliveries fail within 60 minutes (a bad certificate,
+    no answer in 3 s, an answer that is not a 2xx), and a person turns them on again in the app's settings; it
+    retries a failed delivery three times, and hourly for a day when the app asks for it (the Events API's page).
+- **The changes, by piece:**
+  1. **SY.edge and SY.admin, the fan-out made general.** The handshake a row answers (Slack's is a POST whose body
+     carries a `challenge`, answered within 3 s; the edge holds no secret of the app); the headers a row passes on
+     (Slack signs with two); the pattern over the hives where the nodes run; A-364's default.
+  2. **The skeleton.** The call gives its channel the body as it came and the headers passed on; what "connected"
+     is for a channel that is called in; the lane's first live run.
+  3. **The Slack node.** Out: the socket client, the connection loop, the app-level token, what is the agent
+     app's, the two places that set a program's message aside (§12.5). In: Slack's signature, the event's envelope
+     with its id, "is this event my ED's" (its DMs, the channels its account is in), a mention read in the text,
+     its own posts told by its account, the member's token, a sweep that catches up without a socket to tell a gap.
+  4. **An ED's authorization of the app.** New and general (mail by OAuth will need the same): a return address at
+     the edge, the app's secret, the exchange of the code for the token, the token into the ED's vault key, an
+     action for the operator.
+  5. **Around it:** the connection package and SY.deploy's check of the connection, the app's definition (user
+     scopes and events, the edge's address, no bot, no socket), this doc's §2, the skeleton's doc, a doc for the
+     edge's fan-out (none exists: WhatsApp's design doc is gone), the gate tools.
+- **Unused after it, to delete** (the operator's word; each confirmed in its part's talk): the Slack node's socket
+  and agent code; in SY.edge and SY.admin, what is Meta's alone, unless its shape is kept as a second handshake;
+  in the skeleton, the reply to a call sent to one node, if no channel is to use it.
+- **The order put to the operator:** stage 0 first (the live checks as a member, now on one test app that two
+  members authorize, over its socket so that nothing of the edge is needed); then pieces 1 to 3 as one release with
+  the tokens given by hand; then piece 4; then stage 3. Each piece's details are agreed before its code.
