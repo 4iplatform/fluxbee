@@ -3565,6 +3565,17 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.239** (2026-12-30, 21:47Z). In the same test tenant the median of three
+`list_nodes` requests over public HTTPS went from 3,045.2 ms on 0.1.238 to 1,461.1 ms
+on 0.1.239. A second series gave 1,462.2 ms. All hives answered, with the same 19 nodes,
+order and field names as 0.1.236. This compares one tenant, including connection setup.
+The saving depends on how many nodes the hives run for other tenants.
+
+On 0.1.239 the same `cd_list` page (one ED, three deployments) took 813.4 ms by default
+and 660.5 ms with `params.node_status` set to `false`. The tree (seven EDs, 18 live
+parts) took 1,625.7 and 829.4 ms respectively. Only the live status fields differed.
+The standing ED's email agreed with the founding `cd_get`.
+
 **0.1.237** (2026-12-30, 20:21Z). On the public door, three reads per mode, in one test
 tenant. Without live status the three deployments of one ED took 770.9 ms at the median
 (930.9 ms with it). The tree of seven EDs with 18 live parts took 865.5 ms (1,815.7 ms

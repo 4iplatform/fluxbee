@@ -1467,6 +1467,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   directly from 0.1.236 to 0.1.238. The smoke, mail, connections, attachments and
   public page checks passed. The installation remains on shared NFS. The separate
   question of replacing more Syncthing paths in A-559 stays open.
+- **Next release, 0.1.239.** A second automatic pass on the same mount retired four
+  directories. The worker took ten changed runtime files 8.7 seconds after publication.
+  All five tree stamps, both runtime manifests and 37 file digests matched again.
+  No retired directory remained after collection.
 
 ### A-567 🔵 [SY.vault, router, SY.edge] noted, pending the operator's word (found 2026-12-30, the shared door's crossing test on 8.x; read in the code) — SY.vault's change notice names a secret's key to every node, a client on the ingress included, and an edge row's vault keys carry the row's key
 

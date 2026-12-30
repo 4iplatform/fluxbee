@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
 | **0.1.238** | 2026-12-30 | `847095c1` | motherbee + spokes, A-568 shared dist directory retirement and stamp checks | ✅ live 21:13Z. NFS delivered all five trees and the four base runtimes. Cloud, mail 9/9, smoke 24/24, IO 6/6, attachments and public page passed | `pre-0-1-238` holds mixed 0.1.237 core / 0.1.236 worker runtimes. Shared store outside snapshots |
 | **0.1.237** | 2026-12-30 | `fb01f438` | motherbee + spokes (core), Cloud's optional node status on deployment reads and the ED's founding email | ⚠️ cores installed at 20:20Z, Cloud checks passed, verification blocked by shared runtime delivery. Worker1 still has 0.1.236 runtimes | `pre-0-1-237` on VMs 100–103, package 0.1.236. Shared storage outside snapshots |
 | **0.1.236** | 2026-12-29 | `7f52f130` | motherbee + spokes (core): files by Slack, and two log lines. io.chat.slack takes the files a person uploads in the DM (read from Slack's files host with the app's token; the ED gets them as attachments, as a mail's; what is not a file Slack holds, a file over 100 MB or past 100 MB a message, and one Slack does not give arrive as a line that names it) and sends the ED's files with its text as ONE message (uploaded first, shared last; Slack's refusals in words). A-563: an IO node's log says when a message went to its medium, and io.chat.slack when a reading caught up. A-564: an AI node's log says each tool call (the tool, ok or its refusal's code, its latency, the turn's trace), and `case_write` the medium of a message that did not go | ✅ live since 02:55Z of 2026-12-30 (23:55 ART of the 29th); smoke 24/24, the standing EDs 9/9 (a mail during the install answered once) and their files, the shared store's checks; gate (`slackfiles_gate.py`, 03:02Z to 03:06Z): 24 PASS, 0 FAIL, each scene at its first run: a PDF the member shares is read by the ED, which answers its total 14.3 s later; asked for a file, the ED's PDF is in the DM in one message with its text 14.2 s later and reads back whole; a text and a file sent 6 s apart give ONE answer; a DM of text alone as before | snapshots `pre-0-1-236` on VMs 100 to 103 (each machine at 0.1.235), or `apt install fluxbee=0.1.235` + the installation's update |
@@ -248,6 +249,37 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.239 — tenant filtering before the node state checks
+
+- **Date** 2026-12-30, 21:39:58Z to 21:46:50Z (18:39 to 18:46 ART).
+  **Previous version** 0.1.238. **Build commit** `4935649e`. The patch on
+  `coa/tenant-node-inventory` at `bf5e302d` rebased unchanged to `4981ef0e`.
+  GitHub Actions passed on the branch and on the integrated build commit.
+- **Scope** Motherbee and three spokes. SY.orchestrator now selects a tenant's nodes
+  from the existing configuration identity before checking units and router visibility.
+  No change to unfiltered reads, the remote tenant check, ordering, pagination or response
+  fields. No change to the NFS or Syncthing paths.
+- **Delivery** Build 4 min 48 s, publish 7 s. The command
+  `ops deploy 0.1.239 --snapshot pre-0-1-239 --drop pre-0-1-238` took 412 s.
+  Installation update `upd-1798667177031` completed on the four hives. All four
+  at 0.1.239, core ok, hash `d08140e6cdd9d33a` including the installed hashes on
+  the spokes. The runtime manifest on both NFS clients was `350a640c864f5421`.
+- **Inventory gate** Same test tenant, network path and three requests per sample.
+  The median for 19 nodes went from 3,045.2 ms on 0.1.238 to 1,461.1 ms and 1,462.2 ms
+  in two runs. Every hive answered. Membership, order and field names were unchanged.
+  The deployment page and tree comparisons with and without status passed again,
+  along with the check against the standing ED's founding email.
+- **Regression checks** The five NFS tree stamps agreed. All 37 files matched by
+  SHA-256 across motherbee, share and worker. The four base runtimes and five test
+  processes reached 0.1.239. No obsolete versions or retired siblings on the share.
+  Standing EDs 9/9, smoke 24/24, six IO connections including Slack, attachments 1/1,
+  public page 5/5. The public root answered 404, Archi 401. No panic in the release
+  timeline. All health counters zero after the gates.
+- **Rollback** `pre-0-1-239` on VMs 100 through 103 (0.1.238), or the previous
+  package via `apt install fluxbee=0.1.238` on the motherbee and the installation update.
+  The snapshots replaced `pre-0-1-238` and exclude shared storage. Verify shared tree
+  stamps, runtime manifests and running versions after any recovery.
 
 ## 0.1.238 — shared dist on NFS, A-568 resolved
 
