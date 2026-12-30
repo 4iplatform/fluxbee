@@ -1619,3 +1619,70 @@ session's own record (the operator's messages and my answers), the node's code, 
   por workspace y llevar el problema al IO, hacer que el IO mantenga todos los canales de comunicacion del
   workspace con varios eds ... incluso si hay cosas que cambiar en lo hecho"*). Stage 0 waits on it. What was read
   for it and what was put: §12.9.
+
+### 12.9 The parenthesis: one app for a workspace, shared by every ED's member account. Read and put (2026-12-30)
+
+- **Where it stood.** The same question was weighed on 2026-12-15 (§2, item 1). The operator then: *"al tener una
+  sola app con todos los eds en slack, trasladamos el quilombo a los IOs, donde vamos a tener que tener una especie
+  de router o 1 solo IO para todo slack"*, and *"con Wapp tenemos el mismo dilema de repartir y el EDGE ya resuelve
+  eso para evitar un router de IO, para el caso slack seria igual?"*. It was noted as the way past 10 EDs, behind
+  the edge's fan-out. One node for the whole workspace was withdrawn (§5).
+- **What differs now.** With a member account the ED's address in Slack is the member, not the app. A shared app is
+  no longer one face for every ED: each ED keeps its own account, and Slack says which accounts see each event.
+- **Slack's pages, read 2026-12-30** (docs.slack.dev; each sentence quoted here was checked against the page):
+  - Members of the app's own workspace can authorize an app that is not distributed: "if your single-workspace app
+    needs to take action on behalf of other users, you'll need to build an OAuth 2.0 flow" (app-management,
+    distribution). The redirect URL must be HTTPS. A flow for user tokens alone exists (`oauth/v2_user/authorize`,
+    `oauth.v2.user.access`). With rotation off a token never expires.
+  - An event several of them can see is sent once: "If multiple users on one workspace have installed your app and
+    can "see" the same event, we will send one event and include one user to whom this event is "visible"" (the
+    Events API's page). `apps.event.authorizations.list` gives every authorization that sees it, with an app-level
+    token and `authorizations:read`, 600 calls a minute for an app in a team.
+  - Socket Mode: "up to 10 open WebSocket connections", and "each payload may be sent to any of the connections".
+    No way to direct an event to one connection is stated. Whether the events of several authorizations come over
+    Socket Mode is not stated (one member's did, live, 2026-12-15).
+  - Rate limits are "per API method per workspace/team per app", and a refusal binds "any token awarded to your
+    app from this workspace": every ED on a shared app shares one allowance. Events: 30,000 an hour for an app in
+    a workspace. An internal app keeps the full limits.
+  - The free plan: "10 third-party or custom app installations". A shared app is one. Whether an app authorized by
+    many counts once is not stated.
+  - An app with these scopes "will be automatically uninstalled if the user who installed it leaves the workspace
+    or becomes a guest user": a shared app is installed by the workspace's owner, never by an ED.
+  - Not stated: whether a workspace's app approval gates each further user; what one user's revocation does to
+    the others' tokens (`tokens_revoked` lists user ids).
+- **What is built, read in the code.** An IO works for one ED:
+  - `io.dst_node` is the one node its arrivals go to and the one node that makes it send, besides the frontdesk
+    (`may_make_it_send`, nodes/io/skeleton/src/outbound.rs);
+  - `io.person_ilk` is the ED it works for, and the node reads its credential from SY.vault as that ED
+    (`VaultCallerOwned`, nodes/io/skeleton/src/runtime.rs);
+  - a node tells identity one address of its own, and its status carries one connection, one ICH and one person,
+    which SY.deploy reads for that ED's connection ([io-skeleton-v1](io-skeleton-v1.md) §1, "One node per binding",
+    and its status);
+  - the connection package launches one node for each ED, `IO.slack.<short id>`, with the ED's conscious as
+    `io.dst_node` (packaging/solutions/chat-slack/1.json);
+  - SY.edge's fan-out row broadcasts a call's raw body to an IO family (`fanout_family`, src/bin/sy_edge.rs, built
+    for WhatsApp); the skeleton has a lane for a call from SY.edge that never ran live, and takes no broadcast yet.
+- **The three shapes:**
+
+  | | A key app for each ED | One app, SY.edge hands out, one IO for each ED | One app, one IO for the workspace |
+  |---|---|---|---|
+  | EDs on the free plan | 10, less the company's other apps | no limit | no limit |
+  | An ED's setup in Slack | the account, then an app made as that member, installed, two tokens pasted | the account, then one authorization as that member; the token arrives by the callback | the same |
+  | New inside Fluxbee | nothing | the fan-out row for Slack (its challenge is a POST, its signature rides in two headers); the skeleton takes the broadcast; the node leaves its socket for it and checks Slack's signature; the OAuth callback with the app's secret | the skeleton redefined for an IO that works for several EDs (several `io.dst_node`, people, addresses, credentials and connection states); SY.deploy; the node keyed by account; the OAuth callback |
+  | The model | one node, one binding | one node, one binding | one node, every ED's binding: row 10 changes |
+  | How events arrive | Socket Mode, a socket for each ED | HTTP alone, through the public door | Socket Mode, one socket |
+  | What stops every ED at once | nothing | the app, its installer leaving, the public door | the same, and the node: a crash, an upgrade |
+  | Slack's allowance | one for each ED | one shared, nodes that do not know of each other | one shared, paced in one place |
+
+- **Seen for the workspace node, said as it is:** it keeps Socket Mode and sees each event once. Its costs: an IO
+  that belongs to no ED and holds the credentials of EDs of several tenants; one ED kept from sending as another
+  inside the node; an ED added or removed is a change to a node that serves the others; it is the outlier among its
+  peers (a node for each mailbox, the operator, 2026-12-21; a node for each WhatsApp number behind the edge).
+- **A fact for the order:** as a member, the ED's address inside Fluxbee is its account. Moving later from a key
+  app for each ED to a shared app changes no address, conversation or identifier: only where the token comes from
+  and how events arrive.
+- **Put to the operator:** not the workspace node; if one app for a workspace, the edge hands out. For now a key
+  app for each ED (the member switch alone, stage 0 as agreed), and the shared app behind the edge as the stage
+  that comes with the automation of an ED's registration, which needs the same callback. Stage 0 can check live
+  the two facts it rests on (a second member authorizing the same app; an event both see arriving once). Waiting
+  for their word.
