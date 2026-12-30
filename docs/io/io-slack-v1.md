@@ -1307,3 +1307,16 @@ entiendo"*.
   text of the message arriving all the same: a remote file (its URL is another host's: Slack's token never
   goes there), a canvas or a post, a file of another workspace (Slack Connect: customers' workspaces are for
   later).
+
+**Point 2, what goes out (decided 2026-12-30).** The operator: *"Si, (a), seguimos."*
+
+- The ED's side is the mail's and is not touched: files in an answer, in a first message (`case_write` with
+  files) and a forwarded message's files reach the node as `Outbound.files`. The node uploads them to the DM.
+- **(a) One message:** the text with its files under it, as a person writes it, IF the live check shows the
+  text reads as today's (today's text goes by `chat.postMessage` with `markdown_text`; the call that shares
+  files has `initial_comment` and `blocks`, and Slack does not say whether they take that Markdown).
+  **(b) Else two messages:** the text first, as today, and at once one message with the files.
+- In both: the files of one answer go together, with their names, in the order the ED gave (one message for
+  them all if Slack allows: the live check); an answer in several parts carries its files with the last; the
+  DM's main flow, the reaction and the conversation are today's.
+
