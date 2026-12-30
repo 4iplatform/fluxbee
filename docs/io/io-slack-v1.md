@@ -1531,3 +1531,72 @@ Slack y chau"*.
   is an AI (Slack's owner's AI policy, §3); a paid plan bills each ED as a member; one app for each ED still, so
   ten EDs a free workspace.
 
+### 12.7 The deep read the operator asked for, and the decision: the ED is a member (2026-12-30)
+
+The operator: *"el cambio es obvio pero lo unico que me hizo cambiar de opinon fue que el mecanismo de "agente" de
+slack, qu eno es lo mismo que el de bot (es algo nuevo), tenia threadID y guardaba mensajes y ese mecanismo nos
+resolvia algo mas complicado, sino sin dudas es mejor hacer que ED sea un humano mas en slack... revisa ese tema y
+avancemos por el mecanismo humano. pero quiero que leeas en profundida, porque las pruebas que hicimos nos tomaron
+tiempo y dieron info para tomar la desicion"*.
+
+Read whole for it: this document's §1 to §8, the logbooks of 2026-12-14 and 12-15, the talk of those days in the
+session's own record (the operator's messages and my answers), the node's code, the two test apps' definitions.
+
+- **The thread id.** A thread is Slack's for every message (`thread_ts`); the agent adds a session, which is a
+  status tied to a thread and a list in the sidebar (§3, "Threads and sessions"). On 2026-12-14 I put the DM as one
+  conversation with answers in threads; on 12-15 the operator closed it as a chat that changes neither thread nor
+  ICH (*"en realidad es un chat que no cambia de thread, ni ICH"*): §2, item 7. A DM's thread id is Fluxbee's own
+  (`pair`); a channel's is Slack's thread, the same for a member (the member check of 12-15 answered in a thread).
+- **The stored messages.** They are Slack's history, read by `conversations.history` and `conversations.replies`,
+  for whoever is in the conversation; "Agent sessions" is a list Slack draws, which the node never reads.
+- **The node as built (0.1.236) calls thirteen of Slack's methods and none is the agent's:** `auth.test`,
+  `apps.connections.open`, `users.info`, `users.lookupByEmail`, `users.conversations`, `conversations.open`,
+  `conversations.history`, `chat.postMessage`, `reactions.add`, `reactions.remove`, `files.info`,
+  `files.getUploadURLExternal`, `files.completeUploadExternal` (and the two plain HTTP calls of a file). No status,
+  no stream, no session. What is the agent's is in the app's definition alone (`agent_view`, `assistant:write`).
+- **What closed topic 1 on the agent app on 2026-12-15, by the record:** the operator's *"al tener una sola app con
+  todos los eds en slack, trasladamos el quilombo a los IOs ... una especie de router"*, then their last question,
+  *"se pueden crear apps de agentes desde api del workspace ?"*, answered yes (an app is made by API and installed
+  with one click; a member account has nothing like it). I had said of a member with an app of its own: it "loses
+  against the agent in everything, except in looking like a person". That exception is the operator's rule today
+  (§12.5).
+- **Checked live today as the test member, reads alone** (15:40Z, its own user token; the tool is outside the
+  repo): `conversations.history` of the test DM (85 messages), `users.lookupByEmail`, `files.info` and the download
+  of a file from Slack's files host (one the ED's app shared and one of its own, each whole). Its token holds eleven
+  user scopes; `users.conversations` answered `missing_scope` (`im:read`, `channels:read`, `groups:read`,
+  `mpim:read`), a scope its test app never asked.
+
+| What | As the agent app | As a member |
+|---|---|---|
+| Its DMs arrive | live, 0.1.234 | live, 2026-12-15 |
+| Every message of its channels, mentioned or not | live, stage 0 | live, 2026-12-15 |
+| What another ED writes there | NOT checked (two apps) | another ED is a member; an app got what a member wrote through its app (stage 0); two members through their apps: not tried |
+| A mention | its own event, live | no event: read in the text; not tried |
+| Posts in a DM, a thread, the top level | live | live, 2026-12-15 |
+| Markdown in a post, a post with files and a text | live, 0.1.234 and 0.1.236 | not tried (a member's own upload with a text: live, 12-30) |
+| The reaction | live, 0.1.234 | live, 2026-12-15 |
+| "Processing", streamed text, sessions | accepted, never used in a DM | refused (`not_allowed_token_type`) |
+| Reading what was missed | live, 0.1.234 | live today |
+| Finding a member by email | live, 0.1.235 | live today |
+| Opening a DM to write first | live, 0.1.235 | not tried (scope not asked) |
+| Listing its DMs and channels | live | not tried (scope not asked) |
+| A file in, a file out | live, 0.1.236 | in: live today; out: live, 12-30 |
+| Group DMs | not stated by Slack | not tried |
+| Guests | cannot use agents (Slack's help) | a DM as any member's; not tried |
+| What people see | the AGENT label | no label: the profile has to say it is an AI |
+| Its setup | a link and an install by hand, live; by API with one click, read | a mailbox, an invitation, a mailed code, the app made as that member: live, by hand |
+| The plan | ten apps a free workspace; free on a paid one | ten apps the same (whether a user-token app counts is not stated); billed as a member on a paid one |
+| An uninstall, a deleted app | live, stage 0 | not tried |
+
+- **What the switch gives up:** the app made by API (today it is made by hand through a link all the same);
+  "processing", streamed text and sessions, none in use; no cost on a paid plan; Add to Slack and the Marketplace's
+  way for agents, for customers' workspaces later.
+- **What stays open on the member's side, said as it is:** Slack "prefers bot tokens"; its Marketplace wants user
+  scopes only where the app acts as the user who authorized it, which an ED's own account is; its user terms speak
+  of people, and no page read says an account must be one person's; Salesforce's AI policy asks that people be told
+  they deal with an automated system (§3).
+- **Decided, the operator's: the ED goes into Slack as a member** (*"avancemos por el mecanismo humano"*). The app
+  stays as the key to Slack's API alone, one for each ED, with user scopes and no bot user. Its order, put to them:
+  a stage 0 of live checks as a member of what was not tried, with a member account for the test ED and its key app
+  (their step); then the node's change, its details agreed before its code; then stage 3 on it.
+
