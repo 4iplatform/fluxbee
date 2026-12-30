@@ -1469,3 +1469,21 @@ The operator: *"ok con (a)"*.
   it; the registration then moves to the DM, which is a change in the frontdesk, the router's rule and the
   skeleton. Not opened.
 
+### 12.4 Point 3, the cases a turn reads in a thread others read. Decided 2026-12-30
+
+The operator: *"Si, vamos con (a), solo me preocupa el tamaño del mensaje, pero la meradata es mejor"*.
+
+- **Structure alone, no new fixed text of the ED** (the freeze of 2026-12-28, FINDINGS A-557, stands). Item 9's
+  rule of 2026-12-15 ("in a channel the ED speaks only of that conversation's cases") is built as what the turn
+  reads, not as a sentence:
+  - the message's head says who reads it (the channel, how many people, who writes), as item 9 decided;
+  - in a thread others read, the turn shows whole only the thread's cases; its writer's open cases of other
+    conversations go to the map, a line each, under the line the map already has (A-486: a case is told only to its
+    own people);
+  - asked in the thread about one of those, the ED has `case_tell` (it writes in the conversation that case has
+    with its person).
+- **The size the operator minds:** what a turn reads of its cases is bound as today (`CASES_BLOCK_MAX_BYTES`, 8 KiB;
+  three cases whole, a map of ten), and in a thread it is smaller than in a DM, since the writer's other cases are a
+  line each. The head is one line. What is large in stage 3 is what came before in a thread at a first mention: its
+  bound goes with point 5.
+
