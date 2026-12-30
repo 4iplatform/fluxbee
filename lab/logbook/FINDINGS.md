@@ -1456,8 +1456,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the trace, and no node had a line about a first message, so `case_write` was not called. The second stays a
   reading: the model most likely named the mail in `channel`.
 - **Read in the code:** `crates/fluxbee_ai_sdk/src/function_calling.rs` writes no log line; the case tools write
-  one only for a refusal ("a case function was refused", `cases_tools.rs`); a turn's lines are "incoming user
-  message" and "AI chat request prepared" (with `tool_count`).
+  one for a refusal ("a case function was refused", `cases_tools.rs`), with its code and no medium, and one when a
+  message went (with `channel`; corrected 2026-12-30: this entry first said "only for a refusal"); none carries the
+  turn's trace; a turn's lines are "incoming user message" and "AI chat request prepared" (with `tool_count`).
 - **What it costs:** a post-mortem of what an ED did, on 8.x or at a customer's, has the model's words and the
   IO nodes' lines, and not the tool calls between them.
 - **A way, to weigh with A-563 (the same kind, the IO's side):** one `info!` line per tool call: the tool, `ok`
