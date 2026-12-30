@@ -1796,4 +1796,33 @@ session's own record (the operator's messages and my answers), the node's code, 
   - (a2) The door's data in the connection package. A door can be opened before any node runs; the data live
     away from the node's code, in a second place.
   - Set aside: the first node opening its family's door by itself (a public address with nobody asking for it).
-  Put: (a1). Waiting for their word.
+  **Decided: (a1)** (the operator: *"si vamos con a1"*): the door's data live in the node's contract, and the
+  operator asks for a channel's door once.
+- **The shared door's details, put to them for one OK** (read for them: the edge gives its messages a life of 16
+  hops by default, enough to cross hives; its body cap is 64 KiB; `externalize` answers 503 when the router did
+  not take the broadcast):
+  1. One door for a channel in an installation, "the Slack door": every app of that channel gives Slack or Meta
+     the same address. A door for each app would narrow nothing, since the pattern goes by the nodes' names and a
+     name does not say its workspace. Each node keeps what passes its own app's signature.
+  2. The door's key is minted by SY.admin, never typed; it is the address's unguessable part. It is no ICH of
+     identity: no node owns it, and each ED's node keeps its own ICH, its account, as today.
+  3. The pattern is every node of the channel in every hive, derived from the channel by SY.admin. The broadcast
+     crossing from the ingress to a worker is checked live.
+  4. The family comes from the contract, never from a default (closes FINDINGS A-364).
+  5. The greeting is three data of the contract: how a call says it is the greeting, which value is given back,
+     and whether a token is compared. When one is, SY.admin mints it, keeps it in SY.vault as today and shows it
+     once to the operator.
+  6. Inward go the body exactly as it came and the headers the contract names, no other.
+  7. The answer is 200 at once, or 503 when the edge could not hand the call to the router, so the provider
+     sends it again.
+  8. The greeting's method and POST are taken; any other is refused.
+  9. In the skeleton a call gives its channel the body's exact bytes and those headers, and a door's call waits
+     for no answer. A node that is called in says `connected` once its login passed and identity holds its
+     channel, as today, and says when the door's last call reached it.
+  10. A contract that changes (a header more in a node's new version): the operator asks for the door again, the
+      row is rebuilt, the address stays. Nothing rebuilds it by itself.
+  11. A door is closed by the operator, with `unexternalize` as today.
+  12. Written before any code: the shared door in the edge's spec, row 11 in the skeleton's doc, and Meta's shape
+      as a tested case of the edge.
+  13. Out of it: a node's answer to a call, the edge checking a signature, several families behind one door.
+  Waiting for their word.
