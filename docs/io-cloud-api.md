@@ -2588,6 +2588,12 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.239
+
+- `list_nodes` keeps the same request and response. Each hive now checks systemd and
+  router visibility only for nodes whose configuration names the requested tenant.
+  The unfiltered operator inventory still checks every node.
+
 ### 0.1.237
 
 - `cd_list` and `cd_tree` take `params.node_status` (§5.9). Only `false` skips the live reads.
