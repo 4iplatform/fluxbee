@@ -1448,7 +1448,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   each as a blob before the next is read; the same on the way out. It is every IO's: a change of the
   skeleton's contract (`File`, `Arrival`, `Outbound`), with the mail node moved to it.
 
-### A-564 🔵 [AI SDK, every AI node] pending, small (found 2026-12-30, 0.1.235's gate; read in the code) — No line in an AI node's log says which tools a turn ran
+### A-564 🟢 LIVE 0.1.236 (2026-12-30) [AI SDK, every AI node] (found 2026-12-30, 0.1.235's gate; read in the code) — No line in an AI node's log says which tools a turn ran
+
+- **LIVE in 0.1.236:** the tool loop writes "a tool ran" for each call (`trace_id`, `tool`, `outcome`: `ok`, the
+  refusal's `error_code`, `failed`, `unknown_tool`; `latency_ms`); ai.generic and the frontdesk give the run its
+  turn's trace (Archi's and SY.admin's runs leave it empty); `case_write` says the medium of a message that did not
+  go. Seen live: `tool=publish_html_page outcome="ok"` (the page check) and `tool=generate_pdf_artifact` with the
+  trace of the Slack message that asked (the gate's scene 2). Not seen live: a refusal's code, and the medium's
+  line.
 
 - **What was seen:** twice in 0.1.235's gate an ED did something other than the scene expected (it did not
   write; it wrote by mail and not by Slack), and the node's journal could not say which tool the turn had
@@ -1465,7 +1472,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   or its refusal's code, its latency, the trace id; for `case_write` the medium it went by. No argument's text
   and no address.
 
-### A-563 🔵 [IO skeleton, every IO] pending, small (found 2026-12-29, timing 0.1.234's gate; read in the code) — No line in an IO node's log says that an answer went to its medium
+### A-563 🟢 LIVE 0.1.236 (2026-12-30) [IO skeleton, every IO] (found 2026-12-29, timing 0.1.234's gate; read in the code) — No line in an IO node's log says that an answer went to its medium
+
+- **LIVE in 0.1.236:** the skeleton writes "a message went to its medium" at `info` (`trace_id`, `files`, `ms`; no
+  id or address of the medium), and the line of one not sent carries `files` and `ms`; io.chat.slack writes "a DM
+  was read from its mark: it held messages the socket had not just brought" (`messages`). Seen live in the gate's
+  four scenes: each answer's line with its turn's trace, the channel's time 80 to 283 ms. Not seen live: the
+  reading's line (no reading caught up).
 
 - **What was seen:** the Slack node's log of the gate has "a message went to Fluxbee" for each window (its trace id
   and its parts) and nothing for the ED's answers that it wrote in the DM seconds later. The gate took each

@@ -8,7 +8,7 @@ Fluxbee's facts were read in the code the same day. The build's order was agreed
 the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
 (2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9. **Stage 2 (a conversation by DM) is
 live in 0.1.234 (2026-12-29)**, its gate at §9's end. The DM is completed before stage 3: the ED writing first by
-Slack is §10 (talked 2026-12-29; its parts 1 and 2 written, not live).
+Slack is §10 (live in 0.1.235, 2026-12-30), and files by Slack are §11 (**live in 0.1.236, 2026-12-30**).
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -1396,3 +1396,25 @@ test DM, by Slack's three upload calls (1.2 s).
   (the node's log does not show its shape); a file message with no URL in its event is covered by one
   `files.info`, as built.
 
+**As built, and live in 0.1.236 (2026-12-30, 02:55Z), parts 1 and 2.** The node's README has each rule in its
+place (`nodes/io/io-chat-slack/README.md`, items 9 and 15 and its limits). Decided inside the parts' details, each
+told to the operator:
+
+- **In:** a file Slack does not give for the moment holds its message five readings, then is named as one that
+  could not be read and the message goes on; a file longer than Slack said is not handed cut (left out, with the
+  size line); a web page answered in place of a file is "could not be read"; the token goes to Slack's files host
+  alone, and no redirect is followed.
+- **Out:** Slack's refusals reach the ED in words (the workspace's storage, a file's size, a file's type, the
+  upload quota, a file Slack takes for malware; any other with Slack's code); when the first parts of a long text
+  went and the share fails, "only k of the message's n parts went, and none of its files"; an upload address that
+  is not on Slack's files host is not used; a momentary failure before the share leaves nothing sent, and the
+  skeleton's new try uploads the files again.
+- **Its gate** (`scratchpad/gate-tools/slackfiles_gate.py`, 03:02Z to 03:06Z, 24 PASS, 0 FAIL): a PDF the member
+  shares is read (169 ms from Slack) and the ED answers from its content 14.3 s after; asked for a file, the ED's
+  PDF is in the DM as one message with its text 14.2 s after (Slack's three calls 282 ms) and reads back whole; a
+  text and a file sent 6 s apart are one message and one answer; a DM of text alone is as before.
+- **Not proven live** (lab/DEPLOYMENTS.md, 0.1.236): the failure paths in and out, the sizes' bounds, what is not
+  a file Slack holds, a text in several parts with files, a first message or a forward with files, an image.
+- **Open:** A-565 (the skeleton hands a message's files one at a time, in and out), the operator's "the right
+  way, left for later"; the node's 100 MB a message bound is its stopgap. Stage 3 (channels, threads) is next,
+  its own talk.

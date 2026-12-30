@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.236** | 2026-12-29 | `7f52f130` | motherbee + spokes (core): files by Slack, and two log lines. io.chat.slack takes the files a person uploads in the DM (read from Slack's files host with the app's token; the ED gets them as attachments, as a mail's; what is not a file Slack holds, a file over 100 MB or past 100 MB a message, and one Slack does not give arrive as a line that names it) and sends the ED's files with its text as ONE message (uploaded first, shared last; Slack's refusals in words). A-563: an IO node's log says when a message went to its medium, and io.chat.slack when a reading caught up. A-564: an AI node's log says each tool call (the tool, ok or its refusal's code, its latency, the turn's trace), and `case_write` the medium of a message that did not go | ✅ live since 02:55Z of 2026-12-30 (23:55 ART of the 29th); smoke 24/24, the standing EDs 9/9 (a mail during the install answered once) and their files, the shared store's checks; gate (`slackfiles_gate.py`, 03:02Z to 03:06Z): 24 PASS, 0 FAIL, each scene at its first run: a PDF the member shares is read by the ED, which answers its total 14.3 s later; asked for a file, the ED's PDF is in the DM in one message with its text 14.2 s later and reads back whole; a text and a file sent 6 s apart give ONE answer; a DM of text alone as before | snapshots `pre-0-1-236` on VMs 100 to 103 (each machine at 0.1.235), or `apt install fluxbee=0.1.235` + the installation's update |
 | **0.1.235** | 2026-12-29 | `7dc778c3` | motherbee + spokes (core): writing first by Slack. An ED with more than one connection writes first by any of them: `case_write`'s `channel` names one, and with none the software tries the turn's conversation's medium, then mail, then the others, going on only where a node has no address of the person; no list of media in the ED's software. The IO skeleton lets a channel declare by which other identifier it finds its people (`finds_people_by`) and hands it the person's proven ones; io.chat.slack opens a DM with nothing sent and finds a member by their email (confirmed, a full member, its own workspace) | ✅ live since 00:20Z of 2026-12-30 (21:20 ART of the 29th); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slackfirst_gate.py`, 00:27Z to 00:48Z): 39 PASS, 0 FAIL in its final runs, two scenes run twice by the scene's own text: the ED names its two channels; a person Slack does not find is written to by mail and the ED says so; asked by mail to tell a member by Slack, the ED's message is in the member's DM 8.2 s later with no `Subject:` line and the answer goes back to the asker by mail; a person known by mail alone is found by their email, the DM opens and the message is in it 14.1 s after it was asked | snapshots `pre-0-1-235` on VMs 100 to 103 (each machine at 0.1.234), or `apt install fluxbee=0.1.234` + the installation's update |
 | **0.1.234** | 2026-12-29 | `4e9f5302` | motherbee + spokes (core): the Slack IO's stage 2, a conversation by DM (io.chat.slack takes a person's DM messages, puts `eyes` on each, writes the ED's answer as Markdown, keeps each DM's mark in its own SQLite and reads what it missed); the IO skeleton's window closes on its writer's silence (`io.silence_seconds` 5 to 30, 10 by default, 60 s at most; `io.consolidate_seconds` is gone) and tells its channel which messages reached their node; SY.identity keeps the name a medium shows for a temporary ILK and takes an email the medium proved as writing from it; an ED's write-first by name prefers the registered person | ✅ live since 20:14Z (17:14 ART); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slack2_gate.py`, 20:20Z to 20:33Z): 20 PASS, 0 FAIL: three DM messages in a row gave ONE answer 12.4 s after the last (the window went at 10.2 s, the turn and the send took 2.3 s); a message written with the node stopped was read from its mark and answered 13.6 s after the node's start; the reaction is on a message in 0.8 s, off once answered, and stays on one the ED leaves unanswered; the writer is ONE temporary person with the name Slack shows, their Slack user and the email Slack proved; a mail to the same ED answered in 14.6 s | snapshots `pre-0-1-234` on VMs 100 to 103 (each machine at 0.1.233), or `apt install fluxbee=0.1.233` + the installation's update |
 | **0.1.233** | 2026-12-28 | `f93b8836` | motherbee + spokes (core): A-558, A-560 and A-559's first cut: the blob on a shared store (an NFS mount at the blob's root, set by `set_installation_blob_store` through Archi; the default stays `replicated`, Syncthing), one number (600) for the `fluxbee` user on every hive made from now on, and on a shared store the workers' dist copied through the share with each hive running from its own disk; the notice of the old hive.yaml keys is gone (the keys are ignored until the lab's removal script runs); `/versions` shows `blob_store` | ✅ live since 23:57Z of 2026-12-28 (20:57 ART); smoke 24/24, the standing EDs 9/9 and their files; 8.x's store `shared` since 14:02Z of 2026-12-29 (the keys removed, the hives at 600, the share mounted on VMs 100 and 101; the switch by SY.admin's HTTP, Archi's action not run); its short test passed (dist whole on both, the files, smoke 24/24, a publish on worker1's disk within 20 s, a page from outside 200) | the store back to `replicated` first, then `apt install fluxbee=0.1.232` + the installation's update (the snapshots `pre-0-1-233` were deleted on 2026-12-29 for the disks' move) |
@@ -245,6 +246,105 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.236 — files by Slack, and two log lines (A-563, A-564)
+
+- **Date:** 2026-12-30 (02:48Z; 23:48 ART of the 29th) · **Previous version:** 0.1.235 · **Commit:** `7f52f130`
+  (branches `coa/slack-files-in` ← `coa/slack-files-out` ← `coa/log-lines`, rebased as one and joined by
+  fast-forward; its code is the CI-green `8e42e4dc`'s, identical over `crates nodes src go packaging scripts`, the
+  cargo files and `.github`; GitHub CI green again on `7f52f130` itself, rust-tests 6.1 min).
+- **Scope:** motherbee and the three spokes (core). io.chat.slack (files in and out, one log line), the IO
+  skeleton (one log line, so io.email.imap is built again on it), the AI SDK (the tool loop's log line and its
+  config's `trace_id`, one line of `case_write`), ai.generic and the frontdesk (they give the run its turn's
+  trace), Archi's execution report (the config's new field, empty). No package changes; no order of Cloud's
+  changes; no ED needs an order.
+- **Why:** to leave the DM level with mail before stage 3: until now the node refused an answer that carried
+  files and gave the ED a line for a file a person sent. The talk's four points and the two parts, each part's
+  details before its code (docs/io/io-slack-v1.md §11). The operator's word for the install (read 02:32Z): *"Si.
+  Instala"*.
+- **What changed:**
+  - **What comes in (part 1):** a file a person uploads in the DM is read from Slack's files host with the app's
+    token, one at a time, no redirect followed, and reaches the ED as an attachment (the skeleton writes it as a
+    blob, as a mail's). A remote file, a canvas or a post, a file of another workspace: a line that names it. A
+    file over 100 MB, or past 100 MB for one message's files together (the node's own bound for now, A-565): a
+    line. A file Slack does not give for the moment holds its message in place, its DM read again later, five
+    readings at most; then, or when Slack says it cannot be read, a line. A text and a file sent within the
+    window arrive as one message; a file with no text arrives alone. The reaction goes on once the files are
+    read.
+  - **What goes out (part 2):** the files of an answer, a first message or a forward go with its text as ONE
+    message: each uploaded first (which shows nothing), shared last in one call with the text as a `markdown`
+    block. A text in several parts goes as before and its last part carries the files. A momentary failure
+    leaves nothing sent and is tried again; Slack's refusal (storage, size, type, quota) reaches the ED in words.
+  - **The log lines:** `io_skeleton::runtime` "a message went to its medium" at `info` (`trace_id`, `files`,
+    `ms`; no id or address of the medium); `io_chat_slack::dm` "a DM was read from its mark: it held messages
+    the socket had not just brought" (`messages`); `fluxbee_ai_sdk::function_calling` "a tool ran" (`trace_id`,
+    `tool`, `outcome`, `latency_ms`; no argument, no word of the answer); `case_write` "a case's message did not
+    go by the medium it was tried by" (`channel`).
+- **What it does to what was there:** no stored data converts and no config changes. A DM of text alone is as
+  before. An ED that was told "files by Slack are not read yet" now gets the file.
+- **Verified before:** GitHub CI green on each part (`8b4afbd1`, `ddfeac64`, `8e42e4dc`) and on the working
+  branch's `7f52f130`; live check A (01:34Z: the ED's app shares two files and a text as ONE message; the share's
+  `ts`; the bytes read back) and live check B (02:28Z, after the operator gave the test member's app
+  `files:write` and `files:read`: a person's file message as history gives it, the app's token reading the
+  person's file; 3 PASS). Nothing of it had run on a hive.
+- **Build:** 02:34:07Z to 02:46:48Z, 12 min 41 s (0.1.235: 12 min 36 s); published 02:47Z in 7 s (the repo
+  pruned 0.1.226).
+- **Before the deploy (02:47Z):** `ops disks` (3.6, 3.3, 2.6, 2.7 s), `ops health` over the last hour every count
+  zero, VMs 100 to 103 running with `pre-0-1-235` each; `standing_ed.py before` and the six IOs of pruebas' EDs
+  `connected` on 0.1.235 (02:34Z).
+- **The deploy:** `ops deploy 0.1.236 --snapshot pre-0-1-236 --drop pre-0-1-235`, 02:48:04Z to 02:55:14Z, rc 0,
+  430 s (0.1.235: 425 s): snapshots 282.5 s (a snapshot and the old one's drop on each of the four VMs, the 30 s
+  pause after each of the eight), apt install on the motherbee 55.7 s, its admin on the version 34.0 s, the
+  spokes answering 10.3 s, the installation update call 14.9 s (`update_installation` answered in 11.8 s,
+  partial, `upd-1798599270067`), the hives on the target 15.6 s, health 6.8 s. On target after the update call:
+  motherbee 4.4 s, egress1 and ingress1 24.6 s, worker1 29.0 s (its own record: restarts +13.2 s to +16.4 s,
+  settled +22.4 s). Manifest `b3b47242b6eb1cb8`; the installation file stays version 8.
+- **The slow phases, named:** the snapshots by their pauses (240 s of 282.5 s, two thirds of the deploy); the
+  motherbee's admin on the version 34.0 s; worker1 the last hive again (A-547). Nothing off the normal: no
+  refusal, no hang, no retry.
+- **After it:** the four hives on 0.1.236 (`b3b47242b6eb1cb8`), `failed=0` and no denial or drop on each, at the
+  deploy's end and after the gate (03:06Z); the public door asked from outside answers (404 in 0.70 s, the edge's
+  own; Archi's name 401; the watcher 20 of 20 every ten minutes through the deploy); each VM holds one snapshot,
+  `pre-0-1-236`.
+- **The standing EDs (9 PASS and their files):** the two mails of `standing_ed.py during` went at 02:52:54Z,
+  while the motherbee installed (the deploy's log watched unbuffered this time), and each was answered once, by
+  the worker's nodes still on 0.1.235; the five nodes on 0.1.236 with new processes from 02:54:50Z; a new mail
+  answered in 6.8 s and 15.5 s; the PDF and the sheet attached, one answer in 19.6 s (run twice: my first read
+  cut its verdict line from my own output).
+- **The smoke:** `r220_gate.py nodes stopped records`, 24 PASS, 0 FAIL (02:58Z); the six IOs of pruebas' EDs
+  `connected` on the new skeleton (`r227_gate.py ios`).
+- **The shared store after a deploy:** the motherbee gives and worker1 takes the same five dist trees
+  (`blob_store.dist`), `page_gate.py` PASS (a page asked of Pedro Prueba answers from outside, 200, 03:00Z; its
+  journal already shows A-564's line: `a tool ran … tool=publish_html_page outcome="ok" latency_ms=422`).
+- **`ops timeline` of the deploy's last minutes (02:52:40Z to 02:55:30Z):** 520 lines, no panic.
+- **The gate (`scratchpad/gate-tools/slackfiles_gate.py`, 03:02Z to 03:06Z): 24 PASS, 0 FAIL, each scene at its
+  first run.** The lab's test member wrote and shared files in the test DM with its own user token; the DM was
+  read with the app's bot token; each scene's window of the ED's three journals was read on worker1, and none
+  holds a WARN or an ERROR.
+  - **Before (5 PASS):** the ED's three nodes RUNNING; the app and the member's token hold the files scopes.
+  - **A file in (scene 1, 6 PASS):** the member shared a 760-byte PDF with a question. The node read it from
+    Slack in 169 ms, the reaction was seen 2.1 s after the message, ONE message went to Fluxbee when the window
+    closed, and the ED answered the total and the delivery days that only the PDF holds, 14.3 s after the
+    message (Slack's clock). The answer left the node in 83 ms (A-563's line, with the turn's trace).
+  - **A file out (scene 2, 6 PASS):** asked for a short PDF, the ED made it (`generate_pdf_artifact`, A-564's
+    line, `ok`) and its answer was in the DM 14.2 s after the request: ONE message, text and file. Slack's three
+    calls took 282 ms; the file read back from Slack whole, 676 bytes, a PDF.
+  - **A text and a file apart (scene 3, 4 PASS):** a text, and 6 s later a PDF with no text: the node handed ONE
+    message of two parts, and the one answer, 12.5 s after the last, gave the PDF's total.
+  - **The control (3 PASS):** a DM of text alone answered in 12.9 s, with no files line.
+  - **By phase (scene 1):** the window's 10 s of silence, the ED's turn about 4 s, the channel 0.08 s. The
+    window is the slow phase, by design. (Scene 3's "reaction 6.2 s after the first message" is the tool's first
+    look after its own upload, not the node's delay.)
+- **Not proven live:** a file Slack does not give for the moment (its message waits, five readings); a file over
+  100 MB and the 100 MB a message bound; a remote file, a canvas, another workspace's file (their lines); a file
+  message whose event has no URL (`files.info`); Slack's refusal of an upload in words; a text in several parts
+  with files; files with no text going out; a first message (`case_write`) and a forward with files by Slack; an
+  image; the lines "a DM was read from its mark" and "did not go by the medium" (neither happened in the gate).
+  Unit tests cover the kinds of file, the lines, the refusals' words and the share's `ts`.
+- **What stays:** in the test DM, check B's file message and the gate's (three small files of the member, one PDF
+  of the ED); the gate opened no case; the test member's app keeps `files:write` and `files:read`.
+- **Rollback:** snapshots `pre-0-1-236` on VMs 100 to 103 (each machine at 0.1.235), or `apt install
+  fluxbee=0.1.235` on the motherbee and the installation's update. Nothing stored changed shape.
 
 ## 0.1.235 — writing first by Slack
 
