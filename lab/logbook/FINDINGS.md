@@ -1429,6 +1429,25 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-565 🔵 [IO skeleton, every IO] pending, the operator's word 2026-12-30: the right way, left for later — A message's files are held in memory all together, in and out
+
+- **What was seen (the talk on files by Slack, point 3):** a channel hands the skeleton an arrival with the
+  bytes of all its files at once (`message.rs`: `Arrival.files: Vec<File>`, `File.bytes: Vec<u8>`), and the
+  skeleton writes each as a blob when the arrival comes (`inbound.rs`, `store_files`). The other way is the
+  same shape: the skeleton reads every blob of an answer into memory before the channel's `send`
+  (`outbound.rs`, `text_and_files`). A file is 100 MB at most (the blobs' limit), so a message with ten files
+  asks the node for a gigabyte.
+- **Why it matters by Slack more than by mail:** a mail's size is bound by its server; a Slack message takes
+  several large files. A node that falls for memory reads the same message again at its start and falls
+  again.
+- **Decided for now (the operator, 2026-12-30):** *"4. Lo correcto sería la alternativa, mandar de a uno,
+  avancemos ahora con lo más fácil pero déjalo pendiente"*. The Slack node bounds the files of ONE message at
+  100 MB together, the rest named in a line; that bound is the Slack node's own and goes away with this
+  item.
+- **The right way, pending:** a channel hands its files one at a time (or as a stream) and the skeleton writes
+  each as a blob before the next is read; the same on the way out. It is every IO's: a change of the
+  skeleton's contract (`File`, `Arrival`, `Outbound`), with the mail node moved to it.
+
 ### A-564 🔵 [AI SDK, every AI node] pending, small (found 2026-12-30, 0.1.235's gate; read in the code) — No line in an AI node's log says which tools a turn ran
 
 - **What was seen:** twice in 0.1.235's gate an ED did something other than the scene expected (it did not

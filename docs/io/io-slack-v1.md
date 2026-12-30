@@ -1320,3 +1320,36 @@ entiendo"*.
   them all if Slack allows: the live check); an answer in several parts carries its files with the last; the
   DM's main flow, the reaction and the conversation are today's.
 
+**Point 3, failures and limits (decided 2026-12-30, rule 6 explained again).** The operator: *"4. Lo correcto
+sería la alternativa, mandar de a uno, avancemos ahora con lo más fácil pero déjalo pendiente 6. No entendí,
+-- por lo demás ok"*.
+
+Coming in:
+
+1. Slack does not give a file for the moment (down, rate limited, the network): the message is not taken yet
+   and carries no reaction; it waits in its place and its DM is read again later, by the node's own way for a
+   message it could not take. The DM's later messages wait behind it.
+2. Slack answers that the file cannot be read (deleted meanwhile): the message arrives with its text and a
+   line that names the file and says it could not be read.
+3. A file over 100 MB (the blobs' limit) is not downloaded (Slack says its size first): the line that names
+   it.
+4. The files of one message are 100 MB together at most, the rest named in a line: the Slack node's own
+   bound, for now. The right way is the skeleton's (files one at a time): FINDINGS A-565, pending.
+
+Going out:
+
+5. The node uploads every file first, which shows the person nothing, and shares last. A failure for the
+   moment: nothing went, and it is tried again as any answer. Slack refuses (size, the workspace's storage, a
+   permission): nothing goes, and the ED gets the reason in words.
+6. With one message (point 2, a) a send is all or nothing. Only if the live check forces two messages: when
+   the text went and the files did not, the ED is told exactly that. (Not understood as first put; explained
+   again in chat.)
+7. An answer in several parts whose last part, the one with the files, fails: "only k of n parts went", as
+   today.
+
+Slack's list of errors still names 5 GB of files for free workspaces (`storage_limit_reached`); whether it
+holds today is not known. Full, an upload is refused and rule 5 applies.
+
+**For the live checks and the gate:** the test member's token holds no `files:write` (read live: 9 scopes,
+none of files): as it is, the test member uploads no file by the API.
+
