@@ -21,7 +21,7 @@ left, with the due turn's line for a first mail (§2.4) and io.email.imap's sear
 `Subject:`. §2.1 to §2.3 hold for `case_write`'s `to` as written; the rest of §2, and §3, are how
 0.1.197 to 0.1.199 did it. The skeleton's side (§4) stays.
 
-**By more than one medium** (the operator's decisions of 2026-12-29; built for 0.1.235, not live yet): an ED
+**By more than one medium** (the operator's decisions of 2026-12-29; live in 0.1.235, 2026-12-30): an ED
 with several connections of its own writes first by any of them, the mailbox of §2.1 being one. Which one a
 first message goes by is §2.6; the talk is in [io-slack-v1](io/io-slack-v1.md) §10.
 
@@ -223,7 +223,7 @@ with the card (the card's own text is at its bound, 1024 characters):
 
 Decided on 2026-12-29, for `case_write` (the operator: *"si recibe un mensaje por un medio, contesta
 por un medio y lo puede determinar el soft sin pensar, pero si tiene que mandarse un mensaje el
-modelo tiene que poder elegir un medio"*). Built for 0.1.235.
+modelo tiene que poder elegir un medio"*). Live in 0.1.235 (2026-12-30).
 
 - **An answer goes by its conversation's medium,** as always: the software's, with nothing to choose.
 - **The ED's connections:** one per medium, each the IO node that connects a channel as the ED:

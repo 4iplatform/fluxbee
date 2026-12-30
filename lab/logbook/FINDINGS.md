@@ -1429,6 +1429,22 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-564 🔵 [AI SDK, every AI node] pending, small (found 2026-12-30, 0.1.235's gate; read in the code) — No line in an AI node's log says which tools a turn ran
+
+- **What was seen:** twice in 0.1.235's gate an ED did something other than the scene expected (it did not
+  write; it wrote by mail and not by Slack), and the node's journal could not say which tool the turn had
+  called or what the tool had named. The first was settled sideways: `llm_usage` counted two model calls for
+  the trace, and no node had a line about a first message, so `case_write` was not called. The second stays a
+  reading: the model most likely named the mail in `channel`.
+- **Read in the code:** `crates/fluxbee_ai_sdk/src/function_calling.rs` writes no log line; the case tools write
+  one only for a refusal ("a case function was refused", `cases_tools.rs`); a turn's lines are "incoming user
+  message" and "AI chat request prepared" (with `tool_count`).
+- **What it costs:** a post-mortem of what an ED did, on 8.x or at a customer's, has the model's words and the
+  IO nodes' lines, and not the tool calls between them.
+- **A way, to weigh with A-563 (the same kind, the IO's side):** one `info!` line per tool call: the tool, `ok`
+  or its refusal's code, its latency, the trace id; for `case_write` the medium it went by. No argument's text
+  and no address.
+
 ### A-563 🔵 [IO skeleton, every IO] pending, small (found 2026-12-29, timing 0.1.234's gate; read in the code) — No line in an IO node's log says that an answer went to its medium
 
 - **What was seen:** the Slack node's log of the gate has "a message went to Fluxbee" for each window (its trace id

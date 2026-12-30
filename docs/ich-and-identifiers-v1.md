@@ -376,7 +376,7 @@ ownership"*): the software finds the person, never the model.
    address.
 6. **By which connection the ED writes:** one of its ICHs, read in identity by the medium's type. Mail alone
    today. With two media the tool takes the medium. With two mailboxes, the system's and the customer's, which
-   one is A-516's design. Since 2026-12-29 (built for 0.1.235): one connection per medium, named by the type
+   one is A-516's design. Since 0.1.235 (2026-12-30): one connection per medium, named by the type
    identity gives its ICH, with no list of media in the ED's software; `case_write`'s `channel` names one, and
    with none the software tries the turn's conversation's medium, then mail, then the others, going on only
    where a node has no address of the person ([it writes first](digital-executive-v1-writes-first.md) §2.6).

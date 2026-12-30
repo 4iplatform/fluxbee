@@ -1225,9 +1225,7 @@ nobody here: Slack does not answer for a guest's email (§9, point 1). An app ma
 permissions has its token refused by Slack (`missing_scope`), said as the app's to be made again from its
 definition. A person the ED wrote to first sees the DM appear with that message; nothing tells them before.
 
-**Not in part 2:** files, channels, the ED's software (part 3). **Not run live yet:** a DM opened with a member
-who never wrote to the app, a member found by email, the ED's first message in it and the person's answer; they
-are the release's gate.
+**Not in part 2:** files, channels, the ED's software (part 3). Its first live run is the release's gate, below.
 
 **Part 3, the ED's software: the medium** (the operator, 2026-12-29: *"ok, sobre 2. pensa e que van a venir
 muchos mas canales, tal vez hay que pensarlo mas estable o simplemente agregar a la lista.. solo comento para que
@@ -1259,5 +1257,23 @@ node's, the skeleton and this node untouched). Its spec is [it writes first](../
 10. **Not in part 3:** a case passed to a person (it stays by mail), files by Slack (this node refuses a message
     with files), anything on how an ED decides or escalates (FINDINGS A-557), stage 3.
 
-**Not run live yet,** the release's gate: an ED with a mailbox and this node writing first by each, the fall from
-Slack to mail for someone Slack does not find, a medium named, and the line a turn reads.
+**Live in 0.1.235 (2026-12-30, 00:20Z), the three parts.** Its gate (`scratchpad/gate-tools/slackfirst_gate.py`,
+lab/logbook/2026-12-30.md), with an ED that holds a mailbox and this node:
+
+- **The line a turn reads:** asked by DM, the ED names its two channels, email and Slack.
+- **The fall from Slack to mail:** asked by DM to write to a person identity knows by a lab mail address, this
+  node answers `no_address` ("the channel finds nobody by <the person>'s email") and the message goes by mail,
+  a new thread; the ED says it went by email and that it had no Slack user of theirs.
+- **A medium named, a DM this node opens:** asked by mail to tell a member by Slack, the ED's message is in the
+  member's DM 8.2 s after the mail was sent, with no `Subject:` line; the member's answer there goes back to
+  the asker by mail, in the asker's thread; one case holds both conversations.
+- **A member found by their email:** a person identity knew by mail alone, a full member of the workspace with
+  that email confirmed: asked to write to them by Slack, this node finds them, the DM opens, the ED's message
+  is in it 14.1 s after it was asked, and identity's person holds their Slack user from then on.
+
+**Two scenes ran twice, by the scene's text and not by the product:** a request that gave the ED something to
+approve was held by its tenant's responsibilities (no tool called); a request that said the person "wrote by
+mail" went by mail, most likely the model's own `channel` (not proven: FINDINGS A-564).
+
+**Not proven live:** a first message with no medium named that finds its person by email; the found person's
+answer in the new DM; `this_conversation`, `no_channel` and A-530's rule by medium (tests alone).
