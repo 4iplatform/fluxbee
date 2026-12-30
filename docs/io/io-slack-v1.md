@@ -1381,3 +1381,18 @@ message was left in the test DM, with two small text files. The live node left i
   (`file_share`), and the app's token reading that person's file. The test member's token needs `files:write`
   for it (the operator adds it to the member's app).
 
+**Live check B (2026-12-30 02:28Z, the test member's token, which the operator gave `files:write` and
+`files:read`; against the live 0.1.235 node).** The member shared one small text file with a short text in the
+test DM, by Slack's three upload calls (1.2 s).
+
+- History gives the person's message with its file object whole: no `subtype`, `upload: true`, one entry in
+  `files` with `mimetype`, `filetype`, `size`, `mode` (`snippet` for a small text file), `file_access: visible`,
+  `is_external: false`, a name, and both private URLs on Slack's files host. Uploaded through the member's app,
+  the message also carries `app_id` and `bot_id`: the node goes by the message's `user`, and took it.
+- The ED app's token read the person's file from Slack: 200, the same bytes.
+- The live node took the message as before part 1 (the reaction 0.6 s after it, one message handed to Fluxbee, the
+  ED's one answer 14.0 s after, which named the file and said files by Slack are not read yet).
+- Nothing differs from what part 1's detail 1 supposes. Not read by B: the socket's own event for a file message
+  (the node's log does not show its shape); a file message with no URL in its event is covered by one
+  `files.info`, as built.
+
