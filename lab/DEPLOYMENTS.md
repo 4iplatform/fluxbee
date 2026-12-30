@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.237** | 2026-12-30 | `fb01f438` | motherbee + spokes (core), Cloud's optional node status on deployment reads and the ED's founding email | ⚠️ cores installed at 20:20Z, Cloud checks passed, verification blocked by shared runtime delivery. Worker1 still has 0.1.236 runtimes | `pre-0-1-237` on VMs 100–103, package 0.1.236. Shared storage outside snapshots |
 | **0.1.236** | 2026-12-29 | `7f52f130` | motherbee + spokes (core): files by Slack, and two log lines. io.chat.slack takes the files a person uploads in the DM (read from Slack's files host with the app's token; the ED gets them as attachments, as a mail's; what is not a file Slack holds, a file over 100 MB or past 100 MB a message, and one Slack does not give arrive as a line that names it) and sends the ED's files with its text as ONE message (uploaded first, shared last; Slack's refusals in words). A-563: an IO node's log says when a message went to its medium, and io.chat.slack when a reading caught up. A-564: an AI node's log says each tool call (the tool, ok or its refusal's code, its latency, the turn's trace), and `case_write` the medium of a message that did not go | ✅ live since 02:55Z of 2026-12-30 (23:55 ART of the 29th); smoke 24/24, the standing EDs 9/9 (a mail during the install answered once) and their files, the shared store's checks; gate (`slackfiles_gate.py`, 03:02Z to 03:06Z): 24 PASS, 0 FAIL, each scene at its first run: a PDF the member shares is read by the ED, which answers its total 14.3 s later; asked for a file, the ED's PDF is in the DM in one message with its text 14.2 s later and reads back whole; a text and a file sent 6 s apart give ONE answer; a DM of text alone as before | snapshots `pre-0-1-236` on VMs 100 to 103 (each machine at 0.1.235), or `apt install fluxbee=0.1.235` + the installation's update |
 | **0.1.235** | 2026-12-29 | `7dc778c3` | motherbee + spokes (core): writing first by Slack. An ED with more than one connection writes first by any of them: `case_write`'s `channel` names one, and with none the software tries the turn's conversation's medium, then mail, then the others, going on only where a node has no address of the person; no list of media in the ED's software. The IO skeleton lets a channel declare by which other identifier it finds its people (`finds_people_by`) and hands it the person's proven ones; io.chat.slack opens a DM with nothing sent and finds a member by their email (confirmed, a full member, its own workspace) | ✅ live since 00:20Z of 2026-12-30 (21:20 ART of the 29th); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slackfirst_gate.py`, 00:27Z to 00:48Z): 39 PASS, 0 FAIL in its final runs, two scenes run twice by the scene's own text: the ED names its two channels; a person Slack does not find is written to by mail and the ED says so; asked by mail to tell a member by Slack, the ED's message is in the member's DM 8.2 s later with no `Subject:` line and the answer goes back to the asker by mail; a person known by mail alone is found by their email, the DM opens and the message is in it 14.1 s after it was asked | snapshots `pre-0-1-235` on VMs 100 to 103 (each machine at 0.1.234), or `apt install fluxbee=0.1.234` + the installation's update |
 | **0.1.234** | 2026-12-29 | `4e9f5302` | motherbee + spokes (core): the Slack IO's stage 2, a conversation by DM (io.chat.slack takes a person's DM messages, puts `eyes` on each, writes the ED's answer as Markdown, keeps each DM's mark in its own SQLite and reads what it missed); the IO skeleton's window closes on its writer's silence (`io.silence_seconds` 5 to 30, 10 by default, 60 s at most; `io.consolidate_seconds` is gone) and tells its channel which messages reached their node; SY.identity keeps the name a medium shows for a temporary ILK and takes an email the medium proved as writing from it; an ED's write-first by name prefers the registered person | ✅ live since 20:14Z (17:14 ART); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slack2_gate.py`, 20:20Z to 20:33Z): 20 PASS, 0 FAIL: three DM messages in a row gave ONE answer 12.4 s after the last (the window went at 10.2 s, the turn and the send took 2.3 s); a message written with the node stopped was read from its mark and answered 13.6 s after the node's start; the reaction is on a message in 0.8 s, off once answered, and stays on one the ED leaves unanswered; the writer is ONE temporary person with the name Slack shows, their Slack user and the email Slack proved; a mail to the same ED answered in 14.6 s | snapshots `pre-0-1-234` on VMs 100 to 103 (each machine at 0.1.233), or `apt install fluxbee=0.1.233` + the installation's update |
@@ -246,6 +247,38 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.237 — Cloud deployment reads, core installed and runtime delivery incomplete
+
+- **Date** 2026-12-30, 20:13:39Z to 20:20:38Z (17:13 to 17:20 ART).
+  **Previous version** 0.1.236. **Build commit** `fb01f438` on `daily_onworking_coa`,
+  including `coa/cloud-deploy-reads` at `f52576b6`. GitHub CI green on both.
+- **Scope** Motherbee and all three spokes. The Cloud contract in the Rust SDK, SY.admin
+  and SY.deploy accept `node_status: false` on `cd_list` and `cd_tree`. Omitting the
+  option keeps the live reads. The tree adds the ED's email from its founding deployment
+  when known. No changes to the orchestrator, distribution, Edge or Slack code in this build.
+  The tenant inventory change remains separate.
+- **Delivery** `ops build 0.1.237 --wait` in 14 min 42 s, `ops publish 0.1.237` in 8 s,
+  then `ops deploy 0.1.237 --snapshot pre-0-1-237 --drop pre-0-1-236` in 419 s.
+  Installation update `upd-1798662000163` reached its target on all hives. The four cores
+  report 0.1.237, hash `e52fef7c87402942` (installed on each spoke). All health counters
+  zero at the end of the deploy. Edge returned 404 at its public root and Archi 401.
+- **Cloud check** Three samples of each mode through HTTPS. Median times with live reads
+  and with `node_status: false` were 930.9 and 770.9 ms for one ED's three deployments,
+  1,815.7 and 865.5 ms for the tree with seven EDs and 18 live parts. Only the live node
+  status fields differed. The standing ED's email matched `cd_get` of its founding deployment.
+  The tenant's 19 nodes kept their membership, order and fields. Every hive answered.
+- **⚠️ Delivery incomplete.** The shared store's `dist/runtimes` remained pending on
+  motherbee (A-568, first EEXIST, then ENOENT). Only four of the five trees had matching
+  stamps. Worker1 still reported 0.1.236 for all four base runtimes. In
+  `standing_ed.py after`, four mail checks passed and five version checks failed. All five processes
+  were healthy on 0.1.236. All six IOs reported connected during diagnosis.
+  Smoke, file and page checks were deferred to the correction. See the logbook for 2026-12-30.
+- **Recovery points** VMs 100 through 103 each hold `pre-0-1-237` at 0.1.236.
+  The package alternative is `apt install fluxbee=0.1.236` on the motherbee followed by
+  the installation update. The shared NAS is outside the VM snapshots. The runtime
+  distribution and the versions actually running require separate verification after any
+  recovery. No rollback was performed.
 
 ## 0.1.236 — files by Slack, and two log lines (A-563, A-564)
 

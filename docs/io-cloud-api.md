@@ -3559,6 +3559,13 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.237** (2026-12-30, 20:21Z). On the public door, three reads per mode, in one test
+tenant. Without live status the three deployments of one ED took 770.9 ms at the median
+(930.9 ms with it). The tree of seven EDs with 18 live parts took 865.5 ms (1,815.7 ms
+with it). The responses matched apart from live status. The standing ED's email agreed
+with its founding `cd_get`. Each timing includes a new HTTPS connection. The worker was
+still running the previous release's runtimes during this check (FINDINGS A-568).
+
 **0.1.232:** on PROD, 2026-12-28 from 00:22Z (`lab/DEPLOYMENTS.md`, 0.1.232). In a test tenant, two
 EDs by mail, each told by its person to accept one day alone and not to be consulted, two runs: the
 ED that holds no position told its person where it stood and set no alarm to insist, both times. The

@@ -257,6 +257,8 @@ no change required
 
 ### The hive (router, orchestrator, update, join, TLS, packaging)
 
+- A-568 🟡 An obsolete runtime directory on the NFS share blocks the next dist stamp.
+  Four cores at 0.1.237 and worker1 runtimes still at 0.1.236 (shared store, A-559).
 - A-506 🔵 To measure: the update's read of a spoke's versions waits for its reconcile pass (11.8 s in
   0.1.217, 3.0 s in 0.1.218); a lead, blocking commands on the orchestrator's async workers (low).
 - A-368 🔵 A spoke moves its nodes to an update's runtimes before its own core is updated; seen again
@@ -1428,6 +1430,33 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-568 🟡 OPEN (2026-12-30, 0.1.237) [SY.orchestrator, shared dist, A-559] — The four cores reached the target while the worker still ran the prior release's runtimes
+
+- **Observed on 8.x.** The installation update reached its core and installation-file targets.
+  The four installed cores and the health counters agreed. The separate check of the shared
+  store showed only four matching tree stamps out of five. On the motherbee, `blob_store.dist`
+  reported `dist/runtimes: File exists (os error 17)` across successive automatic looks.
+  The motherbee's runtime manifest gave 0.1.237 for the four base runtimes, the worker's gave
+  0.1.236. Five running test processes confirmed the older version. The mail checks passed.
+  The same release checks on 0.1.236 had shown five matching trees.
+- **Why these results can coexist.** SY.admin checks the installed core and installation file
+  for that update. The worker's runtime delivery is separate. In `src/bin/sy_orchestrator.rs`,
+  `give_dist_tree` removes the tree's stamp before an exact copy and writes it after success.
+  In 0.1.237, without a stamp `take_dist_tree` returns `Absent` and leaves the local copy untouched.
+  The worker can therefore have no pending error of its own. The motherbee logs a warning
+  when the reason changes and checks again every 20 seconds. See `docs/blob-shared-store-v1.md`
+  §12. The changes built from `fb01f438` did not alter these paths.
+- **Defect.** The exact copy first called `tree_entries` on the entire destination.
+  A child of a version missing from the source can appear in an NFS listing and fail a
+  metadata lookup with ENOENT. This aborts the walk before the removal code that tolerates
+  ENOENT. Both clients showed this under three obsolete runtime directories. All 37 files
+  expected from the current source were already present and identical by SHA-256. The
+  publisher could not stamp the copy and the worker correctly kept its own runtime files.
+- **Evidence limits.** The warning identifies a tree, without a path or failing operation.
+  The share listed a directory under the previous runtime whose metadata lookup then returned
+  ENOENT. This observation alone does not identify the cause of EEXIST. See the 2026-12-30
+  logbook. The release remains open pending a complete runtime tree and verification on the worker.
 
 ### A-567 🔵 [SY.vault, router, SY.edge] noted, pending the operator's word (found 2026-12-30, the shared door's crossing test on 8.x; read in the code) — SY.vault's change notice names a secret's key to every node, a client on the ingress included, and an edge row's vault keys carry the row's key
 
