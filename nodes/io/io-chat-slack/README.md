@@ -93,8 +93,19 @@ the node learns it once connected.
 15. **The answer:** `chat.postMessage` with `markdown_text`, in the DM's main flow. A text longer
     than 12,000 bytes goes in several messages, cut where a paragraph ends, 1.1 s apart. An answer
     (`Outbound::answers`) takes the reaction off the messages of the window it answers; a message
-    left unanswered keeps it, as "seen". A message that carries files is refused to its sender with
-    the reason, and nothing of it is sent: files by Slack are a later stage.
+    left unanswered keeps it, as "seen".
+    **Its files** (io-slack-v1 §11; an answer's, a first message's, a forwarded message's) go with
+    its text in ONE message, as a person writes one. Each file is uploaded first, in the ED's
+    order and under the name the ED gave it (`files.getUploadURLExternal`, then its bytes by POST
+    to Slack's files host, with no token): uploaded, a file is nobody's to see. The share comes
+    last, one call for every file with the text as a `markdown` block
+    (`files.completeUploadExternal`, the DM as `channel_id`). A text in several parts goes as
+    today and its last part carries the files; files with no text go alone.
+    A file that does not go leaves nothing of the message sent: for the moment (rate limited, a
+    5xx, the network), the skeleton tries again, and Slack discards what was uploaded and never
+    shared; refused by Slack (the workspace's storage, a file's size or type), the ED gets the
+    reason in words. When the first parts of a long text went and the share fails, the ED is told
+    how many parts went and that no file did.
 
 ## The ED writes first
 
@@ -137,6 +148,8 @@ the node learns it once connected.
   (FINDINGS A-565).
 - One worker takes every message, so while a large file is read the messages of the other DMs
   wait.
+- The files of an answer are in memory, all of them, while it is sent (the skeleton reads them
+  before it hands the answer: FINDINGS A-565).
 - A token Slack refuses shows at a file as a redirect, as a deleted file does: the file is named
   as not read. The node's other calls say the refusal.
 

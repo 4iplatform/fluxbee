@@ -5,8 +5,9 @@
 //! gets the `eyes` reaction. The word
 //! of its window moves the DM's mark: the last message at or before which everything reached the
 //! ED, or never will. What a window did not bring to the ED for the moment is read again from the
-//! mark, in its order. The ED's answer goes in the DM's main flow as Markdown, and takes the
-//! reaction off the messages it answers. When the ED writes first (§10), the node opens the DM,
+//! mark, in its order. The ED's answer goes in the DM's main flow as Markdown, its files with it
+//! in one message (§11), and takes the reaction off the messages it answers. When the ED writes
+//! first (§10), the node opens the DM,
 //! or finds the member by their email (`first`), and the ED's message goes as an answer does.
 //!
 //! One worker takes every message, one at a time, so a DM's messages keep their order: `intake`.
@@ -270,7 +271,8 @@ impl Dms {
     }
 
     /// The ED's message for a DM: its text as Markdown in the DM's main flow, in parts when it is
-    /// longer than one message holds. An answer takes the reaction off the messages it answers.
+    /// longer than one message holds, and its files with the last part, in one message (§11). An
+    /// answer takes the reaction off the messages it answers.
     pub async fn post(self: &Arc<Self>, out: Outbound) -> Sent {
         if out.reply.kind != REPLY_KIND {
             return Sent::Failed(format!(
@@ -278,20 +280,33 @@ impl Dms {
                 out.reply.kind
             ));
         }
-        if !out.files.is_empty() {
-            return Sent::Failed(
-                "io.chat.slack sends no files yet: nothing of the message was sent; send its \
-                 text alone"
-                    .to_string(),
-            );
-        }
         let channel = out.reply.address.as_str();
         let parts = text::parts(&out.text, text::PART_MAX_BYTES);
-        if parts.is_empty() {
+        if parts.is_empty() && out.files.is_empty() {
             return Sent::Failed("a message with no text is not sent".to_string());
         }
+        // The files first: uploaded, they are nobody's to see until the last part shares them, so
+        // one that does not go leaves nothing of the message sent.
+        let began = Instant::now();
+        let bytes: usize = out.files.iter().map(|file| file.bytes.len()).sum();
+        let count = out.files.len();
+        let mut uploaded: Vec<(String, String)> = Vec::new();
+        for file in out.files {
+            let name = files::name_of(&file.name);
+            match self.upload(&name, file.bytes).await {
+                Ok(id) => uploaded.push((id, name)),
+                Err(trouble) => return files_not_sent(&trouble),
+            }
+        }
+        // The parts that go as text alone: all of them with no file, all but the last with files.
+        let (alone, with_files) = match (uploaded.is_empty(), parts.split_last()) {
+            (true, _) => (parts.as_slice(), None),
+            (false, Some((last, before))) => (before, Some(Some(last.as_str()))),
+            (false, None) => (parts.as_slice(), Some(None)),
+        };
+        let whole = alone.len() + usize::from(with_files.is_some());
         let mut first: Option<String> = None;
-        for (index, part) in parts.iter().enumerate() {
+        for (index, part) in alone.iter().enumerate() {
             if index > 0 {
                 tokio::time::sleep(PART_PACE).await;
             }
@@ -302,17 +317,60 @@ impl Dms {
                 // Given back, its first parts would go twice.
                 Err(trouble) => {
                     return Sent::Failed(format!(
-                        "only {index} of the message's {} parts went: {}",
-                        parts.len(),
+                        "only {index} of the message's {whole} parts went: {}",
                         trouble.why()
                     ))
                 }
             }
         }
+        if let Some(markdown) = with_files {
+            if !alone.is_empty() {
+                tokio::time::sleep(PART_PACE).await;
+            }
+            let shared = self
+                .web
+                .share(&self.bot_token, channel, &uploaded, markdown)
+                .await;
+            match shared {
+                Ok(ts) if alone.is_empty() => first = ts,
+                Ok(_) => {}
+                Err(trouble) if alone.is_empty() => return files_not_sent(&trouble),
+                // Given back, its first parts would go twice.
+                Err(trouble) => {
+                    return Sent::Failed(format!(
+                        "only {} of the message's {whole} parts went, and none of its files: {}",
+                        alone.len(),
+                        files_why(&trouble)
+                    ))
+                }
+            }
+            tracing::info!(
+                files = count,
+                bytes,
+                ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "a message's files were sent to Slack"
+            );
+        }
         if let Some(answered) = out.answers.as_deref() {
             self.answered(channel, answered);
         }
         Sent::Done(first)
+    }
+
+    /// Uploads one file to Slack: asks where its bytes go, and sends them there. Slack's id for
+    /// it, to share it by.
+    async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Trouble> {
+        let (url, id) = self
+            .web
+            .upload_place(&self.bot_token, name, bytes.len())
+            .await?;
+        if !files::slacks(&url) {
+            return Err(Trouble::Unreachable(
+                "Slack named an address for a file's bytes that is not of its files".to_string(),
+            ));
+        }
+        self.web.upload(&url, bytes).await?;
+        Ok(id)
     }
 
     /// Opens the DM with the person at `address`, their workspace and their user, so the ED can
@@ -757,6 +815,34 @@ fn not_sent(trouble: &Trouble) -> Sent {
     }
 }
 
+/// What the skeleton is told of a message with files none of which went, and nothing else of it.
+/// Slack's refusal of a file is said in words; the rest is `not_sent`'s.
+fn files_not_sent(trouble: &Trouble) -> Sent {
+    match trouble {
+        Trouble::Answered { .. } if !trouble.passes() => Sent::Failed(format!(
+            "{}: nothing of the message was sent",
+            files_why(trouble)
+        )),
+        _ => not_sent(trouble),
+    }
+}
+
+/// Why Slack did not take a message's files, in words when Slack's error is one a person reads
+/// in them.
+fn files_why(trouble: &Trouble) -> String {
+    let words = match trouble.error() {
+        Some("storage_limit_reached") => "the Slack workspace holds no more files",
+        Some("file_upload_size_restricted" | "file_too_large") => {
+            "a file is larger than the Slack workspace takes"
+        }
+        Some("file_upload_quota_exceeded") => "the Slack workspace's quota of uploads is spent",
+        Some("malware_detected") => "Slack found malware in a file",
+        Some("blocked_file_type") => "the Slack workspace does not take files of this type",
+        _ => return format!("Slack did not take the message's files ({})", trouble.why()),
+    };
+    format!("{words} ({})", trouble.why())
+}
+
 /// Now, in seconds since 1970.
 fn now() -> u64 {
     SystemTime::now()
@@ -795,6 +881,48 @@ mod tests {
         assert_eq!(
             not_sent(&answered("channel_not_found")),
             Sent::Failed("chat.postMessage: channel_not_found".to_string())
+        );
+    }
+
+    #[test]
+    fn a_refusal_of_a_messages_files_is_said_in_words_and_a_failure_is_tried_again() {
+        let refused = |error: &str| Trouble::Answered {
+            method: "files.getUploadURLExternal",
+            error: error.to_string(),
+        };
+        // Slack refuses the files: nothing went, and the ED reads why.
+        let Sent::Failed(why) = files_not_sent(&refused("storage_limit_reached")) else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            why,
+            "the Slack workspace holds no more files (files.getUploadURLExternal: \
+             storage_limit_reached): nothing of the message was sent"
+        );
+        let Sent::Failed(why) = files_not_sent(&refused("invalid_arguments")) else {
+            panic!("a refusal");
+        };
+        assert!(
+            why.starts_with("Slack did not take the message's files (files.getUploadURLExternal")
+                && why.ends_with("nothing of the message was sent"),
+            "{why}"
+        );
+        // For the moment, or a token to mend: as a message of text alone.
+        assert_eq!(
+            files_not_sent(&Trouble::Wait(Duration::from_secs(9))),
+            Sent::Retry(Some(Duration::from_secs(9)))
+        );
+        assert_eq!(
+            files_not_sent(&Trouble::Unreachable("no route".to_string())),
+            Sent::Retry(None)
+        );
+        assert_eq!(
+            files_not_sent(&refused("internal_error")),
+            Sent::Retry(None)
+        );
+        assert_eq!(
+            files_not_sent(&Trouble::Refused("the app was uninstalled".to_string())),
+            Sent::Later("the app was uninstalled".to_string())
         );
     }
 

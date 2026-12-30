@@ -6,12 +6,14 @@
 //! and taken off. And, for the ED to write first (§10): who has an email in the workspace
 //! (`users.lookupByEmail`) and the DM with a user (`conversations.open`). And a file's bytes
 //! (§11): read from where Slack keeps them, with the bot's token, and what Slack says of a file
-//! (`files.info`).
+//! (`files.info`); and written in Slack's three steps: the address its bytes go to
+//! (`files.getUploadURLExternal`), the bytes, and the share with its text
+//! (`files.completeUploadExternal`).
 
 use std::time::Duration;
 
 use io_skeleton::anyhow;
-use io_skeleton::serde_json::Value;
+use io_skeleton::serde_json::{json, Value};
 
 use crate::ts::Ts;
 
@@ -28,6 +30,8 @@ const WAIT_DEFAULT: Duration = Duration::from_secs(30);
 const WAIT_MAX: Duration = Duration::from_secs(300);
 /// The reaction that says a message was seen (§2, item 13).
 const SEEN: &str = "eyes";
+/// What the sending of a file's bytes is called in a trouble: it is no method of the Web API.
+const UPLOAD: &str = "the upload of a file's bytes";
 /// Slack's answer for an email nobody of the workspace has, a deactivated account's included
 /// (`users.lookupByEmail`).
 const NOBODY: &str = "users_not_found";
@@ -412,6 +416,93 @@ impl Web {
         Ok(Download { bytes, page })
     }
 
+    /// Where a file's bytes go, and Slack's id for the file (`files.getUploadURLExternal`). The
+    /// file is nobody's to see until it is shared (`share`); one never shared, Slack discards.
+    pub async fn upload_place(
+        &self,
+        bot_token: &str,
+        name: &str,
+        length: usize,
+    ) -> Result<(String, String), Trouble> {
+        let length = length.to_string();
+        let form = [("filename", name), ("length", length.as_str())];
+        let answer = self
+            .call("files.getUploadURLExternal", Token::Bot, bot_token, &form)
+            .await?;
+        let text = |field: &str| {
+            answer[field]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        };
+        match (text("upload_url"), text("file_id")) {
+            (Some(url), Some(id)) => Ok((url, id)),
+            _ => Err(Trouble::Unreachable(
+                "files.getUploadURLExternal named no address or no file".to_string(),
+            )),
+        }
+    }
+
+    /// Sends a file's bytes to the address Slack gave for them. No token goes with them (checked
+    /// live, §11); the caller gives only an address of Slack's files (`files::slacks`). No
+    /// error says the address.
+    pub async fn upload(&self, url: &str, bytes: Vec<u8>) -> Result<(), Trouble> {
+        let response = self
+            .files
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|error| {
+                Trouble::Unreachable(format!("a file's bytes: {}", error.without_url()))
+            })?;
+        let asked = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        match not_given(response.status().as_u16(), asked) {
+            None => Ok(()),
+            Some(Unread::Later {
+                wait: Some(wait), ..
+            }) => Err(Trouble::Wait(wait)),
+            Some(Unread::Later { why, .. }) => Err(Trouble::Unreachable(why)),
+            Some(Unread::Never(why)) => Err(Trouble::Answered {
+                method: UPLOAD,
+                error: why,
+            }),
+            Some(Unread::TooLong) => Ok(()),
+        }
+    }
+
+    /// Shares the files uploaded (`files`: Slack's id and the name of each) in a conversation, as
+    /// ONE message at its top level with `markdown` as its text when there is one
+    /// (`files.completeUploadExternal` with a `markdown` block; checked live, §11): its `ts`.
+    pub async fn share(
+        &self,
+        bot_token: &str,
+        channel: &str,
+        files: &[(String, String)],
+        markdown: Option<&str>,
+    ) -> Result<Option<String>, Trouble> {
+        let listed: Vec<Value> = files
+            .iter()
+            .map(|(id, name)| json!({"id": id, "title": name}))
+            .collect();
+        let listed = Value::Array(listed).to_string();
+        let blocks = markdown.map(|text| json!([{"type": "markdown", "text": text}]).to_string());
+        let mut form = vec![("files", listed.as_str()), ("channel_id", channel)];
+        if let Some(blocks) = blocks.as_deref() {
+            form.push(("blocks", blocks));
+        }
+        let answer = self
+            .call("files.completeUploadExternal", Token::Bot, bot_token, &form)
+            .await?;
+        Ok(shared_ts(&answer, channel))
+    }
+
     /// A new Socket Mode connection's address (`apps.connections.open`, with the app-level token).
     /// It carries a ticket: it is never logged.
     pub async fn open_connection(&self, app_token: &str) -> Result<String, Trouble> {
@@ -472,6 +563,16 @@ fn verdict(method: &'static str, token: Token, answer: Value) -> Result<Value, T
         method,
         error: error.to_string(),
     })
+}
+
+/// The `ts` of the message a share made in `channel`, as `files.completeUploadExternal` answers
+/// it: in the first file's shares, under the conversation, whichever kind Slack files it by.
+fn shared_ts(answer: &Value, channel: &str) -> Option<String> {
+    answer["files"][0]["shares"]
+        .as_object()?
+        .values()
+        .find_map(|kind| kind[channel][0]["ts"].as_str())
+        .map(str::to_string)
 }
 
 /// What an answer's status says of a file's bytes when it does not bring them: None for a 2xx.
@@ -579,7 +680,6 @@ fn whoami(answer: &Value) -> Result<Whoami, Trouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use io_skeleton::serde_json::json;
 
     #[test]
     fn a_token_is_told_by_its_prefix_and_two_swapped_are_said_so() {
@@ -719,6 +819,31 @@ mod tests {
                 other => panic!("{never}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_shares_ts_is_read_from_the_first_files_shares() {
+        // As Slack answered for a DM (checked live): the share is filed under `private`.
+        let answer = json!({"ok": true, "files": [
+            {"id": "F1", "title": "a.txt",
+             "shares": {"private": {"D1": [{"ts": "1700000000.000100", "reply_count": 0}]}}},
+            {"id": "F2", "title": "b.txt"},
+        ]});
+        assert_eq!(
+            shared_ts(&answer, "D1"),
+            Some("1700000000.000100".to_string())
+        );
+        let public = json!({"ok": true, "files": [
+            {"id": "F1", "shares": {"public": {"C1": [{"ts": "1700000000.000200"}]}}},
+        ]});
+        assert_eq!(
+            shared_ts(&public, "C1"),
+            Some("1700000000.000200".to_string())
+        );
+        // Another conversation's, or none said: the message went, and its ts is not known.
+        assert_eq!(shared_ts(&answer, "D9"), None);
+        assert_eq!(shared_ts(&json!({"ok": true, "files": []}), "D1"), None);
+        assert_eq!(shared_ts(&json!({"ok": true}), "D1"), None);
     }
 
     #[test]

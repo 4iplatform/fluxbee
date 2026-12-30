@@ -473,7 +473,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    use io_skeleton::{File, Reply, Secret};
+    use io_skeleton::{Reply, Secret};
 
     fn config(tokens: Value) -> Config {
         let mut secrets = BTreeMap::new();
@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_that_is_no_dms_or_carries_files_is_not_sent() {
+    async fn an_answer_that_is_no_dms_or_says_nothing_is_not_sent() {
         let dir = crate::store::tests::dir("app-send");
         let slack = Slack::start(
             &config(json!({"bot_token": "xoxb-1", "app_token": "xapp-1"})),
@@ -553,9 +553,9 @@ mod tests {
         )
         .await;
         let Ok(slack) = slack else { return };
-        let out = |kind: &str, files: Vec<File>| Outbound {
-            text: "hello".to_string(),
-            files,
+        let out = |kind: &str, text: &str| Outbound {
+            text: text.to_string(),
+            files: Vec::new(),
             reply: Reply {
                 kind: kind.to_string(),
                 address: "D1".to_string(),
@@ -569,19 +569,15 @@ mod tests {
             cc: Vec::new(),
         };
         // Both are refused before anything is asked of Slack.
-        let Sent::Failed(why) = slack.send(out("thread", Vec::new())).await else {
+        let Sent::Failed(why) = slack.send(out("thread", "hello")).await else {
             panic!("a reply of another kind was sent");
         };
         assert!(why.contains("'thread'"), "{why}");
-        let file = File {
-            name: "a.txt".to_string(),
-            mime: None,
-            bytes: vec![1],
+        // With no text and no file there is nothing to send.
+        let Sent::Failed(why) = slack.send(out("dm", "  ")).await else {
+            panic!("an empty message was sent");
         };
-        let Sent::Failed(why) = slack.send(out("dm", vec![file])).await else {
-            panic!("a file was sent");
-        };
-        assert!(why.contains("no files yet"), "{why}");
+        assert!(why.contains("no text"), "{why}");
     }
 
     #[tokio::test]
