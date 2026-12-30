@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.232** (2026-12-28), plus the unreleased changes in §9. Read from the code,
+> Contract as of **fluxbee 0.1.237** (2026-12-30). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1361,7 +1361,7 @@ own `ilk_id`.
 | `cd_tree` | Optional `node_status` (default `true`) | `{status, tenant_id, infra, eds}` |
 | `set_ed_settings` | `ilk_id`, `settings` (from 0.1.184) | `{status, ilk_id, document_hash, file}` |
 
-**Reading without live node status** (unreleased). Send `"params": {"node_status": false}` to
+**Reading without live node status** (from 0.1.237). Send `"params": {"node_status": false}` to
 `cd_list` or `cd_tree` when you only need deployment records or credential keys. The hive skips
 the live reads and omits `deployments[].nodes[].status` from the list or `eds[].parts[].status`
 from the tree. The reply's `status`, each deployment's `state`, the list's recorded
@@ -1882,8 +1882,8 @@ it (from 0.1.189): read its `connection_check`.
 
 `cd_list` answers `{"status": "ok", "count", "deployments": [...]}`, the newest first, removed ones
 included, each `{deployment_id, grouping, tenant_id, source, state, hive, nodes, current,
-versions, created_at_ms, updated_at_ms, target?, failure?, connection?}`, its nodes with their
-status, each version `{n, hash, package, how, back_to?, at_ms, by}`, with no blanks (from 0.1.186). Its
+versions, created_at_ms, updated_at_ms, target?, failure?, connection?, connection_check?}`, its nodes
+with their status by default, each version `{n, hash, package, how, back_to?, at_ms, by}`, with no blanks (from 0.1.186). Its
 filters: `grouping_kind` (`ed` or `tenant`) and `grouping_id` (an ED's `grouping.id` or short id).
 **It pages** (from 0.1.179, FINDINGS A-391): `params.limit`, the rows of one page, from 1 to 200
 (100 without it), and `params.cursor`, the `next_cursor` of the page before. While more follow,
@@ -2028,7 +2028,7 @@ params, both optional filters:
   ED); none until one is deployed.
 - `eds`: your tenant's EDs, the virtual persons identity holds, each `{ilk_id, display_name,
   short_id, email?, document_state, document, parts, deployments}`:
-  - `email` (unreleased): the address the ED was born with, the same as `deployment.email` in
+  - `email` (from 0.1.237): the address the ED was born with, the same as `deployment.email` in
     `cd_get` of its founding deployment. The field is absent if the tree has no such address.
     Each customer's mailbox keeps its own `connection.address` in `deployments`.
   - `document`: the ED's document (`schema`, `display_name`, `company_name`, `short_id`, and
@@ -2588,7 +2588,7 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
-### Unreleased
+### 0.1.237
 
 - `cd_list` and `cd_tree` take `params.node_status` (§5.9). Only `false` skips the live reads.
   Check that `list_cloud_actions` names the option before sending it to an older installation.
