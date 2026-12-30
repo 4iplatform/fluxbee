@@ -142,7 +142,8 @@ no change required
   frontdesk with no case, two EDs asking for one person.
 - A-559 🟠 IN PROGRESS: the first cut (a worker's dist copied through the share to its own disk) LIVE in 0.1.233
   and running on 8.x's shared store since 2026-12-29 14:02Z (a publish on the motherbee on worker1's disk within
-  20 s). **All of dist on a shared store, Syncthing off:** the next cut (no Syncthing anywhere; what the DMZ's
+  20 s). The NFS retirement bug A-568 is resolved in 0.1.238 on the shared store.
+  **All of dist on a shared store, Syncthing off:** the next cut (no Syncthing anywhere; what the DMZ's
   ingress mounts is the operator's to decide) is its own talk.
 - A-558 ✅ RESOLVED in 0.1.233; 8.x's store is `shared` since 2026-12-29 14:02Z and its short test passed. **The
   blob on a shared store (an NFS mount) in Syncthing's place.** To confirm with the operator: the write rule
@@ -257,8 +258,6 @@ no change required
 
 ### The hive (router, orchestrator, update, join, TLS, packaging)
 
-- A-568 🟡 An obsolete runtime directory on the NFS share blocks the next dist stamp.
-  Four cores at 0.1.237 and worker1 runtimes still at 0.1.236 (shared store, A-559).
 - A-506 🔵 To measure: the update's read of a spoke's versions waits for its reconcile pass (11.8 s in
   0.1.217, 3.0 s in 0.1.218); a lead, blocking commands on the orchestrator's async workers (low).
 - A-368 🔵 A spoke moves its nodes to an update's runtimes before its own core is updated; seen again
@@ -1431,7 +1430,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-568 🟡 OPEN (2026-12-30, 0.1.237) [SY.orchestrator, shared dist, A-559] — The four cores reached the target while the worker still ran the prior release's runtimes
+### A-568 ✅ RESOLVED in 0.1.238 (2026-12-30, found in 0.1.237) [SY.orchestrator, shared dist, A-559] — The four cores reached the target while the worker still ran the prior release's runtimes
 
 - **Observed on 8.x.** The installation update reached its core and installation-file targets.
   The four installed cores and the health counters agreed. The separate check of the shared
@@ -1456,7 +1455,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Evidence limits.** The warning identifies a tree, without a path or failing operation.
   The share listed a directory under the previous runtime whose metadata lookup then returned
   ENOENT. This observation alone does not identify the cause of EEXIST. See the 2026-12-30
-  logbook. The release remains open pending a complete runtime tree and verification on the worker.
+  logbook. The underlying NFS response is still unexplained.
+- **Resolved in 0.1.238** (`cfdda02f`, integrated `847095c1`). The motherbee now lists
+  only parents present in the source and detaches an obsolete directory as one rename
+  on the same mount. Collection runs outside the publication lock. Existing directories
+  are accepted only after verification. Failed or changing copies have no valid stamp.
+  The worker reports a tree without its stamp as pending while preserving its own files.
+- **Verified on 8.x on 2026-12-30.** Eight obsolete directories were retired automatically.
+  The five stamps and runtime manifests agreed, and all 37 files matched by SHA-256
+  on both clients. No retired siblings remained. The five standing processes moved
+  directly from 0.1.236 to 0.1.238. The smoke, mail, connections, attachments and
+  public page checks passed. The installation remains on shared NFS. The separate
+  question of replacing more Syncthing paths in A-559 stays open.
 
 ### A-567 🔵 [SY.vault, router, SY.edge] noted, pending the operator's word (found 2026-12-30, the shared door's crossing test on 8.x; read in the code) — SY.vault's change notice names a secret's key to every node, a client on the ingress included, and an edge row's vault keys carry the row's key
 

@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.238** | 2026-12-30 | `847095c1` | motherbee + spokes, A-568 shared dist directory retirement and stamp checks | ✅ live 21:13Z. NFS delivered all five trees and the four base runtimes. Cloud, mail 9/9, smoke 24/24, IO 6/6, attachments and public page passed | `pre-0-1-238` holds mixed 0.1.237 core / 0.1.236 worker runtimes. Shared store outside snapshots |
 | **0.1.237** | 2026-12-30 | `fb01f438` | motherbee + spokes (core), Cloud's optional node status on deployment reads and the ED's founding email | ⚠️ cores installed at 20:20Z, Cloud checks passed, verification blocked by shared runtime delivery. Worker1 still has 0.1.236 runtimes | `pre-0-1-237` on VMs 100–103, package 0.1.236. Shared storage outside snapshots |
 | **0.1.236** | 2026-12-29 | `7f52f130` | motherbee + spokes (core): files by Slack, and two log lines. io.chat.slack takes the files a person uploads in the DM (read from Slack's files host with the app's token; the ED gets them as attachments, as a mail's; what is not a file Slack holds, a file over 100 MB or past 100 MB a message, and one Slack does not give arrive as a line that names it) and sends the ED's files with its text as ONE message (uploaded first, shared last; Slack's refusals in words). A-563: an IO node's log says when a message went to its medium, and io.chat.slack when a reading caught up. A-564: an AI node's log says each tool call (the tool, ok or its refusal's code, its latency, the turn's trace), and `case_write` the medium of a message that did not go | ✅ live since 02:55Z of 2026-12-30 (23:55 ART of the 29th); smoke 24/24, the standing EDs 9/9 (a mail during the install answered once) and their files, the shared store's checks; gate (`slackfiles_gate.py`, 03:02Z to 03:06Z): 24 PASS, 0 FAIL, each scene at its first run: a PDF the member shares is read by the ED, which answers its total 14.3 s later; asked for a file, the ED's PDF is in the DM in one message with its text 14.2 s later and reads back whole; a text and a file sent 6 s apart give ONE answer; a DM of text alone as before | snapshots `pre-0-1-236` on VMs 100 to 103 (each machine at 0.1.235), or `apt install fluxbee=0.1.235` + the installation's update |
 | **0.1.235** | 2026-12-29 | `7dc778c3` | motherbee + spokes (core): writing first by Slack. An ED with more than one connection writes first by any of them: `case_write`'s `channel` names one, and with none the software tries the turn's conversation's medium, then mail, then the others, going on only where a node has no address of the person; no list of media in the ED's software. The IO skeleton lets a channel declare by which other identifier it finds its people (`finds_people_by`) and hands it the person's proven ones; io.chat.slack opens a DM with nothing sent and finds a member by their email (confirmed, a full member, its own workspace) | ✅ live since 00:20Z of 2026-12-30 (21:20 ART of the 29th); smoke 24/24, the standing EDs 9/9 and their files, the shared store's checks; gate (`slackfirst_gate.py`, 00:27Z to 00:48Z): 39 PASS, 0 FAIL in its final runs, two scenes run twice by the scene's own text: the ED names its two channels; a person Slack does not find is written to by mail and the ED says so; asked by mail to tell a member by Slack, the ED's message is in the member's DM 8.2 s later with no `Subject:` line and the answer goes back to the asker by mail; a person known by mail alone is found by their email, the DM opens and the message is in it 14.1 s after it was asked | snapshots `pre-0-1-235` on VMs 100 to 103 (each machine at 0.1.234), or `apt install fluxbee=0.1.234` + the installation's update |
@@ -247,6 +248,37 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.238 — shared dist on NFS, A-568 resolved
+
+- **Date** 2026-12-30 from 21:06:00Z to 21:13:09Z (18:06 to 18:13 ART).
+  **Previous version** 0.1.237, worker1 base runtimes still on 0.1.236.
+  **Build commit** `847095c1`. GitHub CI passed on `coa/shared-dist-retirement` at
+  `cfdda02f` and on the integrated commit. Only SY.orchestrator and documentation changed.
+- **Scope** The motherbee detaches obsolete directories on the same shared mount, outside
+  the published trees. It checks the source and destination before stamping a copy.
+  Collection runs separately. A worker reports a tree being written as pending. The
+  installation stays on NFS. Syncthing, packaging and the deployment tools are unchanged.
+- **Deployment** Build in 5 min, publish in 7 s. `ops deploy 0.1.238 --snapshot pre-0-1-238
+  --drop pre-0-1-237` took 429 s. Update `upd-1798665139443` completed on all hives.
+  The four cores showed 0.1.238, hash `c107319de756b368`, including the installed hash on
+  the spokes. Health counters zero at the end of the update and after the gates.
+- **Recovery** The publisher copied ten runtime files, kept 27 and detached eight obsolete
+  directories. The worker took ten files about 14.5 s later. The five shared tree stamps
+  matched, with no pending work. All four base runtimes reached 0.1.238, manifest
+  `1097f15ba7d3b98a` on both hives. All 37 files matched the share by SHA-256 on each hive.
+  No old version directories remained in the published tree, no retired siblings remained
+  and no operator copy, deletion, stamp or restart was needed. This completes the checks
+  deferred at 0.1.237.
+- **Gates** The five test processes reached 0.1.238. Standing EDs 9/9, smoke 24/24,
+  IO connections 6/6 including Slack, attachments 1/1, public page 5/5 (HTTP 200).
+  Cloud's three paired reads per operation and founding email check passed. All 19 nodes
+  matched the reference. The public root returned 404 and Archi 401. One public probe missed
+  in the ten-minute interval that included the install. The deployment timeline showed no panic.
+- **Recovery points** Each VM holds `pre-0-1-238`, replacing `pre-0-1-237`. This returns to
+  the mixed state described above. Package fallback is `apt install fluxbee=0.1.237` on the
+  motherbee followed by the installation update. Neither restores the NAS. The earlier
+  package 0.1.236 is still in apt. Verify the runtime manifests and live processes separately.
 
 ## 0.1.237 — Cloud deployment reads, core installed and runtime delivery incomplete
 
