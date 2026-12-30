@@ -1736,3 +1736,52 @@ session's own record (the operator's messages and my answers), the node's code, 
 - **The order put to the operator:** stage 0 first (the live checks as a member, now on one test app that two
   members authorize, over its socket so that nothing of the edge is needed); then pieces 1 to 3 as one release with
   the tokens given by hand; then piece 4; then stage 3. Each piece's details are agreed before its code.
+
+### 12.11 The edge's fan-out stays and becomes general: the operator's word, and what was read (2026-12-30)
+
+- **The operator, on §12.10's first point** (I had put: a general row, and what is Meta's alone deleted now):
+  *"ahora el EDGE va a tener esta responsabilidad de routear los casos como wapp y slack, puede venir el mismo
+  dilema con instagram o lo que venga, la idea es hacer eso de forma ordenada en el EDGE para que puedan agregarse
+  canales o mecanismos y que todos sigan el mismo camino, vale la pena una revisada para hacer eso mejor en el
+  EDGE. el reparto del edge lo vamos a usar cuando podamos enfocarnos en el io.wapp (pronto), no lo borres,
+  integralo correctamente. por como describis el funcionamiento slack y el edge me parece bien, pero charlemos por
+  integrar en un mecanismo general par lo de meta y slack."*
+  So: the fan-out is not deleted; Meta's way and Slack's become one general mechanism of the edge, which the
+  channels to come follow; how Slack and the edge work together, as §12.10 says it, is fine by them.
+- **Read for it:**
+  - The edge's spec already holds the rule: "I7 — Special cases live on the IO side, never on the edge. The edge
+    has one behavior and never grows; new capabilities are absorbed by IO nodes" (docs/edge-ingress-spec-v6.md §2).
+    It says nothing of a fan-out.
+  - The fan-out as built breaks I7 in two places: Meta's greeting (`hub.mode`, `hub.verify_token`,
+    `hub.challenge`) and Meta's header (`x-hub-signature-256`) are words of the edge's code (src/bin/sy_edge.rs).
+    Its verify token is kept in SY.vault under `edge_fanout_verify:<ich>` and fetched as a row's secret is.
+  - A row is one of two today: a row with one owner node, whose call waits for the node's reply, opened by its
+    own node (I8); and a fan-out row, the operator's alone, whose key and family the operator types (A-364's wrong
+    default came from there).
+  - An IO's contract already says how its channel reaches it: `called_in()` names the family
+    `io.<channel>.inbound.v1` (nodes/io/skeleton/src/contract.rs), and the skeleton takes that family's messages
+    on its lane for the edge's calls. A contract is given by a running node alone (`CONFIG_GET`); a connection
+    package is data that SY.admin and SY.deploy read with no node running.
+  - The decisions of io.wapp's design that stand (my notes of 2026-07-25; its doc is gone with the node): the edge
+    passes the body as it came and the signature, each node checks it with its own secret, the edge sees no secret
+    of the app; no selection by number at the edge; a node inside that checks once and hands out, as the way to
+    grow.
+- **What was put to the operator: a shared door, general.** A provider that gives one address for many accounts
+  gets one row of the edge with a family of IO nodes behind. For any such row the edge does three things, each
+  given as data in the row, with no provider's word in its code:
+  1. *The greeting:* it tells the provider's verification call and gives back a value that came in it, after
+     comparing a token kept in SY.vault when the row names one. Meta: a GET, in the query, where `hub.mode` is
+     `subscribe`, the token `hub.verify_token`, the value `hub.challenge`. Slack: a POST, in the JSON body, where
+     `type` is `url_verification`, no token, the value `challenge`.
+  2. *What goes inward:* the body as it came and the headers the row names. Meta: its signature. Slack: its
+     signature and its timestamp.
+  3. *The answer:* 200 at once, and the call handed to the pattern of names, as the family its nodes declared.
+  The data are declared on the IO's side and SY.admin builds the row from them; the operator says the channel
+  and gets the address. Meta's code in the edge becomes the general one, with Meta's shape kept as a declared
+  case in the edge's tests until io.wapp's node declares it.
+- **Its limits, said:** a greeting whose answer needs the app's secret does not fit (neither of the two; one
+  that comes is a general capability named then); a call that needs a node's answer within seconds (a button) is
+  not in it; the edge still checks no signature; one Meta app's address may serve several products (WhatsApp,
+  Instagram), so a row may need several families: from my knowledge, to check on Meta's pages when io.wapp opens.
+- **The first choice put:** the particulars declared as data on the IO's side and read by the edge, or a table of
+  named providers inside the edge. Waiting for their word.
