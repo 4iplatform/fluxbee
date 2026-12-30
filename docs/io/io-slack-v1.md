@@ -1275,5 +1275,35 @@ lab/logbook/2026-12-30.md), with an ED that holds a mailbox and this node:
 approve was held by its tenant's responsibilities (no tool called); a request that said the person "wrote by
 mail" went by mail, most likely the model's own `channel` (not proven: FINDINGS A-564).
 
-**Not proven live:** a first message with no medium named that finds its person by email; the found person's
-answer in the new DM; `this_conversation`, `no_channel` and A-530's rule by medium (tests alone).
+**Not proven live:** a first message with no medium named that finds its person by email;
+`this_conversation`, `no_channel` and A-530's rule by medium (tests alone). **Proven after the gate
+(2026-12-30 01:05Z):** the found person's answer in the new DM reached the ED and its case (a thank-you: the
+ED left it unanswered and closed the case).
+
+## 11. Files by Slack (from 2026-12-30)
+
+The talk, one point at a time (what comes in, what goes out, failures and limits, the build's order and its
+gate). The code is the Slack node's alone: the skeleton already carries files both ways (§4), and the ED's
+side is the mail's (attachments read, files in an answer and in `case_write`).
+
+**What was read first** (lab/logbook/2026-12-30.md): the node today names an arriving file in one fixed line
+and refuses whole an answer with files; the app's definition asks `files:read` and `files:write`, and the gate
+ED's app holds both (read live); Slack's pages: a file is read by GET of its `url_private` with the app's
+token, and written in three steps (`files.getUploadURLExternal`, the bytes by POST, 
+`files.completeUploadExternal`), `files.upload` being retired. Not stated by Slack, to check live: a DM's id
+as `channel_id`, several files as one message, the share's `ts`, the largest file, whether the message event
+carries the whole file objects, whether a file's URL expires.
+
+**Point 1, what comes in (decided 2026-12-30).** The operator: *"Si, está bien como lo planteas, si el
+adjunto es grande va a terminar en el blob pero llegaría bien según mecanismos ya programados según
+entiendo"*.
+
+- A file a person uploads in the DM reaches the ED as an attachment of the message, as a mail's does: the
+  text and its files in one message, and the window joins a text and a file sent apart.
+- Every file, large or small, is written as a blob by the skeleton and the message carries its reference; the
+  ED's node reads it from the store. One over the blobs' limit (100 MB) is left out with the skeleton's line
+  that names it.
+- What is no file uploaded to Slack reaches the ED as one line that names it and says it was not read, the
+  text of the message arriving all the same: a remote file (its URL is another host's: Slack's token never
+  goes there), a canvas or a post, a file of another workspace (Slack Connect: customers' workspaces are for
+  later).
