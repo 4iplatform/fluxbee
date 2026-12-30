@@ -282,14 +282,24 @@ Syncthing carried to the workers, and a share that stops answering breaks nothin
 - **The motherbee gives.** Every 20 seconds it reads its own trees, on its own disk. A tree that
   changed is copied onto the share exactly: what the motherbee no longer holds leaves the share.
   The tree's stamp (`.fb-tree`, a digest of the motherbee's listing) is taken away first and
-  written last.
+  written last. The motherbee checks the stamp on the share even when its last good
+  listing is unchanged. After a copy it lists the source again and checks the published
+  entries against that listing before writing the stamp.
+- **Retiring an old version (A-568).** The motherbee lists the root and the directories the
+  current source still names. An obsolete directory moves as a whole to a unique sibling
+  of the published trees, `<blob root>/dist/.fbtmp-retired-<uuid>`, on the same filesystem.
+  Failure to move it leaves the tree pending. A name inside it that NFS still lists but can
+  no longer look up cannot block the new version. The copy log counts a detached directory
+  once. After a complete pass the motherbee collects these directories outside the copy lock.
+  At most one collection runs, with another chance on a later pass after a failure or restart.
 - **A worker takes.** Every 20 seconds it reads each tree's stamp, one small read. A stamp it has
   not copied yet: the tree is copied into its own dist. A tree with no stamp is being written and
-  is not taken. A take never removes a file from a worker: an empty or half-written share takes
+  is not taken. An existing tree without a stamp is pending and loses its previous stamp in
+  the status report. A take never removes a file from a worker: an empty or half-written share takes
   nothing away, and what a release no longer names is removed by the worker's own retention, as
   before.
 - **A copy:** each file whole (written beside its place, renamed), with the source's time and
-  mode; a file with the same size and time is kept; every `manifest.json` last, so a manifest
+  mode. A file with the same size, time and mode is kept. Every `manifest.json` goes last, so a manifest
   never names a file that is not there yet. Syncthing's own files do not travel.
 - **Syncthing on a worker** declares no dist folder and takes out the ones it held. The motherbee
   still serves them: a hive that joins holds no installation file yet and gets its first dist by

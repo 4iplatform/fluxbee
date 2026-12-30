@@ -1564,7 +1564,10 @@ On a shared store the workers' dist travels by the share too (docs/blob-shared-s
 `run_shared_dist_loop`): every 20 seconds the motherbee copies its changed dist trees onto
 `<blob root>/dist/` (`give_dist_tree`) and each worker copies them into its own `dist/`
 (`take_dist_tree`), which its programs run from; a worker's Syncthing then holds no dist folder.
-`/versions`' `blob_store.dist` shows each side.
+`/versions`' `blob_store.dist` shows each side. An existing tree without its stamp stays
+pending (A-568). Only the motherbee detaches obsolete directories from the share and
+collects them after publication. A worker's local retention and the replicated store's
+Syncthing folders keep their own rules.
 
 Environment: `JSR_LOG_LEVEL`; `JSR_ORCH_SYSTEM_FORWARD_TIMEOUT_SECS` and
 `JSR_ORCH_CORE_ROLLBACK_FORWARD_TIMEOUT_SECS` (forward timeouts);

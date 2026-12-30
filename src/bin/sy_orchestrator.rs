@@ -8284,6 +8284,9 @@ const SHARED_DIST_DIR: &str = "dist";
 const SHARED_DIST_STAMP: &str = ".fb-tree";
 /// A file on its way into a tree: written under this prefix, then renamed.
 const SHARED_DIST_TMP_PREFIX: &str = ".fbtmp-";
+/// An obsolete directory detached from a published tree. Only the motherbee owns these
+/// siblings of the trees, on the same mount as the trees themselves.
+const SHARED_DIST_RETIRED: &str = ".fbtmp-retired-";
 /// How often a hive on a shared store looks at its dist trees.
 const SHARED_DIST_TICK_SECS: u64 = 20;
 
@@ -8335,7 +8338,8 @@ fn tree_entries(root: &Path, skips: fn(&str) -> bool) -> std::io::Result<Vec<Tre
             }
             let rel = rel_dir.join(&name);
             let path = root.join(&rel);
-            let meta = fs::symlink_metadata(&path)?;
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|err| dist_entry_error("inspect", &rel, err))?;
             let file_type = meta.file_type();
             if file_type.is_dir() {
                 out.push(TreeEntry {
@@ -8387,11 +8391,30 @@ fn tree_stamp(entries: &[TreeEntry]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn dist_entry_error(action: &str, rel: &Path, err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("{action} {}: {err}", rel.display()))
+}
+
+/// A negative lookup can outlive creation on NFS. Accept EEXIST only when a
+/// fresh lookup proves that this is already a directory, never a symlink.
+fn create_dist_directory(path: &Path) -> std::io::Result<()> {
+    match fs::create_dir(path) {
+        Err(err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// What one copy of a tree did, in files and links.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct TreeCopy {
     copied: u64,
     kept: u64,
+    /// Direct removals. An obsolete subtree moves out in one operation.
     removed: u64,
 }
 
@@ -8423,25 +8446,33 @@ fn copy_tree(
     for entry in others.into_iter().chain(manifests) {
         let from = src.join(&entry.rel);
         let to = dst.join(&entry.rel);
-        let there = fs::symlink_metadata(&to).ok();
+        let there = match fs::symlink_metadata(&to) {
+            Ok(meta) => Some(meta),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(dist_entry_error("inspect destination", &entry.rel, err)),
+        };
         match &entry.kind {
             TreeEntryKind::Dir => match &there {
                 Some(meta) if meta.file_type().is_dir() => {}
-                Some(_) => {
-                    fs::remove_file(&to)?;
-                    fs::create_dir(&to)?;
-                    give(&to);
-                }
-                None => {
-                    fs::create_dir(&to)?;
+                _ => {
+                    if there.is_some() {
+                        fs::remove_file(&to)?;
+                    }
+                    create_dist_directory(&to)
+                        .map_err(|err| dist_entry_error("create directory", &entry.rel, err))?;
                     give(&to);
                 }
             },
             TreeEntryKind::File {
-                size, mtime_secs, ..
+                size,
+                mtime_secs,
+                mode,
             } => {
                 if there.as_ref().is_some_and(|meta| {
-                    meta.file_type().is_file() && meta.len() == *size && meta.mtime() == *mtime_secs
+                    meta.file_type().is_file()
+                        && meta.len() == *size
+                        && meta.mtime() == *mtime_secs
+                        && meta.mode() & 0o7777 == *mode
                 }) {
                     done.kept += 1;
                     continue;
@@ -8457,7 +8488,7 @@ fn copy_tree(
                 let tmp = to.with_file_name(format!("{SHARED_DIST_TMP_PREFIX}{name}"));
                 if let Err(err) = put_file_whole(&from, &tmp, &to, owner) {
                     let _ = fs::remove_file(&tmp);
-                    return Err(err);
+                    return Err(dist_entry_error("copy file", &entry.rel, err));
                 }
                 done.copied += 1;
             }
@@ -8482,27 +8513,84 @@ fn copy_tree(
         }
     }
     if exact {
-        let keep: HashSet<&Path> = entries.iter().map(|entry| entry.rel.as_path()).collect();
-        let held = tree_entries(dst, |name| name == SHARED_DIST_STAMP)?;
-        // What a directory holds goes before the directory.
-        for entry in held
-            .iter()
-            .rev()
-            .filter(|entry| !keep.contains(entry.rel.as_path()))
-        {
-            let path = dst.join(&entry.rel);
-            let gone = match entry.kind {
-                TreeEntryKind::Dir => fs::remove_dir(&path),
-                TreeEntryKind::File { .. } | TreeEntryKind::Link { .. } => fs::remove_file(&path),
-            };
-            match gone {
-                Ok(()) => done.removed += 1,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
-            }
-        }
+        done.removed = retire_dist_extras(dst, entries)?;
     }
     Ok(done)
+}
+
+/// Every parent of a wanted entry is itself wanted. Walk only those parents, never
+/// the contents of an obsolete version: NFS may still list a child it cannot stat.
+/// A failed rename still blocks publication. Once detached, the old directory can
+/// no longer reach a worker or hold up the stamp of the new tree.
+fn retire_dist_extras(dst: &Path, entries: &[TreeEntry]) -> std::io::Result<u64> {
+    let keep: HashSet<&Path> = entries.iter().map(|e| e.rel.as_path()).collect();
+    let parents = entries
+        .iter()
+        .filter(|entry| matches!(entry.kind, TreeEntryKind::Dir))
+        .map(|entry| entry.rel.as_path());
+    let mut removed = 0;
+    for parent in std::iter::once(Path::new("")).chain(parents) {
+        let mut extra = Vec::new();
+        let directory = dst.join(parent);
+        if !fs::symlink_metadata(&directory)?.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "dist directory {} changed while copying",
+                parent.display()
+            )));
+        }
+        for child in fs::read_dir(directory)? {
+            let child = child?;
+            let rel = parent.join(child.file_name());
+            if rel != Path::new(SHARED_DIST_STAMP) && !keep.contains(rel.as_path()) {
+                extra.push(child);
+            }
+        }
+        // Finish reading the directory before changing its listing.
+        for child in extra {
+            let path = child.path();
+            if child.file_type()?.is_dir() {
+                let retired =
+                    dst.with_file_name(format!("{SHARED_DIST_RETIRED}{}", Uuid::new_v4()));
+                fs::rename(&path, &retired).map_err(|err| {
+                    dist_entry_error("retire directory", &parent.join(child.file_name()), err)
+                })?;
+            } else {
+                fs::remove_file(&path)?;
+            }
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// A crash or a stale NFS listing can leave a detached directory behind. The same
+/// shared-store loop reclaims it on a later look. Never follow a link or touch the
+/// worker's own retention, a live tree, or anything outside our reserved names.
+fn reap_retired_dist(shared_root: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(shared_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(SHARED_DIST_RETIRED))
+        else {
+            continue;
+        };
+        if !Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) {
+            continue;
+        }
+        let gone = entry.file_type().and_then(|kind| {
+            if kind.is_dir() {
+                fs::remove_dir_all(entry.path())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(err) = gone {
+            tracing::debug!(%err, %id, "a retired dist directory will be collected on a later look");
+        }
+    }
+    Ok(())
 }
 
 /// Gives a new entry of a tree the owner of the tree's root. A share that maps root to another
@@ -8556,24 +8644,23 @@ enum TreeLook {
     Copied(String, TreeCopy),
     /// The motherbee holds no such tree, or has put none on the share yet.
     Absent,
-    /// The motherbee wrote the tree while a worker copied it: the next look copies again.
+    /// The tree is being written or changed under us. The next look checks again.
     Moving,
 }
 
 /// The motherbee's side (docs/blob-shared-store-v1.md §12): its own tree `local` onto the share as
 /// `shared`, exactly. The stamp is taken away first and written last, so that no worker takes a
-/// tree half written. `last` is the stamp this process left there; with none the share's own is
-/// read, and a share that already holds this tree is left as it is.
+/// tree half written. A previous attempt can have removed the stamp and failed, even when
+/// the source has since returned to `last`. Only a stamp still on the share counts.
 fn give_dist_tree(local: &Path, shared: &Path, last: Option<&str>) -> std::io::Result<TreeLook> {
     if !local.is_dir() {
         return Ok(TreeLook::Absent);
     }
     let entries = tree_entries(local, tree_copy_skips)?;
     let stamp = tree_stamp(&entries);
-    if last == Some(stamp.as_str()) {
-        return Ok(TreeLook::Same(stamp));
-    }
-    if last.is_none() && read_tree_stamp(shared)?.as_deref() == Some(stamp.as_str()) {
+    if last.is_none_or(|old| old == stamp)
+        && read_tree_stamp(shared)?.as_deref() == Some(stamp.as_str())
+    {
         return Ok(TreeLook::Same(stamp));
     }
     match fs::remove_file(shared.join(SHARED_DIST_STAMP)) {
@@ -8582,6 +8669,13 @@ fn give_dist_tree(local: &Path, shared: &Path, last: Option<&str>) -> std::io::R
         Err(err) => return Err(err),
     }
     let copy = copy_tree(local, &entries, shared, true)?;
+    // A release or retention can change the source while copying. Never bless a
+    // partial listing or an old version that could not be detached.
+    if tree_entries(local, tree_copy_skips)? != entries
+        || tree_entries(shared, tree_copy_skips)? != entries
+    {
+        return Ok(TreeLook::Moving);
+    }
     write_tree_stamp(shared, &stamp)?;
     Ok(TreeLook::Copied(stamp, copy))
 }
@@ -8592,7 +8686,11 @@ fn give_dist_tree(local: &Path, shared: &Path, last: Option<&str>) -> std::io::R
 /// by the worker's own retention. `last` is the stamp of this process's last copy.
 fn take_dist_tree(shared: &Path, local: &Path, last: Option<&str>) -> std::io::Result<TreeLook> {
     let Some(stamp) = read_tree_stamp(shared)? else {
-        return Ok(TreeLook::Absent);
+        return Ok(if shared.try_exists()? {
+            TreeLook::Moving
+        } else {
+            TreeLook::Absent
+        });
     };
     if last == Some(stamp.as_str()) {
         return Ok(TreeLook::Same(stamp));
@@ -8721,13 +8819,17 @@ fn look_at_shared_dist(
                     record.stamps.insert(name, stamp);
                     record.files_copied += copy.copied;
                 }
-                // The motherbee holds no such tree, or has given none yet: nothing to wait for
-                // here; an update that needs it finds its manifest behind and says so.
-                Ok(TreeLook::Absent) => {}
+                Ok(TreeLook::Absent) => {
+                    shared_dist_record().stamps.remove(name);
+                }
                 Ok(TreeLook::Moving) => {
+                    shared_dist_record().stamps.remove(name);
                     pending.push(format!("dist/{name} was being written on the shared store"))
                 }
-                Err(err) => pending.push(format!("dist/{name}: {err}")),
+                Err(err) => {
+                    shared_dist_record().stamps.remove(name);
+                    pending.push(format!("dist/{name}: {err}"));
+                }
             }
         }
     }
@@ -8781,9 +8883,10 @@ async fn shared_dist_look(state: &OrchestratorState, within: Option<Duration>) -
 /// node. Every `SHARED_DIST_TICK_SECS`, and at once when an update finds this hive's dist behind.
 /// A reason is logged once, and once more when the trees are whole again.
 async fn run_shared_dist_loop(state: Arc<OrchestratorState>) {
-    if state.blob.shared_source.is_none() {
+    let Some(source) = &state.blob.shared_source else {
         return;
-    }
+    };
+    let mut reaper: Option<tokio::task::JoinHandle<()>> = None;
     let mut ticker = time::interval(Duration::from_secs(SHARED_DIST_TICK_SECS));
     ticker.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut said: Option<String> = None;
@@ -8796,6 +8899,20 @@ async fn run_shared_dist_loop(state: Arc<OrchestratorState>) {
             SharedDistLook::Whole { .. } => {
                 if said.take().is_some() {
                     tracing::info!("dist by the shared store is whole again");
+                }
+                // NFS can wait on an obsolete subtree indefinitely. At most one
+                // collector, outside the publication lock and after all stamps.
+                if state.is_motherbee && reaper.as_ref().is_none_or(|job| job.is_finished()) {
+                    let root = state.blob.path.clone();
+                    let source = source.clone();
+                    reaper = Some(tokio::task::spawn_blocking(move || {
+                        let Ok(mounts) = read_mountinfo() else { return };
+                        if shared_blob_store_missing(&mounts, &root, &source).is_none() {
+                            if let Err(err) = reap_retired_dist(&root.join(SHARED_DIST_DIR)) {
+                                tracing::debug!(%err, "retired dist directories will be checked on a later look");
+                            }
+                        }
+                    }));
                 }
             }
             SharedDistLook::Pending(why) => {
@@ -54569,7 +54686,7 @@ blob:
             TreeCopy {
                 copied: 0,
                 kept: 2,
-                removed: 3
+                removed: 2 // old/ (including old/file) and the stray temporary file
             }
         );
         assert!(!dst.join("old").exists());
@@ -54672,9 +54789,137 @@ blob:
         fs::write(share.join("wf.a/2/half.bin"), b"half").expect("half");
         assert_eq!(
             take_dist_tree(&share, &worker, Some(&second)).expect("take"),
-            TreeLook::Absent
+            TreeLook::Moving
         );
         assert!(!worker.join("wf.a/2/half.bin").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shared_dist_accepts_an_existing_directory_but_never_a_link_or_file() {
+        let root = installation_temp_root("dist-exists");
+        let directory = root.join("real");
+        let link = root.join("link");
+        let file = root.join("file");
+        create_dist_directory(&directory).expect("new directory");
+        create_dist_directory(&directory).expect("already a directory");
+        std::os::unix::fs::symlink(&directory, &link).expect("link");
+        fs::write(&file, b"kept").expect("file");
+        for path in [&link, &file] {
+            assert_eq!(
+                create_dist_directory(path).unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+        }
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(file).unwrap(), b"kept");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A-568. A version that NFS cannot list all the way down must not hold the
+    /// new one hostage. Its children stay untouched until after publication.
+    #[test]
+    fn shared_dist_retires_a_whole_obsolete_version_before_looking_inside() {
+        let root = installation_temp_root("retire");
+        let local = root.join("motherbee");
+        let share = root.join("dist/runtimes");
+        let worker = root.join("worker");
+        let old = Path::new("ai.generic/0.1.236");
+        let new = Path::new("ai.generic/0.1.237/bin");
+        for tree in [&worker, &share] {
+            fs::create_dir_all(tree.join(old).join("bin")).expect("old");
+            fs::write(tree.join(old).join("bin/program"), b"old").expect("program");
+        }
+        // Reproduce the destination that already has all new files but no stamp.
+        for tree in [&share, &local] {
+            fs::create_dir_all(tree.join(new)).expect("new");
+            fs::write(tree.join(new).join("program"), b"new").expect("program");
+            fs::write(tree.join("manifest.json"), b"new").expect("manifest");
+        }
+        // A non-root process can move this directory but cannot list it. Even
+        // as root the intact child below proves retirement did not need deletion.
+        fs::set_permissions(share.join(old), fs::Permissions::from_mode(0o300)).expect("mode");
+        assert_eq!(
+            take_dist_tree(&share, &worker, None).expect("in flight"),
+            TreeLook::Moving
+        );
+        assert!(!worker.join(new).exists());
+        let TreeLook::Copied(stamp, copy) = give_dist_tree(&local, &share, None).expect("publish")
+        else {
+            panic!("no publication")
+        };
+        assert_eq!(copy.removed, 1);
+        assert!(!share.join(old).exists());
+        assert_eq!(
+            tree_entries(&share, tree_copy_skips).unwrap(),
+            tree_entries(&local, tree_copy_skips).unwrap()
+        );
+        let dist = share.parent().unwrap();
+        let retired = fs::read_dir(dist)
+            .unwrap()
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(SHARED_DIST_RETIRED)
+            })
+            .expect("detached old tree")
+            .path();
+        fs::set_permissions(&retired, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(retired.join("bin/program")).unwrap(), b"old");
+        let TreeLook::Copied(taken, _) = take_dist_tree(&share, &worker, None).expect("take")
+        else {
+            panic!("no take")
+        };
+        assert_eq!(taken, stamp);
+        assert_eq!(fs::read(worker.join(new).join("program")).unwrap(), b"new");
+        assert_eq!(
+            fs::read(worker.join(old).join("bin/program")).unwrap(),
+            b"old"
+        );
+
+        let other = dist.join(format!("{SHARED_DIST_RETIRED}unrelated"));
+        fs::create_dir(&other).unwrap();
+        let link = dist.join(format!("{SHARED_DIST_RETIRED}{}", Uuid::new_v4()));
+        std::os::unix::fs::symlink(&worker, &link).unwrap();
+        reap_retired_dist(dist).expect("reap");
+        assert!(!retired.exists());
+        assert!(other.exists() && link.is_symlink() && worker.join(old).exists());
+        assert_eq!(read_tree_stamp(&share).unwrap(), Some(stamp));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shared_dist_never_trusts_a_cached_stamp_after_a_failed_publish() {
+        let root = installation_temp_root("no-stamp");
+        let local = root.join("local");
+        let shared = root.join("dist/runtimes");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("manifest.json"), b"ok").unwrap();
+        let TreeLook::Copied(first, _) = give_dist_tree(&local, &shared, None).unwrap() else {
+            panic!("no publication")
+        };
+        // The next copy fails while writing the new manifest. No stale stamp can
+        // advertise that partial tree, even if the source then rolls back.
+        let tmp = shared.join(format!("{SHARED_DIST_TMP_PREFIX}manifest.json"));
+        fs::create_dir(&tmp).unwrap();
+        let original = local.join("manifest.json");
+        fs::rename(&original, root.join("saved")).unwrap();
+        fs::write(&original, b"longer").unwrap();
+        assert!(give_dist_tree(&local, &shared, Some(&first)).is_err());
+        assert_eq!(read_tree_stamp(&shared).unwrap(), None);
+        assert_eq!(
+            take_dist_tree(&shared, &root.join("worker"), Some(&first)).unwrap(),
+            TreeLook::Moving
+        );
+        fs::rename(root.join("saved"), &original).unwrap();
+        fs::remove_dir(&tmp).unwrap();
+        assert!(matches!(
+            give_dist_tree(&local, &shared, Some(&first)).unwrap(),
+            TreeLook::Copied(_, _)
+        ));
+        assert_eq!(read_tree_stamp(&shared).unwrap(), Some(first));
         let _ = fs::remove_dir_all(&root);
     }
 
