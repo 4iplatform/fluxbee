@@ -1451,4 +1451,21 @@ The operator: *"bien, si, sigamos con lo que propones"*.
 - **In:** private channels as public ones; a file in a thread, by §11's mechanism.
 - **Out of stage 3:** people of another workspace (a channel shared between workspaces); a channel the app was not
   invited to.
+- **Kept in view (the operator, with point 2's answer):** *"no perdamos de vista el canal, o sea.. es algo que no va
+  mucho mas lejos en el scope (estamos dejando ya dos temas grnades pendientes)"*. The first message to a channel is
+  FINDINGS A-566: it comes back with the build's order (point 6), with its size.
+
+### 12.3 Point 2, the frontdesk in a thread the channel reads. Decided 2026-12-30
+
+The operator: *"ok con (a)"*.
+
+- **Nothing new:** the frontdesk asks its question in the thread, as it does in a DM or a mail: it writes through
+  the IO the conversation names ([registration by a capability](../registration-by-capability-v1.md) §5.6). It asks
+  the name alone, and Slack already shows each member's name to the channel.
+- **What the others write in that thread reaches the ED as always:** the router sends the frontdesk only what the
+  person it is registering writes (policy/system.rego, `frontdesk_route`, rule c).
+- **A message of that person in another thread or in the DM cancels the registration,** as decided on 2026-12-22.
+- **Left for the day the frontdesk asks more than a name** (a phone, another channel): a thread is no place for
+  it; the registration then moves to the DM, which is a change in the frontdesk, the router's rule and the
+  skeleton. Not opened.
 

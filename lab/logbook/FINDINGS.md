@@ -1429,6 +1429,27 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-566 🔵 [io.slack, AI SDK, IO skeleton] kept in view by the operator 2026-12-30; decided with stage 3's order (its point 6) — The ED writes first to a channel: a channel is no destination of its tools
+
+- **Where it comes from (the talk on io.slack's stage 3, point 1):** the scope leaves out a first message of the
+  ED to a channel ("tell #sales that…"); writing first goes to a person, by DM or mail. The operator, with point
+  2's answer: *"pero sobre el punto anterior... no perdamos de vista el canal, o sea.. es algo que no va mucho mas
+  lejos en el scope (estamos dejando ya dos temas grnades pendientes)"*. My reading, mine: it is not to be buried
+  as "later"; it comes back with the build's order, with its size, for their word on whether it is stage 3's last
+  part or the step right after.
+- **Read in the code (2026-12-30, 0.1.236):** `case_write`'s `to` resolves to a person or an address
+  (`fluxbee_ai_sdk::write_first`, `Recipient`, `resolve_to`); the skeleton opens a conversation by an ILK or an
+  address (`nodes/io/skeleton/src/open.rs`, `OpenTo`); a case's conversation may have no person
+  (`case_conversations.person_ilk` is nullable, `crates/fluxbee_ai_sdk/src/cases.rs`).
+- **What it would take, on top of stage 3's threads** (not designed, each its talk): a third kind of `to` in
+  `case_write` (a place of the medium, by the name its node gives it); a third way to open in the skeleton,
+  general for every IO whose medium has places; in the Slack node, the name looked up among the channels it is
+  in, the post at the channel's top and its thread followed as the ED's; the ED knowing its channels (a fact in
+  the media line it already reads, no new section); a case whose conversation has no person, and whom it is told
+  to there (A-486's rule).
+- **Why it matters:** an ED that can answer in a channel and cannot say a thing there by itself is half of the
+  channel's use.
+
 ### A-565 🔵 [IO skeleton, every IO] pending, the operator's word 2026-12-30: the right way, left for later — A message's files are held in memory all together, in and out
 
 - **What was seen (the talk on files by Slack, point 3):** a channel hands the skeleton an arrival with the
