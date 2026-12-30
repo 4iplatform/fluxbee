@@ -1429,6 +1429,26 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-567 🔵 [SY.vault, router, SY.edge] noted, pending the operator's word (found 2026-12-30, the shared door's crossing test on 8.x; read in the code) — SY.vault's change notice names a secret's key to every node, a client on the ingress included, and an edge row's vault keys carry the row's key
+
+- **Seen on 8.x (0.1.236):** each of the test's three throwaway receivers (`IO.doorprobe.*` on ingress1, the
+  motherbee and worker1) got one `VAULT_SECRET_CHANGED` when SY.admin stored the test door's verify token. Only
+  the message's name was read, never its content.
+- **In the code:** the notice carries the changed secret's key name, its tenant, its owner's ILK, the ILKs it is
+  assigned to, its resource type and its version (`build_secret_changed_payload`, `src/bin/sy_vault.rs`), and it
+  is a broadcast to every node. The router keeps it from an edge NODE alone (`vpn_allows_broadcast_between`,
+  `edge_vault_notice_allowed`, `src/router/mod.rs`, whose comment says the broadcast "never reaches the DMZ"); the
+  ingress's router still receives it and hands it to any other client it has.
+- **Two effects:**
+  1. Whoever is root on the ingress box can say hello to its router under any name and read, at each change, a
+     secret's key name, tenant and owner (never its value).
+  2. An edge row's secrets are stored under keys that carry the row's key (`edge_fanout_verify:<ich>`,
+     `edge_channel_secret:<ich>`). For a row with no auth at the edge (a fan-out row) that key is the address's
+     only guard, and the notice tells it to every node at each put and delete.
+- **For the shared door (docs/edge-ingress-spec-v6.md §18):** effect 2 is closed in its build: a door's vault
+  entries are named by its channel, never by its key. Effect 1 is the notice's mechanism, to weigh with A-437
+  (the notice reviewed at its root); nothing is changed for it now.
+
 ### A-566 🔵 [io.slack, AI SDK, IO skeleton] kept in view by the operator 2026-12-30; decided with stage 3's order (its point 6) — The ED writes first to a channel: a channel is no destination of its tools
 
 - **Where it comes from (the talk on io.slack's stage 3, point 1):** the scope leaves out a first message of the

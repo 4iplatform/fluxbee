@@ -566,7 +566,8 @@ Meta's (WhatsApp), the tested case that keeps what July built:
   2. mints the door's key, the unguessable part of the address, or reads the one this channel
      already has;
   3. mints the greeting's token when the contract names one, and keeps it in SY.vault for the
-     edge, as today;
+     edge, as today. A door's vault entries are named by its channel, never by its key: SY.vault's
+     change notice names a key to every node (FINDINGS A-567);
   4. builds the row: the key, the family, the greeting, the headers, and the pattern `IO.<channel>.*`
      in every hive;
   5. opens it on the edge with `EDGE_OPEN_URL` (§7.6) and waits for its yes.
@@ -644,10 +645,13 @@ Agreed in principle; its details are talked with the skeleton's part, before its
 
 ### 18.9 Validation, by stages
 
-1. **The crossing, on the code as it is, before any new code:** a broadcast from the edge on the
-   ingress reaching a node on a worker (through the motherbee) never ran. Tried first with a
-   throwaway receiver and today's fan-out, if the tools at hand can place one; else it is the
-   build's first live test.
+1. **The crossing, on the code as it is, before any new code: DONE on 8.x, 2026-12-30 (0.1.236),
+   17 checks of 17.** A test door on `SY.edge@ingress1` (today's fan-out) and a throwaway receiver
+   on ingress1, the motherbee and worker1: each of four calls made from outside reached the
+   three, the one on worker1 through the hub (the message's life went 16, 15, 14), about 2 to 3 ms
+   a hop. A call of 60,054 bytes rode as a frame of 80,578 bytes, under the limit. The greeting
+   was answered, a wrong token refused (403), and the closed door answered 404. Everything was
+   removed (the row, its token, the receivers).
 2. **The edge and SY.admin, in tests:** Slack's shape and Meta's shape as cases; the greeting's
    refusals; the headers handed in; a body at the cap. By arithmetic a 64 KiB body is 87,384
    bytes in base64, under the router's frame limit of 128 KiB; a test says it with the whole
@@ -661,7 +665,7 @@ Agreed in principle; its details are talked with the skeleton's part, before its
 
 ### 18.10 New in this text, beyond the thirteen details agreed
 
-Put to the operator with this section:
+Put to the operator with this section, and OK'd by them on 2026-12-30 (*"OK a todo"*):
 
 - the door is asked and closed by its channel's name (`externalize { channel, edge_node }`), and
   today's fan-out parameters go;

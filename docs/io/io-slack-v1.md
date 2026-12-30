@@ -1830,3 +1830,33 @@ session's own record (the operator's messages and my answers), the node's code, 
 - **Written (17:57Z):** [edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18, with a pointer at row 11 of
   the [skeleton's doc](io-skeleton-v1.md). Seven points of that text go beyond the thirteen details and are
   listed in its §18.10. Waiting for their OK of the spec.
+- **OK'd (18:17Z).** The operator: *"vos y yo nos encargamos de fluxbee backend (edge incluido), fluxbee
+  cloud NOE. el cambio hay que hacerlo completo, las etapas vos diras. OK a todo"*. The spec's §18 with its
+  seven points and the crossing test are approved; the change is to be done whole, and its stages are mine to
+  say (§12.12).
+- **The crossing test, run on 8.x (18:14Z to 18:15Z, 0.1.236): 17 checks of 17.** A broadcast from the edge on
+  the ingress reaches a node on the motherbee and one on worker1, through the hub; a 60 KB call crosses too
+  ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18.9). Found on the way: FINDINGS A-567.
+
+### 12.12 The build's stages (2026-12-30)
+
+The operator: *"el cambio hay que hacerlo completo, las etapas vos diras"*. Each part of an IO has its details
+agreed before its code; the edge's part is the spec's §18, already OK'd.
+
+1. **The door in SY.edge and SY.admin** ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): the fan-out
+   made general. Its own release, gated on 8.x with throwaway receivers that answer a contract (Slack's shape and
+   Meta's), and Cloud's door still answering.
+2. **Slack as a member, checked live** (in parallel with 1): one test app that two members authorize by hand,
+   over its socket, so nothing of the edge is needed. The operator's part is the app and the two accounts; each
+   thing a check writes in Slack is named and asked first.
+3. **The skeleton's part:** the door's data in the contract, the call's exact bytes and headers for the channel,
+   `connected` for a channel that is called in. Its details talked first.
+4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
+   "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
+   code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
+   facts. Stages 3 and 4 are one release, gated live with Slack, tokens loaded by hand.
+5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
+   to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
+6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
+   the gate, with A-566).
+
