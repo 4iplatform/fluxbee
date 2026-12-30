@@ -68,9 +68,9 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
 | `cd_remove` | command | exactly one of `deployment_id`, `grouping_id` (an ED's ILK, a tenant's id, or a grouping's short id); `tenant_id?` | `{"accepted": true, "deployment_id", "deployment_ids", "grouping", "state": "removing"}` |
 | `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_forget)) |
 | `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}`: its `versions`, its `current` one, its run's `target`, and `rollback_to`, the versions a going back takes |
-| `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status, its `current` version and each version by its number, hash, package, how and when, with no values |
+| `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?`, `node_status?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status by default, its `current` version and each version by its number, hash, package, how and when, with no values |
 | `cd_catalog` | query | `tenant_id?`, `kind?`, `grouping_id?` | `{"sources": [{id, kind, origin, offered_to, deploys_into, title, description, founds, newest, blanks, versions: [{version, hash, blanks, parts, deployments}]}]}`; a connection's, and each of its versions, with its `family`, `address`, `credential` and `reports_connection` |
-| `cd_tree` | query | `tenant_id` | the tenant's tree (below) |
+| `cd_tree` | query | `tenant_id`, `node_status?` | the tenant's tree (below) |
 
 - **Who asked:** SY.admin adds `_caller` `{by, tenant_id}` to every order; no caller may send it.
   `by` goes into the record's history. With `_caller.tenant_id` set (Fluxbee Cloud's claim),
@@ -87,7 +87,9 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   runs read it ([below](#a-retry-converges-it-does-not-replay)), shows `{"lifecycle_state":
   "NOT_FOUND"}`: SY.deploy's word, which no orchestrator answers. A read that failed, or did not
   come within the answer's time, shows `lifecycle_state` null and its error. A removed
-  deployment's nodes show none.
+  deployment's nodes show none. On `cd_list` and `cd_tree`, `node_status` defaults to `true`.
+  With `false`, SY.deploy skips the calls to `get_node_status` and omits the nodes' or parts'
+  `status`. The deployments keep their `state`.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
   `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`,
@@ -1061,6 +1063,10 @@ status; and each ED's deployments (its executive's, each connection's and each c
 their package, version, state, each node's role and work role, each agent's assets, each IO's
 credential key names, a connection's `connection` `{family, address}`, and a failed one's
 `failure` `{step, error_code}`.
+
+Each ED's `email` comes from the founding deployment of its grouping, as `cd_get` shows it.
+When the founder is gone or has no email the field is absent. It takes no identity lookup
+or node status read.
 
 ## What it reads on the motherbee
 

@@ -20131,7 +20131,13 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field("grouping_id", "string", "Optional filter: one grouping, an ED's ILK."),
             admin_action_body_field("limit", "u32", "Optional: at most this many deployments on the page, from 1 to 200; 100 without it."),
             admin_action_body_field("cursor", "string", "Optional: the next_cursor of the page before, with the same filters. The answer has next_cursor while more follow; a cursor that is no deployment of that list is refused, INVALID_REQUEST."),
+            admin_action_body_field("node_status", "bool", "Optional, true by default. Set false to skip reading and returning each node's live status. Each deployment keeps its state."),
         ],
+        "cd_tree" => vec![admin_action_body_field(
+            "node_status",
+            "bool",
+            "Optional, true by default. Set false to skip reading and returning each part's live status.",
+        )],
         "cd_upgrade" => vec![
             admin_action_body_field(
                 "blanks",
@@ -21901,7 +21907,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             DEPLOY_ORDER_NOTE,
         ],
         "cd_list" => vec![
-            "Each filter is optional; over HTTP the query's ?tenant_id=&grouping_kind=&grouping_id=.",
+            "Over HTTP the filters, paging and node_status go in the query, for example ?grouping_kind=ed&node_status=false.",
             "Each deployment with its current version and its versions, each by its number, hash, package and how it came (docs/deployment-versions-v1.md §3.1).",
             DEPLOY_ORDER_NOTE,
         ],
@@ -21912,7 +21918,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             DEPLOY_ORDER_NOTE,
         ],
         "cd_tree" => vec![
-            "Read when asked: the tenant's infra deployments, its EDs (virtual persons) with their documents, each ED's parts (the ILKs whose works_for names it) with role, node and status, and its deployments with source, version, state, each agent's assets and each IO's credential key names.",
+            "The tenant's infra deployments, its EDs (virtual persons) with their documents and the email recorded at birth, each ED's parts (the ILKs whose works_for names it) with role, node and live status unless node_status=false, and its deployments with source, version, state, each agent's assets and each IO's credential key names.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_forget" => vec![
@@ -55589,7 +55595,7 @@ mod tests {
             ),
             (
                 "cd_list",
-                json!({ "tenant_id": tenant, "grouping_kind": "ed" }),
+                json!({ "tenant_id": tenant, "grouping_kind": "ed", "node_status": false }),
             ),
             (
                 "cd_remove",
@@ -55602,11 +55608,19 @@ mod tests {
                 json!({ "tenant_id": tenant, "kind": "capability", "grouping_id": TEST_ILK }),
             ),
             ("cd_tree", json!({ "tenant_id": tenant })),
+            (
+                "cd_tree",
+                json!({ "tenant_id": tenant, "node_status": false }),
+            ),
         ] {
             assert!(check(action, params.clone()).is_ok(), "{action} {params}");
         }
         for (action, params) in [
             ("cd_tree", json!({})),
+            (
+                "cd_get",
+                json!({ "tenant_id": tenant, "deployment_id": "dp7xk3m2qa", "node_status": false }),
+            ),
             (
                 "cd_list",
                 json!({ "tenant_id": fluxbee_sdk::DEFAULT_ROOT_TENANT_ID }),

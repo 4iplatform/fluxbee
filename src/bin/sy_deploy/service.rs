@@ -307,6 +307,21 @@ fn text_field(fields: &Map<String, Value>, name: &str) -> Result<Option<String>,
     }
 }
 
+/// The list and tree read each node's live status unless asked to skip it. As with the list's
+/// limit, the operator's HTTP query carries the value as text.
+fn wants_node_status(fields: &Map<String, Value>) -> Result<bool, Value> {
+    match fields.get("node_status") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(Value::String(text)) if text == "true" => Ok(true),
+        Some(Value::String(text)) if text == "false" => Ok(false),
+        Some(_) => Err(error_answer(
+            INVALID_REQUEST,
+            "node_status must be true or false",
+        )),
+    }
+}
+
 fn only_fields(fields: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), Value> {
     match fields.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(extra) => Err(error_answer(
@@ -3201,6 +3216,7 @@ impl Deployer {
                 "grouping_id",
                 "limit",
                 "cursor",
+                "node_status",
             ],
             "cd_list",
         )?;
@@ -3209,6 +3225,7 @@ impl Deployer {
             // Another tenant than the one claimed lists nothing.
             Err(_) => return Ok(json!({"status": "ok", "deployments": [], "count": 0})),
         };
+        let node_status = wants_node_status(&fields)?;
         let kind = text_field(&fields, "grouping_kind")?;
         let grouping = text_field(&fields, "grouping_id")?;
         let limit = match fields.get("limit") {
@@ -3260,24 +3277,21 @@ impl Deployer {
         }
         let more = records.len() > limit;
         records.truncate(limit);
-        let shown: Vec<BTreeSet<String>> = records.iter().map(shown_nodes).collect();
-        let nodes: BTreeSet<(String, String)> = records
-            .iter()
-            .zip(&shown)
-            .flat_map(|(record, names)| {
-                names.iter().map(|name| (record.hive.clone(), name.clone()))
-            })
-            .collect();
-        let statuses = self.node_statuses(nodes.into_iter().collect()).await;
-        let deployments: Vec<Value> = records
-            .iter()
-            .zip(&shown)
-            .map(|(record, names)| {
-                let mut view = summary_view(record);
-                Self::with_statuses(&mut view, &statuses, names);
-                view
-            })
-            .collect();
+        let mut deployments: Vec<Value> = records.iter().map(summary_view).collect();
+        if node_status {
+            let shown: Vec<BTreeSet<String>> = records.iter().map(shown_nodes).collect();
+            let nodes: BTreeSet<(String, String)> = records
+                .iter()
+                .zip(&shown)
+                .flat_map(|(record, names)| {
+                    names.iter().map(|name| (record.hive.clone(), name.clone()))
+                })
+                .collect();
+            let statuses = self.node_statuses(nodes.into_iter().collect()).await;
+            for (view, names) in deployments.iter_mut().zip(&shown) {
+                Self::with_statuses(view, &statuses, names);
+            }
+        }
         let mut answer =
             json!({"status": "ok", "count": deployments.len(), "deployments": deployments});
         if more {
@@ -3483,9 +3497,10 @@ impl Deployer {
 
     async fn cd_tree(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
-        only_fields(&fields, &["tenant_id"], "cd_tree")?;
+        only_fields(&fields, &["tenant_id", "node_status"], "cd_tree")?;
         let tenant = scoped_tenant(&caller, text_field(&fields, "tenant_id")?)?
             .ok_or_else(|| error_answer(INVALID_REQUEST, "tenant_id is required"))?;
+        let node_status = wants_node_status(&fields)?;
         let ilks = self.world.identity().map_err(|err| {
             error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
         })?;
@@ -3493,6 +3508,10 @@ impl Deployer {
         let mut tree = assemble_tree(&tenant, &ilks, &records, |ilk_id, hash16| {
             self.world.person_document(ilk_id, hash16)
         });
+        tree["status"] = json!("ok");
+        if !node_status {
+            return Ok(tree);
+        }
         let nodes: Vec<(String, String)> = tree["eds"]
             .as_array()
             .into_iter()
@@ -3519,7 +3538,6 @@ impl Deployer {
                 }
             }
         }
-        tree["status"] = json!("ok");
         Ok(tree)
     }
 }

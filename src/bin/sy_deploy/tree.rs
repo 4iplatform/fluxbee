@@ -1,14 +1,14 @@
 //! Cloud's tree (docs/digital-executive-v1-stage-2.md §3.4, stage 3 §7, stage 4 §5), read when it
 //! is asked: a tenant's general infra (its tenant grouping's deployments: its infrastructure and
 //! its capabilities of every ED), its EDs (the tenant's virtual persons in the identity SHM, each
-//! with its document), each ED's parts (the ILKs whose `works_for` names it: its conscious, its
-//! channels, its capabilities' doors, agents and connectors) and its deployments (SY.deploy's
-//! records of its grouping, the executive's, each connection's with its family and address, and
-//! each capability's). Key names only, never a secret.
+//! with its document and the email it was born with), each ED's parts (the ILKs whose `works_for`
+//! names it: its conscious, its channels, its capabilities' doors, agents and connectors) and its
+//! deployments (SY.deploy's records of its grouping, the executive's, each connection's with its
+//! family and address, and each capability's). Key names only, never a secret.
 
 use serde_json::{json, Value};
 
-use crate::store::DeploymentRecord;
+use crate::store::{DeploymentRecord, DeploymentState};
 use crate::world::{DocumentRead, IlkView};
 
 fn deployment_leaf(record: &DeploymentRecord) -> Value {
@@ -92,16 +92,21 @@ pub fn assemble_tree(
                 .filter(|ilk| ilk.works_for.as_deref() == Some(person.ilk_id.as_str()))
                 .collect();
             parts.sort_by(|a, b| a.ilk_id.cmp(&b.ilk_id));
-            let deployments: Vec<Value> = records
-                .iter()
-                .filter(|record| record.grouping.id == person.ilk_id)
-                .map(|record| deployment_leaf(record))
-                .collect();
-            let short_id = records
-                .iter()
-                .find(|record| record.grouping.id == person.ilk_id)
-                .map(|record| record.grouping.short_id.clone());
-            json!({
+            let mut deployments = Vec::new();
+            let mut short_id = None;
+            let mut email = None;
+            for record in records.iter().filter(|record| record.grouping.id == person.ilk_id) {
+                short_id.get_or_insert(record.grouping.short_id.as_str());
+                // The email the ED was born with, as cd_get shows it on the founding deployment.
+                if record.founding
+                    && record.grouping.kind == json_router::solution_package::GROUPING_ED
+                    && record.state != DeploymentState::Removed
+                {
+                    email = record.email.as_deref();
+                }
+                deployments.push(deployment_leaf(record));
+            }
+            let mut ed = json!({
                 "ilk_id": person.ilk_id,
                 "display_name": person.display_name,
                 "short_id": short_id,
@@ -113,7 +118,11 @@ pub fn assemble_tree(
                     "node_name": part.handler_node,
                 })).collect::<Vec<_>>(),
                 "deployments": deployments,
-            })
+            });
+            if let Some(email) = email {
+                ed["email"] = json!(email);
+            }
+            ed
         })
         .collect();
     json!({
@@ -133,10 +142,13 @@ mod tests {
     fn the_tree_holds_the_tenant_s_eds_their_parts_and_deployments_with_no_secret() {
         let founding = founding_record();
         let mut mailbox = mailbox_record();
+        mailbox.connection.as_mut().expect("connection").address =
+            Some("laura@client.test".to_string());
+        mailbox.nodes[0].node_name = "IO.imap.ed4qm7k2xa.laura_client.test@worker1".to_string();
         mailbox.vault = vec![crate::store::RecordVault {
             key: "acme-laura-imap".to_string(),
             resource_type: "imap".to_string(),
-            assigned_to: "IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string(),
+            assigned_to: mailbox.nodes[0].node_name.clone(),
         }];
         let mut other_tenant = founding_record();
         other_tenant.deployment_id = "dp2zzzzzzz".to_string();
@@ -164,7 +176,7 @@ mod tests {
                 ilk_id: MAILBOX.to_string(),
                 ilk_type: "agent".to_string(),
                 tenant_id: TENANT.to_string(),
-                handler_node: Some("IO.imap.ed4qm7k2xa.laura_lab.test@worker1".to_string()),
+                handler_node: Some(mailbox.nodes[0].node_name.clone()),
                 works_for: Some(PERSON.to_string()),
                 work_role: Some("channel".to_string()),
                 ..IlkView::default()
@@ -200,6 +212,7 @@ mod tests {
         let ed = &eds[0];
         assert_eq!(ed["ilk_id"], json!(PERSON));
         assert_eq!(ed["short_id"], json!("ed4qm7k2xa"));
+        assert_eq!(ed["email"], json!("laura@lab.test"));
         assert_eq!(ed["document_state"], json!("ok"));
         assert_eq!(ed["document"]["display_name"], json!("Laura Gómez"));
         let parts: Vec<(&str, &str)> = ed["parts"]
@@ -217,12 +230,16 @@ mod tests {
             parts,
             [
                 ("conscious", "AI.ed4qm7k2xa@worker1"),
-                ("channel", "IO.imap.ed4qm7k2xa.laura_lab.test@worker1")
+                ("channel", "IO.imap.ed4qm7k2xa.laura_client.test@worker1")
             ]
         );
         let deployments = ed["deployments"].as_array().expect("deployments");
         let ids: Vec<&Value> = deployments.iter().map(|d| &d["deployment_id"]).collect();
         assert_eq!(ids, [&json!("dp7xk3m2qa"), &json!("dp5ccccccc")]);
+        assert_eq!(
+            deployments[1]["connection"]["address"],
+            json!("laura@client.test")
+        );
         assert_eq!(
             deployments[1]["credentials"][0]["key"],
             json!("acme-laura-imap")
@@ -234,6 +251,35 @@ mod tests {
             !text.contains("mail.lab.test") && !text.contains("2e83aa0c"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn an_ed_without_its_founding_email_takes_none_from_a_connection_or_another_ed() {
+        let ilks = [IlkView {
+            ilk_id: PERSON.to_string(),
+            ilk_type: "human".to_string(),
+            tenant_id: TENANT.to_string(),
+            is_virtual: true,
+            ..IlkView::default()
+        }];
+        let mut no_email = founding_record();
+        no_email.email = None;
+        let mut other_tenant = founding_record();
+        other_tenant.tenant_id = OTHER_TENANT.to_string();
+        let mut other_ed = founding_record();
+        other_ed.grouping.id = "ilk:550e8400-e29b-41d4-a716-446655440009".to_string();
+        let mut removed = founding_record();
+        removed.state = DeploymentState::Removed;
+        for record in [no_email, other_tenant, other_ed, removed] {
+            let tree = assemble_tree(
+                TENANT,
+                &ilks,
+                &[record, mailbox_record()],
+                |_, _| unreachable!(),
+            );
+            assert_eq!(tree["eds"][0]["ilk_id"], json!(PERSON), "{tree}");
+            assert!(tree["eds"][0].get("email").is_none(), "{tree}");
+        }
     }
 
     #[test]
@@ -249,5 +295,6 @@ mod tests {
         let tree = assemble_tree(TENANT, &ilks, &[], |_, _| DocumentRead::NotYet);
         assert_eq!(tree["eds"][0]["document_state"], json!("not_yet"));
         assert_eq!(tree["eds"][0]["document"], Value::Null);
+        assert!(tree["eds"][0].get("email").is_none());
     }
 }

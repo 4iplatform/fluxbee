@@ -144,13 +144,19 @@ pub const CLOUD_DEPLOY_OP_PARAMS: &[(&str, &[&str])] = &[
     // `limit` and `cursor` page the list, as SY.deploy's `REPLY_TOO_LARGE` asks (FINDINGS A-391).
     (
         "cd_list",
-        &["grouping_kind", "grouping_id", "limit", "cursor"],
+        &[
+            "grouping_kind",
+            "grouping_id",
+            "limit",
+            "cursor",
+            "node_status",
+        ],
     ),
     ("cd_remove", &["deployment_id", "grouping_id"]),
     // Two optional filters (docs/digital-executive-v1-stage-3.md §4, §7): a package's kind, and
     // one ED, for the capabilities offered to it.
     ("cd_catalog", &["kind", "grouping_id"]),
-    ("cd_tree", &[]),
+    ("cd_tree", &["node_status"]),
 ];
 
 /// The params a deploy order (`cd_*`) takes from Fluxbee Cloud, or `None` for any other op.
@@ -327,7 +333,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "cd_get", "category": "relay",
           "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, upgrading, failed, removing, removed), grouping, source and version, and its nodes with their status; its versions (each with its number, hash, package, blanks and how it came: deploy, upgrade or rollback), current (the version it runs), target (the version a run under way, or one that failed, goes to) and rollback_to (the versions cd_rollback takes); a failed one names its operation, step, code and detail; a connection's names connection {family, address} and connection_check {state, detail?, fingerprint?, subject?, issuer?, at_ms}, what its last run's check read (its IO's status says the state now). One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_list", "category": "relay",
-          "summary": "YOUR tenant's deployments (the envelope tenant_id), the newest first, optionally of one grouping kind (params.grouping_kind, ed) or one grouping (params.grouping_id). Never another tenant's. Paged: params.limit (1 to 200; 100 without it) and params.cursor (the next_cursor of the page before, with the same filters); while more follow, the answer names next_cursor. A cursor that is no deployment of that list answers INVALID_REQUEST; a page too large for one frame, REPLY_TOO_LARGE: a smaller limit. DEPLOY_UNAVAILABLE (retryable): read it again." },
+          "summary": "YOUR tenant's deployments (the envelope tenant_id), the newest first, optionally of one grouping kind (params.grouping_kind, ed) or one grouping (params.grouping_id). Never another tenant's. Set params.node_status to false to skip reading and returning each node's live status (default true). Each deployment keeps its state. Paged: params.limit (1 to 200; 100 without it) and params.cursor (the next_cursor of the page before, with the same filters); while more follow, the answer names next_cursor. A cursor that is no deployment of that list answers INVALID_REQUEST; a page too large for one frame, REPLY_TOO_LARGE: a smaller limit. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_remove", "category": "relay",
           "summary": "Remove one deployment of YOUR tenant (the envelope tenant_id), params.deployment_id, or a whole grouping, an ED, params.grouping_id: exactly one of the two. Answers at once {accepted: true, ...}: read cd_get until removed. An ED's nodes are retired, their identities kept and marked, and the ED is marked; its credentials stay, for you to delete (delete_token). The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE. One of another tenant answers NOT_FOUND. BUSY and DEPLOY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_catalog", "category": "relay",
@@ -335,7 +341,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "set_ed_settings", "category": "relay",
           "summary": "Change the settings of an ED of YOUR tenant (the envelope tenant_id), never who it is: params.ilk_id (the ED's, as cd_tree lists it) + params.settings, at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code (where the ED works), region_code, primary_language (the language it speaks by default), each text of at most 64 bytes, and deals_with (what the ED deals with, one paragraph of at most 1024 bytes: it answers that and leaves the rest to others); null removes region_code or deals_with. Identity writes a new version of the ED's document, which cd_tree shows; its conscious takes the settings within about 10 s, with no restart, and its pending tasks keep their instants, shown in the new zone. Returns {status, ilk_id, document_hash, file}; the same settings again change nothing. An ILK that is no ED of your tenant answers ILK_NOT_FOUND. INVALID_REQUEST: a zone the IANA database does not name so, a field it does not take, or an ED whose birth has not written its document yet. DOCUMENT_WRITE_FAILED, DB_NOT_READY and IDENTITY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_tree", "category": "relay",
-          "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Never a secret. No params." },
+          "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document and the email its founding deployment records), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Set params.node_status to false to skip reading and returning each part's live status (default true). Never a secret." },
         { "op": "list_hives", "category": "relay",
           "summary": "The installation's hives: {hives: [{hive_id, role, alive}], count}. role: motherbee, worker, ingress or egress (null while a hive's join is being accepted); alive: true while it runs and the main machine reaches it, false otherwise, null when the main machine cannot tell now. cd_deploy's params.hive takes a worker that is alive. Never an address or how a hive is reached. No envelope tenant_id, no params." },
         { "op": "set_legal_entity", "category": "relay",

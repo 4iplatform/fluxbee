@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.232** (2026-12-28). Read from the code,
+> Contract as of **fluxbee 0.1.232** (2026-12-28), plus the unreleased changes in §9. Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1356,10 +1356,17 @@ own `ilk_id`.
 | `cd_upgrade` | `deployment_id`, `version`, `request_key`, `blanks` (optional: the ones that change) (from 0.1.186) | `{status, accepted: true, deployment_id, grouping, source, state: "upgrading", current, target}` |
 | `cd_rollback` | `deployment_id`, `request_key`, `to` (optional: a version's number) (from 0.1.186) | the same, its `target` with `how: "rollback"` and `back_to`; a `warning` when that version is no longer offered |
 | `cd_get` | `deployment_id` | `{status, deployment}`: its state, its versions, its nodes with their status, its steps, its failure |
-| `cd_list` | `grouping_kind`, `grouping_id`: both optional filters; `limit`, `cursor`: a page (from 0.1.179) | `{status, count, deployments, next_cursor?}`, the newest first |
+| `cd_list` | Optional filters `grouping_kind`, `grouping_id`, paging with `limit`, `cursor` (from 0.1.179), optional `node_status` (default `true`) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
-| `cd_tree` | none | `{status, tenant_id, infra, eds}` |
+| `cd_tree` | Optional `node_status` (default `true`) | `{status, tenant_id, infra, eds}` |
 | `set_ed_settings` | `ilk_id`, `settings` (from 0.1.184) | `{status, ilk_id, document_hash, file}` |
+
+**Reading without live node status** (unreleased). Send `"params": {"node_status": false}` to
+`cd_list` or `cd_tree` when you only need deployment records or credential keys. The hive skips
+the live reads and omits `deployments[].nodes[].status` from the list or `eds[].parts[].status`
+from the tree. The reply's `status`, each deployment's `state`, the list's recorded
+`connection_check` and paging stay the same. To display a connection's current state, leave
+`node_status` out or set it to `true`. The option does not apply to `cd_get`.
 
 #### The catalog: Cloud's forms
 
@@ -2020,11 +2027,14 @@ params, both optional filters:
 - `infra`: the deployments of your tenant's own grouping (an infrastructure, a capability for every
   ED); none until one is deployed.
 - `eds`: your tenant's EDs, the virtual persons identity holds, each `{ilk_id, display_name,
-  short_id, document_state, document, parts, deployments}`:
+  short_id, email?, document_state, document, parts, deployments}`:
+  - `email` (unreleased): the address the ED was born with, the same as `deployment.email` in
+    `cd_get` of its founding deployment. The field is absent if the tree has no such address.
+    Each customer's mailbox keeps its own `connection.address` in `deployments`.
   - `document`: the ED's document (`schema`, `display_name`, `company_name`, `short_id`, and
     `personality`, its settings among its fields), and `document_state`: `ok`, `not_yet` (its file has not arrived
     yet), `none` or `unreadable`;
-  - `parts`: the identities that work for it, each `{ilk_id, work_role, node_name, status}`;
+  - `parts`: the identities that work for it, each `{ilk_id, work_role, node_name, status?}`;
   - `deployments`: its grouping's, each `{deployment_id, source, state, hive, nodes, assets,
     credentials, created_at_ms, updated_at_ms, connection?, birth?, failure?}`, `credentials` the
     key names `{key, resource_type, assigned_to}`.
@@ -2577,6 +2587,12 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### Unreleased
+
+- `cd_list` and `cd_tree` take `params.node_status` (§5.9). Only `false` skips the live reads.
+  Check that `list_cloud_actions` names the option before sending it to an older installation.
+- `cd_tree` includes each ED's founding `email` when available, even with `node_status: false`.
 
 ### 0.1.232
 

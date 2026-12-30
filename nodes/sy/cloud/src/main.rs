@@ -3920,6 +3920,7 @@ mod tests {
             ),
             ("cd_get", json!({"deployment_id": "dp7xk3m2qa"})),
             ("cd_list", json!({"grouping_kind": "ed"})),
+            ("cd_list", json!({"limit": 1, "node_status": false})),
             (
                 "cd_remove",
                 json!({"grouping_id": "ilk:22222222-2222-4222-8222-222222222222"}),
@@ -3932,6 +3933,7 @@ mod tests {
                 json!({"kind": "capability", "grouping_id": "ilk:22222222-2222-4222-8222-222222222222"}),
             ),
             ("cd_tree", json!({})),
+            ("cd_tree", json!({"node_status": false})),
         ] {
             let (action, payload) = translate_cloud_op(op, Some(tenant), &params)
                 .unwrap_or_else(|e| panic!("{op}: {e}"));
@@ -3960,6 +3962,10 @@ mod tests {
             (
                 "cd_get",
                 json!({"deployment_id": "dp7xk3m2qa", "hive": "worker1"}),
+            ),
+            (
+                "cd_get",
+                json!({"deployment_id": "dp7xk3m2qa", "node_status": false}),
             ),
             (
                 "cd_deploy",

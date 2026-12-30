@@ -785,10 +785,10 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
 | `cd_upgrade` | `POST /cd/deployments/{deployment_id}/upgrade` | command | the body, `version`, `request_key` and `blanks?` (the ones that change), with the path's `deployment_id`, which the body may not name ([SY.deploy's versions](sy-deploy.md#its-versions-cd_upgrade-and-cd_rollback)) |
 | `cd_rollback` | `POST /cd/deployments/{deployment_id}/rollback` | command | the body, `request_key` and `to?` (one of its last three versions; the previous one without it), with the path's `deployment_id`, which the body may not name |
 | `cd_get` | `GET /cd/deployments/{deployment_id}` | query | `{deployment_id}`, the path's; the answer gives its `versions`, its `current` one, its run's `target` and `rollback_to` |
-| `cd_list` | `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` | query | the query's params as fields, each an optional filter; each deployment with its `current` version and its versions by number and hash |
+| `cd_list` | `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=&node_status=false` | query | Optional filters, `limit`, `cursor` and `node_status` (default `true`). Each deployment with its `current` version and its versions by number and hash |
 | `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | command | exactly one of `deployment_id` and `grouping_id`, the path's |
 | `cd_catalog` | `GET /cd/catalog?kind=&grouping_id=` | query | the query's params as fields, each an optional filter: a package's `kind` (`executive`, `capability`, `infrastructure`, `connection`) and one ED, `grouping_id`, for what is offered to it ([stage 3](../digital-executive-v1-stage-3.md) §4, §7); Fluxbee Cloud's the same two (`CLOUD_DEPLOY_OP_PARAMS`) |
-| `cd_tree` | `GET /cd/tree?tenant_id=` | query | `{tenant_id}` |
+| `cd_tree` | `GET /cd/tree?tenant_id=&node_status=false` | query | `{tenant_id, node_status?}`. Each ED includes its founding email when available. As in `cd_list`, `node_status=false` skips the live status reads |
 | `cd_forget` | `DELETE /cd/deployments/{deployment_id}` | command | `{deployment_id}`, the path's ([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_forget)) |
 
 SY.deploy's catalog is the package stores, which no action writes

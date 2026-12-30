@@ -2488,6 +2488,7 @@ async fn the_tree_shows_the_ed_its_three_parts_and_its_two_deployments() {
     assert_eq!(tree["status"], json!("ok"), "{tree}");
     let ed = &tree["eds"][0];
     assert_eq!(ed["ilk_id"], answer["grouping"]["id"]);
+    assert_eq!(ed["email"], json!(LAURA));
     assert_eq!(ed["document_state"], json!("ok"));
     assert_eq!(ed["document"]["short_id"], answer["grouping"]["short_id"]);
     let roles: Vec<&str> = ed["parts"]
@@ -2531,6 +2532,84 @@ async fn the_tree_shows_the_ed_its_three_parts_and_its_two_deployments() {
         ),
         "INVALID_REQUEST"
     );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// Skipping live status keeps the deployment page (including its cursor) and the whole tree
+/// apart from each node's status. In particular, no request goes to SY.admin for either read.
+#[tokio::test]
+async fn the_list_and_tree_can_skip_the_node_status_reads() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, _) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-reads").await;
+    let got = deployer
+        .handle(
+            "query",
+            "cd_get",
+            json!({"_caller": cloud(TENANT), "deployment_id": ed["deployment_id"]}),
+        )
+        .await;
+    assert_eq!(got["deployment"]["email"], json!(LAURA));
+    for (action, path) in [
+        ("cd_list", "/deployments/0/nodes"),
+        ("cd_tree", "/eds/0/parts"),
+    ] {
+        let mut params = json!({"_caller": cloud(TENANT), "tenant_id": TENANT});
+        if action == "cd_list" {
+            params["limit"] = json!(1);
+            params["grouping_id"] = ed["grouping"]["id"].clone();
+        }
+        fake.clear_calls();
+        let mut expected = deployer.handle("query", action, params.clone()).await;
+        assert_eq!(expected["status"], "ok", "{expected}");
+        assert!(fake
+            .calls()
+            .iter()
+            .any(|call| call.action == "get_node_status"));
+        if action == "cd_list" {
+            assert_eq!(expected["count"], 1);
+            assert!(expected["next_cursor"].is_string());
+        } else {
+            assert_eq!(expected["eds"][0]["email"], got["deployment"]["email"]);
+        }
+        for flag in [json!(true), Value::Null, json!("true")] {
+            params["node_status"] = flag;
+            assert_eq!(
+                deployer.handle("query", action, params.clone()).await,
+                expected
+            );
+        }
+
+        let nodes = expected
+            .pointer_mut(path)
+            .and_then(Value::as_array_mut)
+            .expect("nodes");
+        assert!(!nodes.is_empty());
+        for node in nodes {
+            let status = node
+                .as_object_mut()
+                .expect("a node")
+                .remove("status")
+                .expect("status");
+            assert_eq!(status["lifecycle_state"], "RUNNING");
+        }
+        fake.clear_calls();
+        for flag in [json!(false), json!("false")] {
+            params["node_status"] = flag;
+            assert_eq!(
+                deployer.handle("query", action, params.clone()).await,
+                expected
+            );
+            assert!(fake.calls().is_empty(), "{action}");
+        }
+        for bad in [json!("no"), json!(0), json!({})] {
+            params["node_status"] = bad;
+            let refusal = deployer.handle("query", action, params.clone()).await;
+            assert_eq!(code(&refusal), "INVALID_REQUEST", "{refusal}");
+            assert!(fake.calls().is_empty(), "{action}");
+        }
+    }
     let _ = std::fs::remove_dir_all(store.root());
 }
 
