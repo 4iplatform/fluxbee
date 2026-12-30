@@ -1485,8 +1485,11 @@ worker hands a message to one of two lanes once the checks above passed (`Worker
   `cursor` answer a page of them (`node_rows_page`): after the cursor (`<hive>|<name>`), at most
   `limit` and half a frame, with `next_cursor` and `total`. `node_count` and `total_nodes` still
   count every node. The motherbee passes `limit` and `cursor` on to another hive's `LIST_NODES`.
-  `list_tenant_nodes` asks every connected hive for the tenant's nodes on each page. A cursor that
-  is not a `<hive>|<name>` answers `INVALID_CURSOR`, never an empty page (`node_page_ask`).
+  `list_tenant_nodes` asks every connected hive for the tenant's nodes on each page. Each hive
+  reads the managed nodes' `config.json` files and checks systemd and the router only for nodes
+  of that tenant. The tenant comes from `_system.tenant_id`, falling back to the top-level
+  `tenant_id`. The motherbee checks the tenant again on each hive's answer. A cursor that is
+  not a `<hive>|<name>` answers `INVALID_CURSOR`, never an empty page (`node_page_ask`).
 - **Every answer is sent within the frame or replaced.** Each admin reply and `*_RESPONSE` is
   measured serialized against the frame less the router's 1 KiB reserve (`mesh_reply::oversized`),
   and the SDK's `MessageTooLarge` is taken the same way: the orchestrator sends the same message

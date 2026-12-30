@@ -21827,6 +21827,7 @@ fn load_lsa_snapshot(state: &OrchestratorState) -> Result<LsaSnapshot, Orchestra
 fn managed_node_inventory_with_root(
     state: &OrchestratorState,
     root: &Path,
+    tenant_id: Option<&str>,
 ) -> Result<Vec<serde_json::Value>, OrchestratorError> {
     if !root.exists() {
         return Ok(Vec::new());
@@ -21860,10 +21861,6 @@ fn managed_node_inventory_with_root(
             let state_path = node_entry.path().join("state.json");
             let config_exists = managed && config_path.is_file();
             let state_exists = managed && state_path.is_file();
-            // FINDINGS A-271: a unit systemctl gives no answer for is listed UNKNOWN.
-            let unit_activity = (state.unit_checks.activity)(node_unit.unit());
-            let unit_failed = (state.unit_checks.failed)(node_unit.unit());
-            let inventory_visible = node_seen_by_router(state, &node_name);
 
             let mut config_valid = false;
             let mut config_version: Option<u64> = None;
@@ -21910,6 +21907,14 @@ fn managed_node_inventory_with_root(
                 }
             }
 
+            // A tenant listing asks systemd and the router only about that tenant's nodes.
+            if tenant_id.is_some_and(|id| identity_tenant_id.as_deref() != Some(id)) {
+                continue;
+            }
+            // FINDINGS A-271: a unit systemctl gives no answer for is listed UNKNOWN.
+            let unit_activity = (state.unit_checks.activity)(node_unit.unit());
+            let unit_failed = (state.unit_checks.failed)(node_unit.unit());
+            let inventory_visible = node_seen_by_router(state, &node_name);
             let lifecycle_state = node_lifecycle_state(
                 &node_unit,
                 unit_activity,
@@ -21984,10 +21989,12 @@ fn managed_node_inventory_with_root(
     Ok(nodes)
 }
 
+/// The managed instances of this hive, those of one tenant only when `tenant_id` is given.
 fn managed_node_inventory(
     state: &OrchestratorState,
+    tenant_id: Option<&str>,
 ) -> Result<Vec<serde_json::Value>, OrchestratorError> {
-    managed_node_inventory_with_root(state, &node_files_root())
+    managed_node_inventory_with_root(state, &node_files_root(), tenant_id)
 }
 
 fn persisted_custom_nodes_with_root(
@@ -22102,26 +22109,6 @@ fn persisted_managed_node_from_config_value(
     }))
 }
 
-/// The managed instances of this hive, those of one tenant only when `tenant_id` is given.
-fn managed_nodes_of_tenant(
-    state: &OrchestratorState,
-    tenant_id: Option<&str>,
-) -> Result<Vec<serde_json::Value>, OrchestratorError> {
-    let nodes = managed_node_inventory(state)?;
-    Ok(match tenant_id {
-        Some(tenant_id) => nodes
-            .into_iter()
-            .filter(|node| {
-                node.get("identity")
-                    .and_then(|identity| identity.get("tenant_id"))
-                    .and_then(|value| value.as_str())
-                    == Some(tenant_id)
-            })
-            .collect(),
-        None => nodes,
-    })
-}
-
 async fn list_nodes_flow(
     state: &OrchestratorState,
     payload: &serde_json::Value,
@@ -22137,7 +22124,7 @@ async fn list_nodes_flow(
             .and_then(|value| value.as_str())
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        return match managed_nodes_of_tenant(state, tenant_id) {
+        return match managed_node_inventory(state, tenant_id) {
             Ok(nodes) => serde_json::json!({
                 "status": "ok",
                 "target": state.hive_id,
@@ -22183,7 +22170,7 @@ async fn list_nodes_flow(
             }
             return answer;
         }
-        return match managed_node_inventory(state) {
+        return match managed_node_inventory(state, None) {
             Ok(nodes) => node_rows_page(nodes, &page).into_answer(
                 "nodes",
                 serde_json::json!({
@@ -22256,7 +22243,7 @@ async fn list_tenant_nodes_flow(
         Ok(page) => page,
         Err(refusal) => return refusal,
     };
-    let mut nodes = match managed_nodes_of_tenant(state, Some(tenant_id)) {
+    let mut nodes = match managed_node_inventory(state, Some(tenant_id)) {
         Ok(nodes) => nodes,
         Err(err) => {
             return serde_json::json!({
@@ -60388,8 +60375,8 @@ blob:
         )
         .expect("write config");
 
-        let inventory =
-            managed_node_inventory_with_root(&state, &root).expect("managed inventory must load");
+        let inventory = managed_node_inventory_with_root(&state, &root, None)
+            .expect("managed inventory must load");
         assert_eq!(inventory.len(), 1);
         assert_eq!(inventory[0]["node_name"], "AI.persisted.test@motherbee");
         assert_eq!(inventory[0]["inventory_source"], "managed_instance");
@@ -60407,11 +60394,77 @@ blob:
             failed: |_| CheckAnswer::NoAnswer,
             at_rest: |_| CheckAnswer::NoAnswer,
         };
-        let inventory = managed_node_inventory_with_root(&unanswered, &root)
+        let inventory = managed_node_inventory_with_root(&unanswered, &root, None)
             .expect("managed inventory must load");
         assert_eq!(inventory[0]["lifecycle_state"], "UNKNOWN");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tenant_inventory_checks_only_matching_units_and_keeps_the_listing_order() {
+        const OWN: &str = "AI.own@motherbee";
+        const LEGACY: &str = "IO.legacy@motherbee";
+        let root =
+            std::env::temp_dir().join(format!("fluxbee-tenant-inventory-{}", Uuid::new_v4()));
+        for (name, config) in [
+            (LEGACY, Some(r#"{"tenant_id":"tnt:a"}"#)),
+            (
+                OWN,
+                Some(r#"{"_system":{"tenant_id":"tnt:a"},"tenant_id":"tnt:b"}"#),
+            ),
+            (
+                "AI.other@motherbee",
+                Some(r#"{"_system":{"tenant_id":"tnt:b"},"tenant_id":"tnt:a"}"#),
+            ),
+            ("AI.missing@motherbee", None),
+            ("AI.invalid@motherbee", Some("{")),
+            ("AI.unassigned@motherbee", Some("{}")),
+            ("SY.timer@motherbee", Some(r#"{"tenant_id":"tnt:a"}"#)),
+        ] {
+            let dir = root.join(node_kind_from_name(name)).join(name);
+            fs::create_dir_all(&dir).unwrap();
+            if let Some(config) = config {
+                fs::write(dir.join("config.json"), config).unwrap();
+            }
+        }
+
+        let mut state = sample_orchestrator_state_for_tests();
+        let all = managed_node_inventory_with_root(&state, &root, None).unwrap();
+        assert_eq!(all.len(), 7);
+        let expected: Vec<_> = all
+            .into_iter()
+            .filter(|node| node["identity"]["tenant_id"] == "tnt:a")
+            .collect();
+
+        fn check_unit(unit: &str) {
+            assert!(
+                unit == unit_from_node_name(OWN) || unit == unit_from_node_name(LEGACY),
+                "unexpected systemctl check of {unit}"
+            );
+        }
+        state.unit_checks.activity = |unit| {
+            check_unit(unit);
+            ServiceActivity::Inactive
+        };
+        state.unit_checks.failed = |unit| {
+            check_unit(unit);
+            CheckAnswer::No
+        };
+        let nodes = managed_node_inventory_with_root(&state, &root, Some("tnt:a")).unwrap();
+        assert_eq!(nodes, expected);
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0]["node_name"], OWN);
+        assert_eq!(nodes[1]["node_name"], LEGACY);
+
+        state.unit_checks.activity = |unit| panic!("unexpected activity check of {unit}");
+        state.unit_checks.failed = |unit| panic!("unexpected failure check of {unit}");
+        assert!(
+            managed_node_inventory_with_root(&state, &root, Some("tnt:empty"))
+                .unwrap()
+                .is_empty()
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// FINDINGS A-271: a runtime's usage, which SY.admin's `remove_runtime_version` refuses on,
@@ -63755,8 +63808,8 @@ blob:
                 .expect("write config");
         }
 
-        let inventory =
-            managed_node_inventory_with_root(&state, &root).expect("managed inventory must load");
+        let inventory = managed_node_inventory_with_root(&state, &root, None)
+            .expect("managed inventory must load");
         assert_eq!(inventory.len(), 1, "SY.edge does not run on the motherbee");
         let timer = &inventory[0];
         assert_eq!(timer["node_name"], "SY.timer@motherbee");
