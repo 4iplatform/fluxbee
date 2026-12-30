@@ -1783,5 +1783,17 @@ session's own record (the operator's messages and my answers), the node's code, 
   that comes is a general capability named then); a call that needs a node's answer within seconds (a button) is
   not in it; the edge still checks no signature; one Meta app's address may serve several products (WhatsApp,
   Instagram), so a row may need several families: from my knowledge, to check on Meta's pages when io.wapp opens.
-- **The first choice put:** the particulars declared as data on the IO's side and read by the edge, or a table of
-  named providers inside the edge. Waiting for their word.
+- **The first choice, decided** (the operator: *"El io tiene que resolver su problema, caso (a)"*): a provider's
+  particulars are declared as data on the IO's side and the edge reads them; no table of named providers inside
+  the edge.
+- **The second point, put to them: where on the IO's side, and who opens the door.** Read: a node's contract is
+  given by a running node (`CONFIG_GET`, which SY.admin already asks of a node: `node_control_config_get`), and
+  carries today how the channel reaches the node (`called_in`, its family); a connection package is data read
+  with no node running; a row with one owner is asked by its own node (I8), a fan-out by the operator alone.
+  - (a1) The door's data in the node's contract, beside `called_in()`. The operator asks for the channel's door
+    once; SY.admin reads the contract of a node of that channel that is running and builds the row. A door is
+    opened once a first node of the channel runs.
+  - (a2) The door's data in the connection package. A door can be opened before any node runs; the data live
+    away from the node's code, in a second place.
+  - Set aside: the first node opening its family's door by itself (a public address with nobody asking for it).
+  Put: (a1). Waiting for their word.
