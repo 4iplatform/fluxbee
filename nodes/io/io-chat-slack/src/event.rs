@@ -19,8 +19,31 @@ pub struct Piece {
     pub ts: Ts,
     /// Its text, with Slack's codes.
     pub text: String,
-    /// The names of the files that came with it. Files are read in a later stage.
-    pub files: Vec<String>,
+    /// The files that came with it, as Slack describes them (§11).
+    pub files: Vec<Attached>,
+}
+
+/// A file that came with a message, as Slack describes it (§11). Its bytes are read later
+/// (`files`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attached {
+    /// Its name, as its writer sees it.
+    pub name: String,
+    /// Slack's id for it: what Slack is asked by when the message says too little of it.
+    pub id: Option<String>,
+    /// Its media type, as Slack says it.
+    pub mime: Option<String>,
+    /// Its size in bytes, as Slack says it.
+    pub size: Option<u64>,
+    /// Where its bytes are read from with the app's token, when the message names it.
+    pub url: Option<String>,
+    /// How Slack holds it: `hosted`, `snippet`, `external`, `post` and others.
+    pub mode: Option<String>,
+    /// Slack's word on reading it (`file_access`): `visible`, or `check_file_info` on a file of
+    /// another workspace.
+    pub access: Option<String>,
+    /// It is kept outside Slack: a link.
+    pub external: bool,
 }
 
 /// What a message is.
@@ -71,9 +94,9 @@ pub fn message(message: &Value, channel: &str, bot_user: &str) -> Read {
     let Some(ts) = message["ts"].as_str().and_then(Ts::read) else {
         return Read::Not("it has no ts");
     };
-    let files: Vec<String> = message["files"]
+    let files: Vec<Attached> = message["files"]
         .as_array()
-        .map(|files| files.iter().map(file_name).collect())
+        .map(|files| files.iter().map(attached).collect())
         .unwrap_or_default();
     let written = message["text"].as_str().unwrap_or_default();
     if written.trim().is_empty() && files.is_empty() {
@@ -88,11 +111,20 @@ pub fn message(message: &Value, channel: &str, bot_user: &str) -> Read {
     })
 }
 
-/// A file's name, as its writer sees it.
-fn file_name(file: &Value) -> String {
-    text(file, "name")
-        .or_else(|| text(file, "title"))
-        .unwrap_or_else(|| "a file".to_string())
+/// A file, as a message or `files.info` describes it. Its name is the one its writer sees.
+pub fn attached(file: &Value) -> Attached {
+    Attached {
+        name: text(file, "name")
+            .or_else(|| text(file, "title"))
+            .unwrap_or_else(|| "a file".to_string()),
+        id: text(file, "id"),
+        mime: text(file, "mimetype"),
+        size: file["size"].as_u64(),
+        url: text(file, "url_private_download").or_else(|| text(file, "url_private")),
+        mode: text(file, "mode"),
+        access: text(file, "file_access"),
+        external: file["is_external"].as_bool() == Some(true),
+    }
 }
 
 fn text(value: &Value, name: &str) -> Option<String> {
@@ -146,16 +178,57 @@ mod tests {
     }
 
     #[test]
-    fn a_message_with_a_file_names_it() {
+    fn a_message_with_files_describes_each_as_slack_does() {
         let with_file = dm(json!({
             "subtype": "file_share", "text": "",
-            "files": [{"name": "presupuesto.pdf"}, {"title": "Foto"}, {}],
+            "files": [
+                {"id": "F1", "name": "presupuesto.pdf", "title": "Presupuesto",
+                 "mimetype": "application/pdf", "size": 2048, "mode": "hosted",
+                 "file_access": "visible", "is_external": false,
+                 "url_private": "https://files.slack.com/files-pri/T1-F1/presupuesto.pdf",
+                 "url_private_download":
+                     "https://files.slack.com/files-pri/T1-F1/download/presupuesto.pdf"},
+                {"id": "F2", "title": "Foto", "mode": "external", "is_external": true,
+                 "url_private": "https://drive.example.com/foto"},
+                {"id": "F3", "file_access": "check_file_info"},
+                {},
+            ],
         }));
         let Read::Piece(piece) = event(&with_file, BOT) else {
             panic!("a piece");
         };
         assert_eq!(piece.text, "");
-        assert_eq!(piece.files, vec!["presupuesto.pdf", "Foto", "a file"]);
+        assert_eq!(
+            piece.files[0],
+            Attached {
+                name: "presupuesto.pdf".to_string(),
+                id: Some("F1".to_string()),
+                mime: Some("application/pdf".to_string()),
+                size: Some(2048),
+                url: Some(
+                    "https://files.slack.com/files-pri/T1-F1/download/presupuesto.pdf".to_string()
+                ),
+                mode: Some("hosted".to_string()),
+                access: Some("visible".to_string()),
+                external: false,
+            }
+        );
+        // The name is the title when Slack gives no name, and a plain word when it gives neither.
+        assert_eq!(piece.files[1].name, "Foto");
+        assert!(piece.files[1].external);
+        assert_eq!(
+            piece.files[1].url.as_deref(),
+            Some("https://drive.example.com/foto")
+        );
+        assert_eq!(piece.files[2].name, "a file");
+        assert_eq!(piece.files[2].access.as_deref(), Some("check_file_info"));
+        assert_eq!(
+            piece.files[3],
+            Attached {
+                name: "a file".to_string(),
+                ..Attached::default()
+            }
+        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! A DM's way through the node (docs/io/io-slack-v1.md §9, part 3). A person's message comes by
 //! the socket, or is read from its DM's history when the node was not there to hear it. The node
-//! asks Slack who wrote it, turns Slack's codes into words, and hands it to the skeleton, where it
-//! waits in its writer's window. Once the skeleton took it, it gets the `eyes` reaction. The word
+//! asks Slack who wrote it, turns Slack's codes into words, reads its files from Slack (§11), and
+//! hands it to the skeleton, where it waits in its writer's window. Once the skeleton took it, it
+//! gets the `eyes` reaction. The word
 //! of its window moves the DM's mark: the last message at or before which everything reached the
 //! ED, or never will. What a window did not bring to the ED for the moment is read again from the
 //! mark, in its order. The ED's answer goes in the DM's main flow as Markdown, and takes the
@@ -11,7 +12,7 @@
 //! One worker takes every message, one at a time, so a DM's messages keep their order: `intake`.
 //! `words` reads the windows' words, and `sweep` asks, once connected, for a reading of each DM.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 
 use crate::event::{self, Piece, Read, SLACKBOT};
+use crate::files::{self, Brought};
 use crate::first;
 use crate::people::People;
 use crate::store::Store;
@@ -59,8 +61,10 @@ const MET_KEPT_S: u64 = 30 * 24 * 60 * 60;
 const NAMES_MAX: usize = 10;
 /// The pace of the parts of a long answer.
 const PART_PACE: Duration = Duration::from_millis(1100);
-/// A file's name, in the line that says it came, at most.
-const FILE_NAME_MAX: usize = 120;
+/// How many readings of a message wait for a file Slack does not give for the moment. At the
+/// last, the file is named as one that could not be read, and the message goes on without it: a
+/// file that never comes does not hold its DM for good.
+const FILE_TRIES_MAX: u32 = 5;
 
 /// The node's DMs: what it took of each, and who writes in them.
 pub struct Dms {
@@ -75,6 +79,9 @@ pub struct Dms {
     read: Mutex<HashSet<String>>,
     /// The messages a reading brought that no event had brought.
     read_again: AtomicU64,
+    /// The messages whose files Slack did not give for the moment, each with how many readings
+    /// found it so.
+    file_tries: Mutex<HashMap<String, u32>>,
 }
 
 /// What the worker is given to do.
@@ -147,6 +154,7 @@ impl Dms {
             me: Mutex::new(None),
             read: Mutex::new(HashSet::new()),
             read_again: AtomicU64::new(0),
+            file_tries: Mutex::new(HashMap::new()),
         }
     }
 
@@ -487,9 +495,9 @@ impl Dms {
         Ok((messages, false))
     }
 
-    /// Takes a person's message: who wrote it, its text as words, and the hand-off to the
-    /// skeleton, where it waits in its writer's window. It is owed from here until its window's
-    /// word comes.
+    /// Takes a person's message: who wrote it, its text as words, its files read from Slack, and
+    /// the hand-off to the skeleton, where it waits in its writer's window. It is owed from here
+    /// until its window's word comes.
     async fn take(&self, run: &Run, piece: &Piece) -> Taken {
         let (channel, ts) = (piece.channel.as_str(), &piece.ts);
         let asked = self
@@ -522,7 +530,14 @@ impl Dms {
             return Taken::Done;
         }
         self.store.dm(channel, &person.address);
-        let text = self.text_of(run, piece).await;
+        let brought = match self.files_of(piece).await {
+            Ok(brought) => brought,
+            Err(wait) => {
+                self.store.progress(channel, |dm| dm.owe(ts));
+                return Taken::Later(wait);
+            }
+        };
+        let text = self.text_of(run, piece, &brought.lines).await;
         let mut writer = Writer::person(&person.address);
         if let Some(name) = &person.name {
             writer = writer.named(name);
@@ -530,9 +545,12 @@ impl Dms {
         if let Some(email) = &person.email {
             writer = writer.proven("email", email);
         }
-        let arrival = Arrival::new(writer, Conversation::pair(), ts.as_str(), &text)
+        let mut arrival = Arrival::new(writer, Conversation::pair(), ts.as_str(), &text)
             .reply(REPLY_KIND, channel)
             .at(&ts.utc());
+        for file in brought.files {
+            arrival = arrival.file(file);
+        }
         self.store.progress(channel, |dm| dm.owe(ts));
         match run.io.arrived(arrival).await {
             Ok(()) => {
@@ -547,9 +565,42 @@ impl Dms {
         }
     }
 
+    /// The files of a message, read from Slack (§11): those the ED gets, and a line for each it
+    /// does not. Err when Slack does not give one for the moment: the wait before its DM is read
+    /// again. After `FILE_TRIES_MAX` readings such a file is named as one that could not be read.
+    async fn files_of(&self, piece: &Piece) -> Result<Brought, Duration> {
+        if piece.files.is_empty() {
+            return Ok(Brought::default());
+        }
+        let key = format!("{}/{}", piece.channel, piece.ts.as_str());
+        let tried = self.file_tries().get(&key).copied().unwrap_or(0);
+        let patient = tried + 1 < FILE_TRIES_MAX;
+        let began = Instant::now();
+        match files::bring(&self.web, &self.bot_token, &piece.files, patient).await {
+            Ok(brought) => {
+                self.file_tries().remove(&key);
+                tracing::info!(
+                    files = piece.files.len(),
+                    read = brought.files.len(),
+                    bytes = brought.bytes,
+                    ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "a message's files were read from Slack"
+                );
+                Ok(brought)
+            }
+            Err(not_now) => {
+                self.file_tries().insert(key, tried + 1);
+                tracing::warn!(reason = %not_now.why, readings = tried + 1,
+                    "Slack does not give a message's file for the moment: its DM is read again \
+                     later");
+                Err(not_now.wait.unwrap_or(AGAIN_WAIT))
+            }
+        }
+    }
+
     /// A message's text as the ED reads it: Slack's codes as words, with the names of the people
-    /// it names, and a line for each file that came with it.
-    async fn text_of(&self, run: &Run, piece: &Piece) -> String {
+    /// it names, and a line for each file that came with it and was not read (`lines`).
+    async fn text_of(&self, run: &Run, piece: &Piece, lines: &[String]) -> String {
         for user in text::named_users(&piece.text).iter().take(NAMES_MAX) {
             let asked = self
                 .people
@@ -561,11 +612,11 @@ impl Dms {
             }
         }
         let mut text = text::words(&piece.text, &|user: &str| self.people.name_of(user));
-        for file in &piece.files {
+        for line in lines {
             if !text.trim().is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(&file_line(file));
+            text.push_str(line);
         }
         text
     }
@@ -678,6 +729,12 @@ impl Dms {
     fn read_set(&self) -> MutexGuard<'_, HashSet<String>> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn file_tries(&self) -> MutexGuard<'_, HashMap<String, u32>> {
+        self.file_tries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// How long to wait before the same call is made again.
@@ -698,19 +755,6 @@ fn not_sent(trouble: &Trouble) -> Sent {
         Trouble::Answered { .. } if trouble.passes() => Sent::Retry(None),
         Trouble::Answered { .. } => Sent::Failed(trouble.why()),
     }
-}
-
-/// The line that stands for a file that came with a message: files by Slack are a later stage.
-fn file_line(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .map(|sign| if sign.is_control() { ' ' } else { sign })
-        .take(FILE_NAME_MAX)
-        .collect();
-    format!(
-        "[The file '{}' came with this message: files sent by Slack are not read yet.]",
-        name.trim()
-    )
 }
 
 /// Now, in seconds since 1970.
@@ -765,16 +809,34 @@ mod tests {
         assert_eq!(wait_of(&answered("internal_error")), AGAIN_WAIT);
     }
 
-    #[test]
-    fn a_file_is_named_in_one_line() {
-        assert_eq!(
-            file_line("budget.pdf"),
-            "[The file 'budget.pdf' came with this message: files sent by Slack are not read yet.]"
-        );
-        let odd = file_line("a\nb\tc");
-        assert!(odd.contains("'a b c'"), "{odd}");
-        let long = file_line(&"x".repeat(500));
-        assert!(long.len() < 250, "{}", long.len());
+    #[tokio::test]
+    async fn a_message_with_no_file_asks_slack_for_none() {
+        let Some(dms) = dms("dm-files-none", Some("T0123")) else {
+            return;
+        };
+        let piece = Piece {
+            channel: "D1".to_string(),
+            user: "U1".to_string(),
+            ts: Ts::read("1700000000.000100").expect("a ts"),
+            text: "hola".to_string(),
+            files: Vec::new(),
+        };
+        assert_eq!(dms.files_of(&piece).await, Ok(Brought::default()));
+        assert!(dms.file_tries().is_empty());
+        // What is no file uploaded to the workspace is named, with no call to Slack and no wait.
+        let link = Piece {
+            files: vec![event::Attached {
+                name: "plan.gdoc".to_string(),
+                mode: Some("external".to_string()),
+                external: true,
+                ..event::Attached::default()
+            }],
+            ..piece
+        };
+        let brought = dms.files_of(&link).await.expect("nothing waits");
+        assert!(brought.files.is_empty());
+        assert_eq!(brought.lines, vec![files::not_held_line("plan.gdoc")]);
+        assert!(dms.file_tries().is_empty());
     }
 
     /// The node's DMs, in a directory of their own; `team` is the app's workspace once a run of

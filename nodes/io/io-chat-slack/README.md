@@ -52,8 +52,26 @@ the node learns it once connected.
    are a full member, no guest, of the app's own workspace; SY.identity then takes them as who a
    mail from that address would be (io-slack-v1 §9).
 9. **Its text:** Slack's codes become words (`@Name`, `#channel`, a link's label and address), so
-   no Slack id reaches the ED. A file that came with it is named in a fixed line that says files
-   sent by Slack are not read yet.
+   no Slack id reaches the ED.
+   **Its files** (io-slack-v1 §11) reach the ED as the message's attachments, as a mail's do. A
+   file a person uploaded (Slack's `hosted` or `snippet`) is read from Slack's files host
+   (`files.slack.com`) with the bot's token, one at a time, no redirect followed: Slack answers a
+   file it does not give with a redirect to its sign-in page. What is not read is named in one
+   line of the text, the text arriving all the same:
+   - no file uploaded to the workspace (a link to a file kept elsewhere, a canvas or a post,
+     another workspace's file): "…was not read: it is not a file uploaded to this Slack
+     workspace";
+   - larger than 100 MB, or not fitting beside the message's other files, which hold 100 MB
+     together at most: "…was left out…". The size is the one Slack says, so such a file is not
+     downloaded; one longer than Slack said is cut and left out the same;
+   - Slack did not give it (a redirect, 403, 404: deleted meanwhile): "…could not be read from
+     Slack".
+
+   A file Slack does not give for the moment (rate limited, a 5xx, the network) stops the
+   message: it is not taken, it gets no reaction, and its DM is read again later with its
+   later messages behind it. At the fifth reading such a file is named as one that could not be
+   read and the message goes on. When a message says too little of a file Slack holds (no
+   address), Slack is asked once (`files.info`).
 10. **The hand-off:** an arrival of the pair's conversation, its id the message's `ts`, answered by
     the kind `dm` with its DM. It waits in its writer's window in the skeleton (10 s of silence, 60 s
     at most). Once the skeleton took it, it gets the `eyes` reaction.
@@ -114,6 +132,13 @@ the node learns it once connected.
   leaves a thread's replies out.
 - A message with no text of its own and no file (a message of another conversation shared alone) is
   left alone.
+- The files of one message are held in memory until the skeleton takes them, so they are bound
+  together (100 MB): the right way is the skeleton's, a channel handing its files one at a time
+  (FINDINGS A-565).
+- One worker takes every message, so while a large file is read the messages of the other DMs
+  wait.
+- A token Slack refuses shows at a file as a redirect, as a deleted file does: the file is named
+  as not read. The node's other calls say the refusal.
 
 ## Its status
 
@@ -130,12 +155,13 @@ store that cannot be opened is its `last_error`, `store_unavailable`.
 | `src/app.rs` | the channel: the contract, `listen`'s loop, the status |
 | `src/dm.rs` | a DM's way through the node: the worker that takes each message, the windows' words, the reading of what was missed, the answer |
 | `src/event.rs` | what a message is: a person's in a DM, or one left alone |
+| `src/files.rs` | a message's files: which are read from Slack, their bounds, the line for one that is not |
 | `src/first.rs` | the ED writes first: the DM opened with a person, and a member found by their email |
 | `src/people.rs` | who a user is: their address, their name, and their email when Slack answers for it |
 | `src/text.rs` | a text in and out: Slack's codes as words, a long answer in parts |
 | `src/mark.rs` | a DM's progress: its mark, and what is owed beyond it |
 | `src/store.rs` | `slack.db`: each DM's progress, the messages met, up to when the node listened |
 | `src/ts.rs` | a message's `ts`: its id and its time |
-| `src/web.rs` | the Web API calls, and a refused token in words a person acts on |
+| `src/web.rs` | the Web API calls, a file's bytes, and a refused token in words a person acts on |
 | `src/socket.rs` | Socket Mode's frames, the acknowledgement, the TLS |
 | `src/manifest.rs`, `src/manifest.json` | the app's definition and the steps |

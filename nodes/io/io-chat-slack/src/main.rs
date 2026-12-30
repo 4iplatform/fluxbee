@@ -8,6 +8,7 @@
 mod app;
 mod dm;
 mod event;
+mod files;
 mod first;
 mod manifest;
 mod mark;

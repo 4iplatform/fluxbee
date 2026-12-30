@@ -4,7 +4,9 @@
 //! user is (`users.info`), the app's DMs (`users.conversations`), what a DM holds after a message
 //! (`conversations.history`), a message posted (`chat.postMessage`), and the `eyes` reaction put on
 //! and taken off. And, for the ED to write first (§10): who has an email in the workspace
-//! (`users.lookupByEmail`) and the DM with a user (`conversations.open`).
+//! (`users.lookupByEmail`) and the DM with a user (`conversations.open`). And a file's bytes
+//! (§11): read from where Slack keeps them, with the bot's token, and what Slack says of a file
+//! (`files.info`).
 
 use std::time::Duration;
 
@@ -17,6 +19,8 @@ use crate::ts::Ts;
 const API: &str = "https://slack.com/api/";
 /// A call's time, past which Slack counts as not reached.
 const CALL_TIME: Duration = Duration::from_secs(20);
+/// A file's time, from its request to the last of its bytes.
+const FILE_TIME: Duration = Duration::from_secs(300);
 /// How many DMs, or messages of one, a call asks for.
 const PAGE: &str = "200";
 /// The wait Slack asks for with a 429, when it names none, and the longest the node takes from it.
@@ -184,16 +188,44 @@ pub struct Dm {
 /// A page of a list, and the cursor of its next page when there is one.
 pub type Page<T> = (Vec<T>, Option<String>);
 
+/// Why a file's bytes were not read (§11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// Not for the moment: Slack was not reached, failed, or asks to wait.
+    Later { wait: Option<Duration>, why: String },
+    /// Slack does not give it: asked again it would answer the same.
+    Never(String),
+    /// It is longer than the most that was asked for.
+    TooLong,
+}
+
+/// A file's bytes, as Slack gave them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub bytes: Vec<u8>,
+    /// Slack answered a web page (`text/html`): its sign-in page stands where a file is not given.
+    pub page: bool,
+}
+
 /// The Web API's client.
 #[derive(Clone)]
 pub struct Web {
     http: reqwest::Client,
+    /// For a file's bytes: a longer time, and no redirect followed. Slack answers a file it does
+    /// not give with a redirect to its sign-in page (checked live, §11), and the token goes to no
+    /// address the node did not choose.
+    files: reqwest::Client,
 }
 
 impl Web {
     pub fn new() -> anyhow::Result<Self> {
         let http = reqwest::Client::builder().timeout(CALL_TIME).build()?;
-        Ok(Self { http })
+        let files = reqwest::Client::builder()
+            .connect_timeout(CALL_TIME)
+            .timeout(FILE_TIME)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self { http, files })
     }
 
     /// Who the app is (`auth.test`, with the bot's token).
@@ -323,6 +355,63 @@ impl Web {
         }
     }
 
+    /// What Slack says of a file (`files.info`): its file object, the one a message carries.
+    pub async fn file(&self, bot_token: &str, file: &str) -> Result<Value, Trouble> {
+        let mut answer = self
+            .call("files.info", Token::Bot, bot_token, &[("file", file)])
+            .await?;
+        Ok(answer["file"].take())
+    }
+
+    /// A file's bytes, read from `url` with the bot's token, `most` bytes at most. The caller
+    /// gives only an address of Slack's files (`files::slacks`). No redirect is followed, and no
+    /// error says the address.
+    pub async fn download(
+        &self,
+        bot_token: &str,
+        url: &str,
+        most: u64,
+    ) -> Result<Download, Unread> {
+        let later = |error: reqwest::Error| Unread::Later {
+            wait: None,
+            why: error.without_url().to_string(),
+        };
+        let mut response = self
+            .files
+            .get(url)
+            .bearer_auth(bot_token)
+            .send()
+            .await
+            .map_err(later)?;
+        let asked = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        if let Some(unread) = not_given(response.status().as_u16(), asked) {
+            return Err(unread);
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > most)
+        {
+            return Err(Unread::TooLong);
+        }
+        let page = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|kind| kind.trim().to_ascii_lowercase().starts_with("text/html"));
+        let mut bytes: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(later)? {
+            if (bytes.len() + chunk.len()) as u64 > most {
+                return Err(Unread::TooLong);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Download { bytes, page })
+    }
+
     /// A new Socket Mode connection's address (`apps.connections.open`, with the app-level token).
     /// It carries a ticket: it is never logged.
     pub async fn open_connection(&self, app_token: &str) -> Result<String, Trouble> {
@@ -383,6 +472,26 @@ fn verdict(method: &'static str, token: Token, answer: Value) -> Result<Value, T
         method,
         error: error.to_string(),
     })
+}
+
+/// What an answer's status says of a file's bytes when it does not bring them: None for a 2xx.
+/// Slack asks to wait (429) or failed on its side (5xx, 408): later. Anything else, a redirect
+/// among them, is Slack not giving the file: asked again it would answer the same.
+fn not_given(status: u16, asked: Option<u64>) -> Option<Unread> {
+    match status {
+        200..=299 => None,
+        429 => Some(Unread::Later {
+            wait: Some(wait(asked)),
+            why: "Slack asks to wait".to_string(),
+        }),
+        408 | 500..=599 => Some(Unread::Later {
+            wait: None,
+            why: format!("Slack's files answered HTTP {status}"),
+        }),
+        _ => Some(Unread::Never(format!(
+            "Slack's files answered HTTP {status}"
+        ))),
+    }
 }
 
 /// The wait a 429 asks for: the seconds it named, five minutes at most.
@@ -579,6 +688,37 @@ mod tests {
             None
         );
         assert_eq!(next_cursor(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn a_files_answer_that_is_not_the_file_waits_or_is_final() {
+        for given in [200, 206] {
+            assert_eq!(not_given(given, None), None, "{given}");
+        }
+        // Slack asks to wait, or failed on its side: the same file may be given later.
+        assert_eq!(
+            not_given(429, Some(12)),
+            Some(Unread::Later {
+                wait: Some(Duration::from_secs(12)),
+                why: "Slack asks to wait".to_string(),
+            })
+        );
+        for failed in [408, 500, 502, 503] {
+            match not_given(failed, None) {
+                Some(Unread::Later { wait: None, why }) => {
+                    assert!(why.contains(&failed.to_string()), "{why}")
+                }
+                other => panic!("{failed}: {other:?}"),
+            }
+        }
+        // A redirect is Slack's sign-in page in place of the file (checked live), and a file gone
+        // or refused stays so: asked again it would be the same.
+        for never in [302, 401, 403, 404, 410] {
+            match not_given(never, Some(5)) {
+                Some(Unread::Never(why)) => assert!(why.contains(&never.to_string()), "{why}"),
+                other => panic!("{never}: {other:?}"),
+            }
+        }
     }
 
     #[test]
