@@ -8,7 +8,8 @@ Fluxbee's facts were read in the code the same day. The build's order was agreed
 the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
 (2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9. **Stage 2 (a conversation by DM) is
 live in 0.1.234 (2026-12-29)**, its gate at §9's end. The DM is completed before stage 3: the ED writing first by
-Slack is §10 (live in 0.1.235, 2026-12-30), and files by Slack are §11 (**live in 0.1.236, 2026-12-30**).
+Slack is §10 (live in 0.1.235, 2026-12-30), and files by Slack are §11 (**live in 0.1.236, 2026-12-30**). Stage 3
+(channels and threads) is §12: **in talk since 2026-12-30, nothing built**.
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -1418,3 +1419,36 @@ told to the operator:
 - **Open:** A-565 (the skeleton hands a message's files one at a time, in and out), the operator's "the right
   way, left for later"; the node's 100 MB a message bound is its stopgap. Stage 3 (channels, threads) is next,
   its own talk.
+
+## 12. Stage 3: channels and threads (the talk, from 2026-12-30)
+
+The operator opened it: *"si, charlemos."* Chat only; a point at a time; nothing is built until each part's
+details are OK'd.
+
+### 12.1 Where it starts
+
+- **Closed before, and kept** (§2): item 7 (a channel's thread is one conversation; a mention outside a thread opens
+  one at that message; the ED follows its threads with no mention; the node keeps which threads are the ED's), item
+  9 (an invitation is enough; the head of the text says who reads it; in a channel the ED speaks only of that
+  conversation's cases; two EDs in a channel read each other and do not answer, a bot's messages the same), item 13
+  ("processing" in the thread on a mention, nothing on a followed thread's message).
+- **In place:** the app's definition asks the channel scopes and events, and the gate ED's live app holds the
+  scopes (read live, `auth.test`): no reinstall. The skeleton has the thread conversation, the window by writer and
+  conversation, and the notices `copy` and `machine`. The node sets aside every event that is not in a DM.
+- **New since those decisions, the talk's points:** (1) the scope, with writing first live; (2) the frontdesk in a
+  thread the channel reads; (3) the cases a turn reads in a thread others read; (4) bots and other EDs, with two
+  live checks; (5) what following a thread costs; (6) the build's order and its gate.
+
+### 12.2 Point 1, the scope. Decided 2026-12-30
+
+The operator: *"bien, si, sigamos con lo que propones"*.
+
+- **In a channel the ED answers only inside a thread where it was mentioned.** A message of the channel outside
+  such a thread, with no mention, does not reach it.
+- **Writing first stays to a person,** by DM or by mail (§10). A channel is no person: the ED's tools write to an
+  ILK, and Slack asks an agent app for minimal answers in channels, in threads, on a mention. A channel as a
+  destination of the ED's tools is its own change, not opened.
+- **In:** private channels as public ones; a file in a thread, by §11's mechanism.
+- **Out of stage 3:** people of another workspace (a channel shared between workspaces); a channel the app was not
+  invited to.
+
