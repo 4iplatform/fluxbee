@@ -1487,3 +1487,47 @@ The operator: *"Si, vamos con (a), solo me preocupa el tamaño del mensaje, pero
   line each. The head is one line. What is large in stage 3 is what came before in a thread at a first mention: its
   bound goes with point 5.
 
+### 12.5 Point 4, other EDs and apps in a thread. What was put is withdrawn; the operator's rule (2026-12-30)
+
+- **What was put,** from item 9 of 2026-12-15 (two EDs in a channel read each other and do not answer, a bot's
+  messages the same): what another ED or an app writes in a thread reaches the ED as a notice it reads and does
+  not answer.
+- **The operator's word:** *"los bots de Slack para mí no existen... una app de agente de Slack es un ED. Y el ED
+  tiene que poder hacer y hablar como una persona en Slack.... no como un 'bot' incluso entre ellos si es un canal
+  múltiple.. si es un mensaje directo entre ED dijimos interno porque no tiene sentido ir por el canal en ese
+  caso.. pero solo por eso."* And: *"que el agente tiene que decidir es así siempre.. no podemos cortarle la
+  comunicación porque es otro ED... y tiene herramientas para decidirlo y gerarquias. El io no puede decidir el
+  flujo de la comunicación y menos Slack!!"*
+- **The rule that stands, for every IO:** an IO delivers every message of a conversation the ED is in, with who
+  wrote it as a fact; whether the ED answers is the ED's, with the pace's data (A-549, A-550), `no_answer` and its
+  place in the structure. Item 9's line on two EDs and on a bot's messages is withdrawn. Only a direct message
+  between two EDs goes by Fluxbee's internal path.
+- **In the code today that helps:** identity holds an ED's own identifier on its channel, which its node's login
+  proved, in the installation's scope (`src/bin/sy_identity.rs`), so another ED's Slack user is told as that ED;
+  SY.cognition counts every turn on every channel, and from its fifth answer in a run the ED reads the count and
+  whether who writes is another agent (`exchange_prompt_block`).
+
+### 12.6 The way in: the agent app against a member account. Put to the operator (2026-12-30)
+
+The operator: *"Esto de ir por app JAMAS me gustó.. siempre pensé que era un error... me equivoqué al ir por app...
+si no tiene los mecanismos, borras de todo el código el manejo por app y hacemos que el ED sea un humano mas en
+Slack y chau"*.
+
+- **Not verified of the agent app** (§8): whether an app gets what another app writes in a channel, and whether
+  an app's mention fires `app_mention`. With the rule of §12.5 both are the base, and the check asks a second app.
+  Slack's guidance for agent apps goes the other way (act on a mention, minimal answers in channels), and Slack
+  marks an app's user as a bot for everyone.
+- **Verified live of a member account** (2026-12-15, §3 "Checked live as a member"): a member's user-token app
+  gets every message of its channels and its DMs over Socket Mode within a second, posts as the member in a
+  thread and at the top level with no label, reactions work; `agents.sessions.setStatus` refuses a user token.
+  Not tried as a member: group DMs, streaming, opening a DM and finding a member by email.
+- **Read in the node (0.1.236, 5,240 lines):** what is the app's is the definition (bot scopes and events, the
+  bot user, the agent view), the token's name and kind, `tokens_revoked`'s bot list, and the two places that set
+  a program's message aside (`dm.rs`, `first.rs`); the Web API methods the node calls are the same with a
+  member's token.
+- **Proposed, by the agreement of 2026-12-17** (no time lost on the agent app): the switch to a member account,
+  with no check spent on the app. Its costs, said: a setup by hand for each ED (mailbox, invitation, the mailed
+  code, an app made as that member); no "processing" (the reaction stays); no label, so the ED's profile says it
+  is an AI (Slack's owner's AI policy, §3); a paid plan bills each ED as a member; one app for each ED still, so
+  ten EDs a free workspace.
+
