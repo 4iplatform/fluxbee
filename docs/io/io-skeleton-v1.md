@@ -812,6 +812,11 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   call to the node as a message of that family, on the requests lane, and `listen` takes it.
 - **A shared webhook (fan-out):** the operator creates the row through SY.admin's `externalize`,
   naming this family. The edge answers the HTTP call itself.
+  *Agreed 2026-12-30, not built:* the fan-out becomes the edge's shared door
+  ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18). The contract also declares the door's
+  data (the provider's greeting and the headers handed in), the call gives its channel the body's
+  exact bytes and those headers, and a node called in says `connected` once its login passed and
+  identity holds its channel. Its details are talked before its code.
 - **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and keeps
   it published. `request.reply(body)` answers the call with HTTP 200 and that body; a node cannot
   choose the status. It is built with the first node that needs it.

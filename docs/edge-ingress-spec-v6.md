@@ -2,6 +2,10 @@
 
 **Status:** design-complete for alpha, grounded in code. Supersedes `edge-ingress-spec-v5.md`.
 
+**Agreed 2026-12-30, not built:** the shared door, one address for a channel's provider, handed to
+every node of that channel ([§18](#18-the-shared-door-agreed-2026-12-30-not-built)). It makes general
+the fan-out the code holds today.
+
 **What changed from v5 (the model was corrected against the code):**
 - The public URL **is an `ICH`** — the channel identity that already exists in `SY.identity`
   (`IchEntry`, deterministic `ich:uuid` from the channel's type and what names it outside, with the
@@ -51,10 +55,15 @@ the normal admin command plane, with **no inbound path into the mesh control pla
   counts three behaviors: channels, static artifacts, the proxy.*
 - **I7 — Special cases live on the IO side, never on the edge.** The edge has one behavior and
   never grows; new capabilities are absorbed by IO nodes.
+- *(2026-12-30) The fan-out built in July put one provider's words in the edge's code (Meta's
+  greeting, Meta's signature header). The shared door (§18) takes them out: a provider's
+  particulars are data its IO node declares, and the edge reads them. Agreed, not built.*
 - **I8 — Externalize is self-service by the owning IO node.** The node that owns a channel `ICH`
   requests its own exposure, directly to `SY.admin`, gated by `IO.`-prefix + `requester ==
   owner_l2_name`. One-to-one. A node can only externalize a channel it owns; it can never repoint
   or expose another node.
+- *(2026-12-30) A shared door (§18) has no owning node, so I8 cannot authorize it: it is the
+  operator's act, asked once for a channel. I8 holds unchanged for a row with one owner.*
 
 ---
 
@@ -458,3 +467,208 @@ edge `config` subsystem (thread B) if not needed for the first proof.
 - **add_ingress:** `sy_orchestrator.rs` `add_ingress_hive_flow` (17515), `IngressSection` (180),
   manifest gate (17677); packaging `packaging/build-deb.sh`; template
   `config/hive.yaml`, `packaging/hive.yaml.example`.
+
+---
+
+## 18. The shared door (agreed 2026-12-30, not built)
+
+Decided with the operator on 2026-12-30, in the talk on io.chat.slack
+([io-slack-v1](io/io-slack-v1.md) §12.10 and §12.11). Nothing of this section is built: the code
+today holds the July fan-out, described as it is in [SY.edge](nodes/sy-edge.md).
+
+### 18.1 What it is
+
+- **The problem.** Some providers call ONE address for everything of an app, whatever account the
+  event is for: Slack's Events API has one Request URL for an app, Meta has one callback URL for
+  an app. Fluxbee runs one IO node for each binding (an account, a number). So one address has to
+  reach several nodes.
+- **The door.** A shared door is a row of the edge that no node owns. A call that comes in is
+  handed, as one broadcast, to every node of that channel. Each node keeps what is its own (what
+  passes its own app's signature and concerns its own account) and drops the rest.
+- **One mechanism for every channel.** Slack first, WhatsApp next, Instagram or what comes after:
+  each is a declaration of its IO node, never a change of the edge.
+- **What it replaces.** The fan-out built for io.wapp in July: its greeting and its signature
+  header are Meta's words in the edge's code (against I7), SY.admin gives its family a wrong
+  default (FINDINGS A-364), and it has had no user since 0.1.178. It never ran with a real
+  provider nor across hives. Its code is not deleted: it becomes this.
+- **What stays as it is.** A row with one owner (§7): its authorization (I8), its token (§8), its
+  request path (§7.5).
+
+### 18.2 The decisions
+
+- **A provider's particulars are data declared on the IO's side; the edge reads them.** No table
+  of named providers in the edge. (The operator: *"El io tiene que resolver su problema"*.)
+- **They live in the node's contract,** beside the reach it already declares. The operator asks
+  for a channel's door once; SY.admin builds the row from the contract of a running node.
+- **One door for a channel in an installation:** "the Slack door". Every app of that channel
+  gives its provider the same address. A door for each app would narrow nothing: the pattern goes
+  by the nodes' names, and a name does not say its workspace.
+- **The edge checks no signature and holds no secret of a provider's app.** Each node checks, with
+  its own app's secret. The one thing the edge may hold is a greeting's token, as today.
+
+### 18.3 What an IO node declares
+
+In its contract, where it says it is called in. Slack's:
+
+```json
+"reach": {
+  "kind": "called_in",
+  "family": "io.slack.inbound.v1",
+  "door": {
+    "greeting": {
+      "method": "POST",
+      "in": "body",
+      "when": { "type": "url_verification" },
+      "give_back": "challenge"
+    },
+    "headers": ["x-slack-signature", "x-slack-request-timestamp"]
+  }
+}
+```
+
+Meta's (WhatsApp), the tested case that keeps what July built:
+
+```json
+"door": {
+  "greeting": {
+    "method": "GET",
+    "in": "query",
+    "when": { "hub.mode": "subscribe" },
+    "give_back": "hub.challenge",
+    "token": "hub.verify_token"
+  },
+  "headers": ["x-hub-signature-256"]
+}
+```
+
+- **`family`:** the message family of a call, as today. It comes from the contract alone, never
+  from a default (closes A-364).
+- **`greeting`:** the one call a provider makes to prove the address answers.
+  - `method`: its HTTP method.
+  - `in`: where its fields are read, `query` (the address's query) or `body` (the top level of a
+    JSON body).
+  - `when`: the fields that say "this call is the greeting"; each has to hold exactly that value.
+  - `give_back`: the field whose value is the answer.
+  - `token`, when the provider sends one: the field whose value has to equal the door's token.
+- **`headers`:** the request headers handed inward, by name, lower case. No other header goes in.
+- **Bounds, checked by SY.admin when it builds the row and by the edge when it takes it:** at most
+  4 fields in `when`, at most 8 headers, names of at most 64 characters, never `authorization`,
+  `cookie` or `host`.
+- A node with no `door` in its contract cannot be behind a shared door.
+
+### 18.4 The operator's act (SY.admin)
+
+- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone (through Archi).
+  `channel` is the node family's middle name: `slack` for the nodes named `IO.slack.*`.
+- **What SY.admin does:**
+  1. finds a running node of that channel and reads its contract (`CONFIG_GET`, as it already
+     does); with none running it refuses, saying so;
+  2. mints the door's key, the unguessable part of the address, or reads the one this channel
+     already has;
+  3. mints the greeting's token when the contract names one, and keeps it in SY.vault for the
+     edge, as today;
+  4. builds the row: the key, the family, the greeting, the headers, and the pattern `IO.<channel>.*`
+     in every hive;
+  5. opens it on the edge with `EDGE_OPEN_URL` (§7.6) and waits for its yes.
+- **The answer:** the address, the node and the runtime version the row was built from, and the
+  greeting's token, shown this once.
+- **Asking again** rebuilds the row from a running node's contract and keeps the address. Nothing
+  rebuilds a door by itself: a node's new version that declares a header more takes effect when
+  the operator asks again.
+- **Closing:** `unexternalize { channel, edge_node }`, the operator alone. The door's key and its
+  token are deleted with it.
+- **`list_externalized`** shows a door with its channel, its family, its headers and its pattern.
+- **What goes:** the parameters `fanout_family`, `verify_token` and the operator-typed key of
+  today's fan-out, and the family's default `user`.
+
+### 18.5 What the edge does with a call to a door
+
+1. **Capacity and lookup,** as for any row.
+2. **Method:** the greeting's method and `POST`; any other is refused (405).
+3. **Body:** read under the cap and the pace of any row (64 KiB).
+4. **The greeting.** A call is the greeting when its method is the declared one and every field of
+   `when` holds its value. Then:
+   - with a `token` declared, its value has to equal the door's token (compared in constant time),
+     else 403;
+   - the answer is 200, `text/plain`, with the value of `give_back` (at most 512 bytes; with none,
+     400).
+
+   It is the only call a door answers with content.
+5. **Any other call is handed inward** as one broadcast:
+   - `routing.dst`: broadcast; `meta.target`: the row's pattern;
+   - `meta.msg_type`: the row's family;
+   - `meta.context`: `{ method, path, query, headers }`, the headers being the declared ones that
+     came, by name;
+   - payload: `{ "raw_body_base64": … }`, the body exactly as it came.
+6. **The answer:** 200 with no body, at once; 503 when the edge could not hand the call to the
+   router, so the provider sends it again.
+
+A door's call carries no `meta.ich`: a door is no channel of identity, and its key is the secret
+part of the address, which stays in the edge and the vault. Neither the router nor the skeleton
+reads `meta.ich` on this path (read in the code, 2026-12-30).
+
+### 18.6 On the IO's side (the skeleton)
+
+Agreed in principle; its details are talked with the skeleton's part, before its code
+([io-skeleton-v1](io/io-skeleton-v1.md) row 11).
+
+- A door's call reaches a node's requests lane, and the node waits for no answer to give (the code
+  already tells a call sent to a family from one sent to the node alone).
+- The channel gets the body's exact bytes and the declared headers, so it can check its provider's
+  signature.
+- The node keeps a call that is its own and drops the rest without a word.
+- A node that is called in says `connected` once its login passed and identity holds its channel,
+  and says when the door's last call reached it.
+
+### 18.7 The model
+
+- **I7 holds again:** no provider's word in the edge's code.
+- **I8 unchanged** for a row with one owner; a door is the operator's act.
+- **I6:** the edge resolves nothing; a door's key is no `ICH`.
+- **I3:** the edge keeps the door's row in its route cache, as any row, and no secret on disk. The
+  door's key is also kept inside the mesh (SY.vault, written by SY.admin), so an edge that was
+  reimaged gets the same address when the operator asks again.
+- **I5:** the router is untouched. It already carries a broadcast by pattern, and already lets the
+  edge reach IO nodes with a message that is no system message.
+- **What protects a door:** the unguessable address; the edge's load limits and body cap; each
+  node's check of its provider's signature. A call that passes no node's check costs each node
+  one check.
+
+### 18.8 Out of it
+
+- A node's answer to a provider's call (a button that waits seconds for content).
+- The edge checking a signature.
+- Several families behind one door (one Meta app whose address serves WhatsApp and Instagram): to
+  read on Meta's pages when io.wapp opens.
+- A greeting whose answer has to be computed with the app's secret: no provider in view asks it.
+
+### 18.9 Validation, by stages
+
+1. **The crossing, on the code as it is, before any new code:** a broadcast from the edge on the
+   ingress reaching a node on a worker (through the motherbee) never ran. Tried first with a
+   throwaway receiver and today's fan-out, if the tools at hand can place one; else it is the
+   build's first live test.
+2. **The edge and SY.admin, in tests:** Slack's shape and Meta's shape as cases; the greeting's
+   refusals; the headers handed in; a body at the cap. By arithmetic a 64 KiB body is 87,384
+   bytes in base64, under the router's frame limit of 128 KiB; a test says it with the whole
+   message.
+3. **Live on 8.x with Slack,** with the Slack node's part: the door asked through Archi, the
+   address given to the test app, Slack's greeting answered, an event reaching two nodes and kept
+   by one.
+4. **To watch:** Slack turns an app's events off when more than 95% of its deliveries fail within
+   60 minutes, and a person has to turn them on again. A node sweeps for what it missed when it
+   comes back.
+
+### 18.10 New in this text, beyond the thirteen details agreed
+
+Put to the operator with this section:
+
+- the door is asked and closed by its channel's name (`externalize { channel, edge_node }`), and
+  today's fan-out parameters go;
+- the bounds of what a contract may declare (§18.3);
+- the door's key is kept in SY.vault, so the address survives a reimage of the edge;
+- closing a door deletes its key and its token from SY.vault (today's close leaves the token
+  there), so a door opened again has a new address;
+- a door's call carries no `meta.ich`;
+- the row is built from ONE running node, and the answer names it and its version;
+- the crossing tried first on the code as it is (§18.9, stage 1).

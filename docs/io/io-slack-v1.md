@@ -1825,4 +1825,8 @@ session's own record (the operator's messages and my answers), the node's code, 
   12. Written before any code: the shared door in the edge's spec, row 11 in the skeleton's doc, and Meta's shape
       as a tested case of the edge.
   13. Out of it: a node's answer to a call, the edge checking a signature, several families behind one door.
-  Waiting for their word.
+  **Agreed** (the operator: *"coincido"*), with the next step: the shared door written into the edge's spec
+  for their OK before any code.
+- **Written (17:57Z):** [edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18, with a pointer at row 11 of
+  the [skeleton's doc](io-skeleton-v1.md). Seven points of that text go beyond the thirteen details and are
+  listed in its §18.10. Waiting for their OK of the spec.
