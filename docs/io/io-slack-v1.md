@@ -2069,6 +2069,12 @@ nowhere else.
 - Not in it: group DMs and channels (stage 6), the authorization by itself (stage 5), the app removed from
   its workspace, Slack's own retries.
 
-**Not checked live yet, said as it is:** that Slack answers "no such conversation" to a member's token asked
-for a DM of another account (a read-only check before the node's code); a file uploaded as a member; Slack's
-verification of the door's address; events over HTTP through the door.
+**Checked live, read-only (2026-12-31 17:19Z, as two test members):** a member asked for a DM of another
+account gets `channel_not_found` from `conversations.info` and from `conversations.history` (seven of seven),
+and for its own DM the conversation with its other user; `auth.test` as a member carries the token's
+permissions in `x-oauth-scopes` (the definition's 16 and `identify`, which Slack adds); a member's list of
+DMs holds a DM for the members who joined, with Slack's notice in it, so a whole sweep's cost follows the
+workspace's size (FINDINGS A-573), and those notices are no message the node takes.
+
+**Not checked live yet, said as it is:** a file uploaded as a member; Slack's verification of the door's
+address; events over HTTP through the door.

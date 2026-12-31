@@ -1431,6 +1431,25 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-573 🔵 [io.chat.slack as a member, Slack's limits] pending, noted (found 2026-12-31 by read-only calls as two test members) — A member's list of DMs holds a DM for the members who joined, so a whole sweep's cost follows the workspace's size
+
+- **What:** `users.conversations` (`types=im`) as a member lists a DM for Slackbot, for its own notes and for
+  members nobody ever wrote with: when an account joins, Slack makes a DM between it and other members and writes
+  a notice in it (`joiner_notification`, `joiner_notification_for_inviter`). A new account listed 7 DMs minutes
+  after it joined (4 with a notice alone, 3 empty); an account 16 days old listed 8, one of them made when the new
+  account joined. The list's `updated` does not follow a DM's messages (older than the latest message in 8 of 8),
+  and no field of the list says a DM has something new.
+- **Effect:** the node's whole sweep (at a start, and every hour: stage 4's point 3, `docs/io/io-slack-v1.md`
+  §12.14) costs one history read for each DM listed, so its cost is the EDs times about the workspace's members,
+  not times the people who write to an ED. On the test workspace: 2 EDs, 8 DMs each. The notices never reach an
+  ED: the node takes a plain message, a file's, a thread's broadcast and `/me` alone (`event::message`).
+- **What it changes in what was said:** point 3's example (10 EDs with 50 DMs, 500 reads an hour) holds with "DMs
+  listed", which is about the workspace's members: 200 members and 10 EDs are the 2,000 reads an hour said as two
+  thirds of the app's allowance.
+- **Ways, none designed:** the hourly sweep over the DMs the node ever took or sent a message in, the whole list
+  at a start alone; or the edge numbering a door's calls (A-571), so a node sweeps when it sees a gap.
+- **Status:** noted; the gate measures a sweep's cost; told to the operator.
+
 ### A-572 🔵 [the solution package, SY.deploy, Cloud] pending, to confirm with Cloud's side (found 2026-12-31 in the talk of the Slack node's switch; read in the code) — A connection package's `reports_connection` says nothing once every channel reports its connection
 
 - **What:** a connection package says `reports_connection`, true or false (`src/solution_package.rs`),
