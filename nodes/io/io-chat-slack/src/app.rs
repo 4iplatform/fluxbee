@@ -1,90 +1,89 @@
-//! io.chat.slack's channel: an ED's own Slack app, reached by Socket Mode (docs/io/io-slack-v1.md
-//! §3, §7 stages 1 and 2). The node checks its tokens with `auth.test`, which also says who the app
-//! is in its workspace, opens a Socket Mode connection, acknowledges every envelope at once, and
-//! opens the next connection when Slack warns it will close this one. A person's message in a DM
-//! with the app is taken (`dm`), and the ED's answer goes in that DM; any other event is
-//! acknowledged and set aside, and counted in the status: channels and threads come with stage 3.
-//! The ED writes first in a DM the node opens, to a person by their address in Slack or, with
-//! none, to the member Slack answers for by their email (§10, `first`).
-//! An app uninstalled says so on the socket; an app deleted says nothing, so `auth.test` runs again
-//! every 15 minutes.
+//! io.chat.slack's channel: the ED as a member of a Slack workspace, behind the channel's shared
+//! door (docs/io/io-slack-v1.md §12.12, §12.14). One app serves the workspace; each ED of it is a
+//! member whose own Slack account authorized the app, and its node holds that account's token and
+//! the app's signing secret, both in the vault entry of the ED's connection. The node checks the
+//! token with `auth.test`, which says who the account is in its workspace and which permissions
+//! the token holds, and refuses one short of the definition's. Slack calls the door on SY.edge,
+//! which hands every call to every node of the channel: the node takes the ones the app's signing
+//! secret signed (`sign`) and drops the rest without a word. A person's message in a DM with the
+//! account is taken (`dm`), and the ED's answer goes in that DM; any other event is set aside and
+//! counted in the status: channels and threads come with stage 6. The ED writes first in a DM the
+//! node opens, to a person by their address in Slack or, with none, to the member Slack answers
+//! for by their email (§10, `first`). An authorization revoked and an account deactivated say
+//! nothing by the door, so `auth.test` runs again every 15 minutes.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
-use io_skeleton::serde_json::{json, Map, Value};
+use io_skeleton::serde_json::{self, json, Map, Value};
 use io_skeleton::{
-    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Listen, Opening, Outbound,
-    Sent, Writer,
+    async_trait, Channel, ChannelStatus, Config, Connection, Contract, DoorDeclaration,
+    DoorGreeting, GreetingIn, Listen, Opening, Outbound, Request, Sent, Writer,
 };
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
-use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::dm::{Dms, Job};
+use crate::dm::{self, Dms, Job};
 use crate::event::{self, Read};
 use crate::first;
 use crate::manifest;
-use crate::socket::{self, Frame, Socket};
-use crate::web::{self, Token, Trouble, Web, Whoami};
+use crate::sign;
+use crate::web::{self, Trouble, Web, Whoami};
 
-/// How often `auth.test` runs again: an app deleted sends nothing and leaves its socket silent, and
-/// its bot token answers `account_inactive` (stage 0).
+/// How often `auth.test` runs again: an authorization revoked and an account deactivated send
+/// nothing by the door, and the token then answers `token_revoked` or `account_inactive`.
 const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
-/// How often the node pings Slack on its connections.
-const PING_EVERY: Duration = Duration::from_secs(30);
-/// A connection that says nothing for this long, pings answered or not, is taken as lost.
-const SILENCE_MAX: Duration = Duration::from_secs(120);
-/// A connection's opening, past which it counts as failed.
-const OPEN_TIME: Duration = Duration::from_secs(30);
+/// How often the node notes that it listens, for what it reads when it starts again.
+const BEAT_EVERY: Duration = Duration::from_secs(30);
 
-/// The names of the tasks a run of `listen` keeps beside its connection.
+/// The names of the tasks a run of `listen` keeps beside the door's calls.
 const INTAKE: &str = "the worker that takes the messages";
 const WORDS: &str = "the reader of the windows' words";
 const SWEEP: &str = "the reading of the DMs";
 
-/// The node's channel: the app's two tokens, its DMs, and what it says of its connection.
+/// The node's channel: the credential of the ED's connection, its DMs, and what it says of
+/// itself.
 pub struct Slack {
-    bot_token: String,
-    app_token: String,
+    /// The token of the ED's own Slack account.
+    token: String,
+    /// The signing secret of the workspace's app: what tells Slack's calls from any other.
+    signing_secret: String,
     web: Web,
-    tls: Arc<rustls::ClientConfig>,
     dms: Arc<Dms>,
     state: Arc<Mutex<State>>,
 }
 
-/// What the status says of the connection (no Slack id: no status carries the address).
+/// What the status says of the node in Slack (no Slack id: no status carries the address).
 #[derive(Debug, Default)]
 struct State {
     /// The workspace's name, as `auth.test` gave it.
     workspace: Option<String>,
-    connected_at: Option<Instant>,
-    /// Connections that took over from one Slack closed.
-    renewals: u64,
-    /// The last `auth.test` that went well.
+    /// The last `auth.test` that went well: the login's, then one every 15 minutes.
     checked_at: Option<Instant>,
-    /// Events acknowledged and set aside: whatever is no person's message in a DM with the app.
+    /// Calls of Slack's set aside: whatever is no person's message in a DM with the account.
     events: u64,
 }
 
-/// A call or an opening on its way, awaited beside the connections.
+/// What `auth.test` gives: who the node is, and the permissions Slack says its token holds.
+type Login = Result<(Whoami, Option<String>), Trouble>;
+
+/// A call on its way, awaited beside the door's.
 type Pending<T> = Option<Pin<Box<dyn Future<Output = T> + Send>>>;
 
 /// What woke the loop.
 enum Event {
-    Current(Option<Result<Message, tungstenite::Error>>),
-    Next(Option<Result<Message, tungstenite::Error>>),
-    Opened(Result<Socket, Trouble>),
-    Checked(Result<Whoami, Trouble>),
+    /// A call of the door, or none: the skeleton stops this instance.
+    Call(Option<Request>),
+    Checked(Login),
     /// One of the run's tasks ended.
     Ended(Result<&'static str, JoinError>),
-    Ping,
+    Beat,
     Check,
 }
 
@@ -93,56 +92,65 @@ impl Channel for Slack {
     fn contract() -> Contract {
         Contract::new("slack", "slack")
             .secret("auth", "slack")
-            .dials_out()
+            .called_in(door())
             .finds_people_by(first::FINDS_BY)
     }
 
     async fn start(config: &Config, dir: &Path) -> Result<Self> {
-        // A token missing is refused in `listen`, where the node waits for a new credential.
-        let token = |field: &str| {
+        // A field missing is refused in `listen`, where the node waits for a new credential.
+        let field = |name: &str| {
             config
                 .secret("auth")
                 .ok()
-                .and_then(|secret| secret.text(field).ok())
+                .and_then(|secret| secret.text(name).ok())
                 .map(str::trim)
                 .unwrap_or_default()
                 .to_string()
         };
         let web = Web::new()?;
-        let bot_token = token("bot_token");
+        let token = field("user_token");
         Ok(Self {
-            app_token: token("app_token"),
-            tls: socket::tls().map_err(|error| anyhow!(error))?,
-            dms: Arc::new(Dms::new(web.clone(), bot_token.clone(), dir)),
-            bot_token,
+            signing_secret: field("signing_secret"),
+            dms: Arc::new(Dms::new(web.clone(), token.clone(), dir)),
+            token,
             web,
             state: Arc::new(Mutex::new(State::default())),
         })
     }
 
-    /// Learned once connected: the app's bot user in its workspace (`Listen::address`).
+    /// Learned once logged in: the ED's account in its workspace (`Listen::address`).
     fn address(&self) -> Option<String> {
         None
     }
 
-    fn setup(_config: &Config, person: Option<&str>) -> Option<Map<String, Value>> {
-        Some(manifest::setup(person))
+    /// The same for every ED of a workspace: the app is the workspace's.
+    fn setup(_config: &Config, _person: Option<&str>) -> Option<Map<String, Value>> {
+        Some(manifest::setup())
     }
 
     async fn listen(&self, io: Listen) -> Result<()> {
         io.connection(Connection::Connecting);
-        for (token, value) in [(Token::Bot, &self.bot_token), (Token::App, &self.app_token)] {
-            if let Err(why) = web::shape(token, value) {
-                return Err(refuse(&io, why));
-            }
+        let shapes =
+            web::token_shape(&self.token).and_then(|()| sign::secret_shape(&self.signing_secret));
+        if let Err(why) = shapes {
+            return Err(refuse(&io, why));
         }
-        let me = self
+        let (me, held) = self
             .web
-            .auth_test(&self.bot_token)
+            .auth_test(&self.token)
             .await
             .map_err(|trouble| stop(&io, trouble))?;
+        // Before the node tells its address: a token short of the definition's is not the ED's
+        // channel yet.
+        if let Some(why) = short(held.as_deref()) {
+            return Err(refuse(&io, why));
+        }
         io.address(&me.address());
-        lock(&self.state).workspace = Some(me.team.clone());
+        {
+            let mut state = lock(&self.state);
+            state.workspace = Some(me.team.clone());
+            state.checked_at = Some(Instant::now());
+        }
         // The run's tasks end with it: dropped, the set stops them.
         let (queue, jobs) = mpsc::unbounded_channel();
         let run = self.dms.run(io.clone(), me.clone(), queue.clone());
@@ -157,118 +165,34 @@ impl Channel for Slack {
             dms.words(shared).await;
             WORDS
         });
-        let mut connected = false;
-        let mut current = self.opening().await.map_err(|trouble| stop(&io, trouble))?;
-        let mut next: Option<Socket> = None;
-        let mut opening: Pending<Result<Socket, Trouble>> = None;
-        let mut checking: Pending<Result<Whoami, Trouble>> = None;
-        let mut heard = Instant::now();
+        // The member's login passed. The skeleton says `connected` once identity holds the node's
+        // channel and the channel's door is open.
+        io.connection(Connection::Connected);
+        tracing::info!(workspace = %me.team, "logged in to Slack as a member of its workspace");
+        self.dms.heard();
+        // Once in a run: what came while the node was not there is read.
+        let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
+        tasks.spawn(async move {
+            dms.sweep(shared).await;
+            SWEEP
+        });
+        let mut checking: Pending<Login> = None;
         let start = tokio::time::Instant::now();
-        let mut ping = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
-        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut beat = tokio::time::interval_at(start + BEAT_EVERY, BEAT_EVERY);
+        beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut check = tokio::time::interval_at(start + CHECK_EVERY, CHECK_EVERY);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let event = tokio::select! {
-                frame = current.next() => Event::Current(frame),
-                frame = next_frame(&mut next) => Event::Next(frame),
-                opened = finish(&mut opening) => Event::Opened(opened),
+                call = io.request() => Event::Call(call),
                 checked = finish(&mut checking) => Event::Checked(checked),
                 Some(ended) = tasks.join_next() => Event::Ended(ended),
-                _ = ping.tick() => Event::Ping,
+                _ = beat.tick() => Event::Beat,
                 _ = check.tick() => Event::Check,
             };
             match event {
-                Event::Current(Some(Ok(message))) if !matches!(message, Message::Close(_)) => {
-                    heard = Instant::now();
-                    let Message::Text(text) = message else {
-                        continue;
-                    };
-                    match socket::read(&text) {
-                        Frame::Hello => {
-                            io.connection(Connection::Connected);
-                            lock(&self.state).connected_at = Some(Instant::now());
-                            tracing::info!(workspace = %me.team, "connected to Slack by Socket Mode");
-                            self.dms.heard();
-                            // Once in a run: what came while the node was not there is read.
-                            if !connected {
-                                connected = true;
-                                let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
-                                tasks.spawn(async move {
-                                    dms.sweep(shared).await;
-                                    SWEEP
-                                });
-                            }
-                        }
-                        Frame::Disconnect(reason) if reason == "link_disabled" => {
-                            return Err(refuse(
-                                &io,
-                                "Slack closed the connection for good: Socket Mode was turned off \
-                                 in the app's settings; turn it on again, then save the credential \
-                                 again"
-                                    .to_string(),
-                            ));
-                        }
-                        Frame::Disconnect(reason) => {
-                            if next.is_none() && opening.is_none() {
-                                tracing::info!(reason = %reason,
-                                    "Slack closes this connection soon: the next one opens");
-                                opening = Some(self.opening());
-                            }
-                        }
-                        Frame::Envelope { id, kind, payload } => {
-                            self.envelope(&io, &mut current, &queue, &id, &kind, &payload, &me)
-                                .await?;
-                        }
-                        Frame::Other => {}
-                    }
-                }
-                // Closed: the next connection takes over, or listen ends and starts again.
-                Event::Current(_) => {
-                    let renewed = match (next.take(), opening.take()) {
-                        (Some(socket), _) => socket,
-                        (None, Some(opened)) => {
-                            opened.await.map_err(|trouble| stop(&io, trouble))?
-                        }
-                        (None, None) => {
-                            let why = "Slack closed the Socket Mode connection".to_string();
-                            io.connection(Connection::Unreachable(why.clone()));
-                            bail!(why);
-                        }
-                    };
-                    current = renewed;
-                    heard = Instant::now();
-                    lock(&self.state).renewals += 1;
-                    tracing::info!("the next Socket Mode connection took over");
-                }
-                Event::Next(Some(Ok(message))) if !matches!(message, Message::Close(_)) => {
-                    let Message::Text(text) = message else {
-                        continue;
-                    };
-                    match socket::read(&text) {
-                        Frame::Envelope { id, kind, payload } => {
-                            if let Some(socket) = next.as_mut() {
-                                self.envelope(&io, socket, &queue, &id, &kind, &payload, &me)
-                                    .await?;
-                            }
-                        }
-                        Frame::Hello => tracing::debug!("the next Socket Mode connection is open"),
-                        Frame::Disconnect(_) | Frame::Other => {}
-                    }
-                }
-                Event::Next(_) => {
-                    next = None;
-                    tracing::warn!("the next Socket Mode connection closed before it took over");
-                }
-                Event::Opened(opened) => {
-                    opening = None;
-                    match opened {
-                        Ok(socket) => next = Some(socket),
-                        Err(Trouble::Refused(why)) => return Err(refuse(&io, why)),
-                        Err(other) => tracing::warn!(error = %other.why(),
-                            "the next Socket Mode connection did not open: listen starts again when this one closes"),
-                    }
-                }
+                Event::Call(Some(call)) => self.call(&io, call, &queue, &me)?,
+                Event::Call(None) => return Ok(()),
                 Event::Checked(checked) => {
                     checking = None;
                     match checked {
@@ -277,7 +201,7 @@ impl Channel for Slack {
                         }
                         Err(Trouble::Refused(why)) => return Err(refuse(&io, why)),
                         Err(other) => tracing::warn!(error = %other.why(),
-                            "auth.test did not answer: the connection goes on, and it is asked again later"),
+                            "auth.test did not answer: the node goes on, and it is asked again later"),
                     }
                 }
                 // The reading of the DMs ends when each was asked for; the two others go on for
@@ -291,29 +215,12 @@ impl Channel for Slack {
                     io.connection(Connection::Unreachable(why.clone()));
                     bail!(why);
                 }
-                Event::Ping => {
-                    if heard.elapsed() > SILENCE_MAX {
-                        let why = format!(
-                            "Slack said nothing on the Socket Mode connection for {} s: it is taken as lost",
-                            SILENCE_MAX.as_secs()
-                        );
-                        io.connection(Connection::Unreachable(why.clone()));
-                        bail!(why);
-                    }
-                    for socket in std::iter::once(&mut current).chain(next.as_mut()) {
-                        if let Err(error) = socket.send(Message::Ping(Vec::new())).await {
-                            tracing::debug!(error = %error, "a ping did not go");
-                        }
-                    }
-                    if connected {
-                        self.dms.heard();
-                    }
-                }
+                Event::Beat => self.dms.heard(),
                 Event::Check => {
                     if checking.is_none() {
                         let web = self.web.clone();
-                        let bot_token = self.bot_token.clone();
-                        checking = Some(Box::pin(async move { web.auth_test(&bot_token).await }));
+                        let token = self.token.clone();
+                        checking = Some(Box::pin(async move { web.auth_test(&token).await }));
                     }
                 }
             }
@@ -335,19 +242,15 @@ impl Channel for Slack {
     fn status(&self) -> ChannelStatus {
         let state = lock(&self.state);
         let now = Instant::now();
-        let ms_ago = |at: Instant| now.saturating_duration_since(at).as_millis() as u64;
         let mut data = Map::new();
         if let Some(workspace) = &state.workspace {
             data.insert("workspace".to_string(), json!(workspace));
         }
         data.insert(
-            "connected_ms_ago".to_string(),
-            json!(state.connected_at.map(ms_ago)),
-        );
-        data.insert("renewals".to_string(), json!(state.renewals));
-        data.insert(
             "checked_ms_ago".to_string(),
-            json!(state.checked_at.map(ms_ago)),
+            json!(state
+                .checked_at
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64)),
         );
         data.insert("events_set_aside".to_string(), json!(state.events));
         let problem = self.dms.status(&mut data);
@@ -356,48 +259,22 @@ impl Channel for Slack {
 }
 
 impl Slack {
-    /// A new Socket Mode connection: its address from Slack, then the connection.
-    fn opening(&self) -> Pin<Box<dyn Future<Output = Result<Socket, Trouble>> + Send>> {
-        let web = self.web.clone();
-        let app_token = self.app_token.clone();
-        let tls = Arc::clone(&self.tls);
-        Box::pin(async move {
-            let url = web.open_connection(&app_token).await?;
-            match tokio::time::timeout(OPEN_TIME, socket::open(&url, tls)).await {
-                Ok(opened) => opened.map_err(Trouble::Unreachable),
-                Err(_) => Err(Trouble::Unreachable(format!(
-                    "the Socket Mode connection did not open in {} s",
-                    OPEN_TIME.as_secs()
-                ))),
-            }
-        })
-    }
-
-    /// An envelope, acknowledged at once on the connection it came by. One that says the app was
-    /// uninstalled ends `listen` until a new credential comes. A person's message in a DM with the
-    /// app goes to the worker that takes the messages; anything else is set aside.
-    async fn envelope(
+    /// A call of the door. One the app's signing secret did not sign is dropped without a word:
+    /// every node of the channel gets every call, another workspace's app's too. Slack's is
+    /// counted as passed; a person's message in a DM with the account goes to the worker that
+    /// takes the messages, and anything else is set aside.
+    fn call(
         &self,
         io: &Listen,
-        socket: &mut Socket,
+        mut call: Request,
         queue: &UnboundedSender<Job>,
-        id: &str,
-        kind: &str,
-        payload: &Value,
         me: &Whoami,
     ) -> Result<()> {
-        if let Err(error) = socket.send(socket::ack(id)).await {
-            tracing::warn!(error = %error, "an envelope's acknowledgement did not go: Slack sends it again");
+        if sign::check(&self.signing_secret, &call.headers, &call.body, dm::now()).is_err() {
+            return Ok(());
         }
-        if gone(payload, &me.user_id) {
-            return Err(refuse(
-                io,
-                "the app was uninstalled from its workspace: install it again and give its new \
-                 bot token"
-                    .to_string(),
-            ));
-        }
-        match event::event(&payload["event"], &me.user_id) {
+        call.passed();
+        match brings(&call.body, &me.user_id) {
             Read::Piece(piece) => {
                 if queue.send(Job::Event(piece)).is_err() {
                     let why = format!("{INTAKE} is gone");
@@ -407,37 +284,63 @@ impl Slack {
             }
             Read::Not(why) => {
                 lock(&self.state).events += 1;
-                tracing::debug!(kind = %kind, why = %why,
-                    event = %payload["event"]["type"].as_str().unwrap_or_default(),
-                    "an event set aside");
+                tracing::debug!(why = %why, "a call of Slack's set aside");
             }
         }
         Ok(())
     }
 }
 
-/// Whether an event says the app is gone from its workspace: `app_uninstalled`, or
-/// `tokens_revoked` naming its bot user (both come on an uninstall, stage 0).
-fn gone(payload: &Value, bot_user: &str) -> bool {
-    let event = &payload["event"];
-    match event["type"].as_str() {
-        Some("app_uninstalled") => true,
-        Some("tokens_revoked") => event["tokens"]["bot"]
-            .as_array()
-            .is_some_and(|bots| bots.iter().any(|bot| bot == bot_user)),
-        _ => false,
+/// The channel's door, as Slack calls it (docs/edge-ingress-spec-v6.md §18): the greeting Slack
+/// makes when the address is saved in the app, which SY.edge answers, and the two headers a node
+/// checks a call's signature with. Slack's greeting carries no token to compare.
+fn door() -> DoorDeclaration {
+    DoorDeclaration {
+        greeting: DoorGreeting {
+            method: "POST".to_string(),
+            place: GreetingIn::Body,
+            when: BTreeMap::from([("type".to_string(), "url_verification".to_string())]),
+            give_back: "challenge".to_string(),
+            token: None,
+        },
+        headers: vec![sign::SIGNATURE.to_string(), sign::TIMESTAMP.to_string()],
     }
 }
 
-/// The next frame of the next connection, when there is one.
-async fn next_frame(socket: &mut Option<Socket>) -> Option<Result<Message, tungstenite::Error>> {
-    match socket.as_mut() {
-        Some(socket) => socket.next().await,
-        None => std::future::pending().await,
+/// What a call of Slack's brings: a person's message in a DM with the account, or why it is none
+/// the node takes. `own_user` is the node's own account.
+fn brings(body: &[u8], own_user: &str) -> Read {
+    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+        return Read::Not("its body is no JSON");
+    };
+    match body["type"].as_str() {
+        Some("event_callback") => event::event(&body["event"], own_user),
+        _ => Read::Not("no event"),
     }
 }
 
-/// What a call or an opening on its way gives, when there is one.
+/// Why a token is refused for its permissions, when it lacks one of the definition's. Slack says
+/// what a token holds in its answer to `auth.test` (`held`). An answer that does not say it
+/// refuses nothing: a permission missing is then said by the first call that needs it.
+fn short(held: Option<&str>) -> Option<String> {
+    let Some(held) = held else {
+        tracing::warn!(
+            "Slack did not say which permissions the member's token holds: they are not checked"
+        );
+        return None;
+    };
+    let missing = manifest::missing(held);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the member's token lacks permissions of the app's definition ({}): authorize the \
+             app again from the ED's Slack account, with the definition's permissions, and give \
+             the token Slack gives it",
+            missing.join(", ")
+        )
+    })
+}
+
+/// What a call on its way gives, when there is one.
 async fn finish<T>(pending: &mut Pending<T>) -> T {
     match pending.as_mut() {
         Some(future) => future.await,
@@ -445,8 +348,9 @@ async fn finish<T>(pending: &mut Pending<T>) -> T {
     }
 }
 
-/// Slack refused the app's tokens: the status says why, and the skeleton waits for a new credential
-/// (or the node's config given again) before it starts `listen` again.
+/// The node's credential is refused, by its shape or by Slack: the status says why, and the
+/// skeleton waits for a new credential (or the node's config given again) before it starts
+/// `listen` again.
 fn refuse(io: &Listen, why: String) -> Error {
     io.connection(Connection::AuthFailed(why.clone()));
     anyhow!(why)
@@ -471,20 +375,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
-    use io_skeleton::{Reply, Secret};
+    use io_skeleton::{Reach, Reply, Secret};
 
-    fn config(tokens: Value) -> Config {
+    fn config(credential: Value) -> Config {
         let mut secrets = BTreeMap::new();
-        if let Value::Object(value) = tokens {
+        if let Value::Object(value) = credential {
             secrets.insert("auth".to_string(), Secret::new(value));
         }
         Config::new(Map::new(), secrets)
     }
 
+    /// A member's credential, of made-up values.
+    fn credential() -> Value {
+        json!({"user_token": "xoxp-1", "signing_secret": "0123456789abcdef0123456789abcdef"})
+    }
+
     #[test]
-    fn the_contract_is_slacks_with_one_credential_and_dials_out() {
+    fn the_contract_is_slacks_with_one_credential_and_is_called_in() {
         let contract = Slack::contract();
         assert!(contract.problems().is_empty(), "{:?}", contract.problems());
         assert_eq!(contract.channel(), "slack");
@@ -498,60 +406,121 @@ mod tests {
             Some("email"),
             "a member the node has no address of is found by their email"
         );
+        let Reach::CalledIn { family, door } = contract.reach() else {
+            panic!("Slack calls the channel's door: {:?}", contract.reach());
+        };
+        assert_eq!(family, "io.slack.inbound.v1");
+        // Slack's greeting when the door's address is saved in the app, answered by SY.edge.
+        assert_eq!(door.greeting.method, "POST");
+        assert_eq!(door.greeting.place, GreetingIn::Body);
+        assert_eq!(
+            door.greeting.when.get("type").map(String::as_str),
+            Some("url_verification")
+        );
+        assert_eq!(door.greeting.give_back, "challenge");
+        assert_eq!(door.greeting.token, None);
+        // The two headers the signature is checked with, and no other.
+        assert_eq!(
+            door.headers,
+            ["x-slack-signature", "x-slack-request-timestamp"]
+        );
     }
 
     #[test]
-    fn an_uninstall_is_told_by_either_of_its_events() {
-        assert!(gone(&json!({"event": {"type": "app_uninstalled"}}), "U1"));
-        assert!(gone(
-            &json!({"event": {"type": "tokens_revoked", "tokens": {"bot": ["U1"]}}}),
-            "U1"
-        ));
-        assert!(!gone(
-            &json!({"event": {"type": "tokens_revoked", "tokens": {"oauth": ["U1"], "bot": ["U2"]}}}),
-            "U1"
-        ));
-        assert!(!gone(&json!({"event": {"type": "message"}}), "U1"));
-    }
-
-    #[test]
-    fn the_setup_is_asked_with_the_eds_name() {
+    fn the_setup_is_the_workspaces_app_whoever_the_ed_is() {
         let setup = Slack::setup(&config(Value::Null), Some("Laura")).expect("a setup");
-        assert_eq!(setup["manifest"]["display_information"]["name"], "Laura");
+        assert_eq!(
+            setup["manifest"]["display_information"]["name"],
+            "Digital Executives"
+        );
         assert!(setup["steps"].is_array());
+        assert_eq!(Slack::setup(&config(Value::Null), None), Some(setup));
+    }
+
+    #[test]
+    fn a_call_brings_a_persons_message_in_a_dm_and_sets_the_rest_aside() {
+        let call = |body: Value| brings(body.to_string().as_bytes(), "U1");
+        let message = json!({"type": "message", "channel_type": "im", "channel": "D1",
+                             "user": "U2", "text": "hola", "ts": "1767225600.000100"});
+        match call(json!({"type": "event_callback", "event": message.clone()})) {
+            Read::Piece(piece) => {
+                assert_eq!(piece.channel, "D1");
+                assert_eq!(piece.user, "U2");
+                assert_eq!(piece.text, "hola");
+            }
+            other => panic!("a person's message in a DM: {other:?}"),
+        }
+        // The node's own post comes by the door too, as every message of its DMs does.
+        let mut own = message.clone();
+        own["user"] = json!("U1");
+        assert_eq!(
+            call(json!({"type": "event_callback", "event": own})),
+            Read::Not("its own")
+        );
+        // A channel's message: stage 6's.
+        let mut channel = message.clone();
+        channel["channel_type"] = json!("channel");
+        assert_eq!(
+            call(json!({"type": "event_callback", "event": channel})),
+            Read::Not("not in a DM")
+        );
+        // Slack's greeting is SY.edge's to answer; whatever else is no event is not the node's.
+        assert_eq!(
+            call(json!({"type": "url_verification", "challenge": "c"})),
+            Read::Not("no event")
+        );
+        assert_eq!(
+            brings(b"token=1&x=2", "U1"),
+            Read::Not("its body is no JSON")
+        );
+    }
+
+    #[test]
+    fn a_token_short_of_the_definitions_permissions_is_refused_by_what_it_lacks() {
+        let whole = manifest::scopes().join(",");
+        assert_eq!(short(Some(whole.as_str())), None);
+        let lacking: Vec<String> = manifest::scopes()
+            .into_iter()
+            .filter(|scope| scope != "im:history")
+            .collect();
+        let why = short(Some(lacking.join(",").as_str())).expect("short of one");
+        assert!(
+            why.contains("(im:history)") && why.contains("authorize the app again"),
+            "{why}"
+        );
+        // An answer that says nothing of the token's permissions refuses nothing.
+        assert_eq!(short(None), None);
     }
 
     #[tokio::test]
-    async fn a_fresh_instance_names_no_address_and_says_its_connection_in_the_status() {
+    async fn a_fresh_instance_names_no_address_and_says_itself_in_the_status() {
         let dir = crate::store::tests::dir("app-fresh");
         let slack = Slack::start(
-            &config(json!({"bot_token": " xoxb-1 ", "app_token": "xapp-1"})),
+            &config(json!({"user_token": " xoxp-1 ", "signing_secret": " 0123abcd\n"})),
             &dir,
         )
         .await;
         // A machine with no root certificates cannot start one: nothing to say here then.
         let Ok(slack) = slack else { return };
-        assert_eq!(slack.bot_token, "xoxb-1", "a token is trimmed");
-        assert_eq!(slack.address(), None, "learned once connected");
+        assert_eq!(slack.token, "xoxp-1", "a token is trimmed");
+        assert_eq!(slack.signing_secret, "0123abcd", "and the signing secret");
+        assert_eq!(slack.address(), None, "learned once logged in");
         let status = slack.status();
         assert_eq!(status.problem, None, "its store opened in its directory");
         let status = status.data;
-        assert_eq!(status["renewals"], 0);
         assert_eq!(status["events_set_aside"], 0);
         assert_eq!(status["conversations"], 0);
         assert_eq!(status["read_again"], 0);
-        assert!(status["connected_ms_ago"].is_null());
+        assert!(status["checked_ms_ago"].is_null());
         assert!(status.get("workspace").is_none());
+        // Nothing of the socket the node had before.
+        assert!(status.get("renewals").is_none() && status.get("connected_ms_ago").is_none());
     }
 
     #[tokio::test]
     async fn an_answer_that_is_no_dms_or_says_nothing_is_not_sent() {
         let dir = crate::store::tests::dir("app-send");
-        let slack = Slack::start(
-            &config(json!({"bot_token": "xoxb-1", "app_token": "xapp-1"})),
-            &dir,
-        )
-        .await;
+        let slack = Slack::start(&config(credential()), &dir).await;
         let Ok(slack) = slack else { return };
         let out = |kind: &str, text: &str| Outbound {
             text: text.to_string(),
@@ -583,11 +552,7 @@ mod tests {
     #[tokio::test]
     async fn an_instance_that_never_listened_opens_no_dm_and_finds_nobody() {
         let dir = crate::store::tests::dir("app-first");
-        let slack = Slack::start(
-            &config(json!({"bot_token": "xoxb-1", "app_token": "xapp-1"})),
-            &dir,
-        )
-        .await;
+        let slack = Slack::start(&config(credential()), &dir).await;
         let Ok(slack) = slack else { return };
         // Both are refused before anything is asked of Slack.
         let why = slack.open("T0123/U1").await.expect_err("not yet");
@@ -600,10 +565,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_token_starts_and_is_refused_when_it_listens() {
+    async fn a_missing_field_starts_and_is_refused_when_it_listens() {
         let dir = crate::store::tests::dir("app-token");
-        let slack = Slack::start(&config(json!({"bot_token": "xoxb-1"})), &dir).await;
+        let slack = Slack::start(&config(json!({"user_token": "xoxp-1"})), &dir).await;
         let Ok(slack) = slack else { return };
-        assert_eq!(slack.app_token, "", "refused in listen, not at start");
+        assert_eq!(slack.signing_secret, "", "refused in listen, not at start");
+        // What `listen` says of it before anything is asked of Slack.
+        let why = web::token_shape(&slack.token)
+            .and_then(|()| sign::secret_shape(&slack.signing_secret))
+            .expect_err("no signing secret");
+        assert!(why.contains("holds no signing_secret"), "{why}");
     }
 }

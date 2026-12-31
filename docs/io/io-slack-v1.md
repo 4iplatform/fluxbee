@@ -1659,7 +1659,7 @@ session's own record (the operator's messages and my answers), the node's code, 
     which SY.deploy reads for that ED's connection ([io-skeleton-v1](io-skeleton-v1.md) §1, "One node per binding",
     and its status);
   - the connection package launches one node for each ED, `IO.slack.<short id>`, with the ED's conscious as
-    `io.dst_node` (packaging/solutions/chat-slack/1.json);
+    `io.dst_node` (packaging/solutions/chat-slack/2.json);
   - SY.edge's fan-out row broadcasts a call's raw body to an IO family (`fanout_family`, src/bin/sy_edge.rs, built
     for WhatsApp); the skeleton has a lane for a call from SY.edge that never ran live. **Corrected the same day:**
     that lane already takes a family's broadcast, with no reply (`request_of`, nodes/io/skeleton/src/runtime.rs:

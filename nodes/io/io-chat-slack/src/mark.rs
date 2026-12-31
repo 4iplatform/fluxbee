@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn a_message_left_alone_moves_the_mark_only_with_nothing_owed_before_it() {
         let mut dm = Progress::default();
-        // The app's own post, with nothing owed: the mark passes it.
+        // The node's own post, with nothing owed: the mark passes it.
         dm.settle(&ts(5));
         assert_eq!(dm.mark(), Some(&ts(5)));
         dm.owe(&ts(6));

@@ -17704,7 +17704,7 @@ fn build_admin_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
 /// the types the product's own nodes read, each with what reads it and the value it expects.
 static VAULT_RESOURCE_TYPES_NOTE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), and imap (one of the SDK's types, value {{password}}: the mailbox's password for IMAP and SMTP, an ED's email connection's credential, which Fluxbee Cloud writes under the key the connection's order names), and slack (one of the SDK's types, value {{bot_token, app_token}}: an ED's Slack app's two tokens, the credential of its Slack connection, which Fluxbee Cloud writes under the key the connection's order names). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
+        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), and imap (one of the SDK's types, value {{password}}: the mailbox's password for IMAP and SMTP, an ED's email connection's credential, which Fluxbee Cloud writes under the key the connection's order names), and slack (one of the SDK's types, value {{user_token, signing_secret}}: the token of an ED's own Slack account and the signing secret of its workspace's app, the credential of its Slack connection, which Fluxbee Cloud writes under the key the connection's order names). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
         fluxbee_sdk::ResourceType::known_wire_values().join(", ")
     )
 });
@@ -19244,7 +19244,7 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "value",
                 "object",
-                "Secret JSON value. This field is secret-sensitive and redacted in previews/logs. Shape depends on the resource_type: openai → {\"api_key\":\"sk-…\"}; postgres → {\"postgres_url\":\"postgresql://user:pass@host:port\"} (credentials + host only, NO dbname); slack → {\"app_token\":\"xapp-…\",\"bot_token\":\"xoxb-…\"}; imap → {\"password\":\"…\"}, the mailbox's password for IMAP and SMTP.",
+                "Secret JSON value. This field is secret-sensitive and redacted in previews/logs. Shape depends on the resource_type: openai → {\"api_key\":\"sk-…\"}; postgres → {\"postgres_url\":\"postgresql://user:pass@host:port\"} (credentials + host only, NO dbname); slack → {\"signing_secret\":\"…\",\"user_token\":\"xoxp-…\"}; imap → {\"password\":\"…\"}, the mailbox's password for IMAP and SMTP.",
             ),
             admin_action_body_field(
                 "metadata",
@@ -19257,7 +19257,7 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "value",
                 "object",
-                "New secret JSON value. This field is secret-sensitive and redacted in previews/logs. Same shape rules as vault_put for the chosen resource_type (openai → api_key; postgres → postgres_url credentials+host only, no dbname; slack → app_token+bot_token).",
+                "New secret JSON value. This field is secret-sensitive and redacted in previews/logs. Same shape rules as vault_put for the chosen resource_type (openai → api_key; postgres → postgres_url credentials+host only, no dbname; slack → signing_secret+user_token).",
             ),
         ],
         "set_ilk_tenant" => vec![admin_action_body_field(

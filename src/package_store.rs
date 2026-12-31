@@ -1142,7 +1142,7 @@ mod tests {
         assert_eq!(offered, files);
         assert_eq!(
             offered,
-            ["chat-slack/1.json", "email-imap/2.json", "plain-ed/7.json"]
+            ["chat-slack/2.json", "email-imap/2.json", "plain-ed/7.json"]
         );
     }
 

@@ -1,11 +1,11 @@
-//! Slack's Web API, as much as the node calls (docs/io/io-slack-v1.md §3, §9): `auth.test` with the
-//! bot's token, who the app is in its workspace; `apps.connections.open` with the app-level token,
-//! the address of a new Socket Mode connection; and, with the bot's token, a DM's messages: who a
-//! user is (`users.info`), the app's DMs (`users.conversations`), what a DM holds after a message
-//! (`conversations.history`), a message posted (`chat.postMessage`), and the `eyes` reaction put on
-//! and taken off. And, for the ED to write first (§10): who has an email in the workspace
+//! Slack's Web API, as much as the node calls (docs/io/io-slack-v1.md §9, §12.14), all of it with
+//! the token of the ED's own Slack account, a member of its workspace: `auth.test`, who the node
+//! is in its workspace and which permissions its token holds; and a DM's messages: who a user is
+//! (`users.info`), the account's DMs (`users.conversations`), what a DM holds after a message
+//! (`conversations.history`), a message posted (`chat.postMessage`), and the `eyes` reaction put
+//! on and taken off. And, for the ED to write first (§10): who has an email in the workspace
 //! (`users.lookupByEmail`) and the DM with a user (`conversations.open`). And a file's bytes
-//! (§11): read from where Slack keeps them, with the bot's token, and what Slack says of a file
+//! (§11): read from where Slack keeps them, with the token, and what Slack says of a file
 //! (`files.info`); and written in Slack's three steps: the address its bytes go to
 //! (`files.getUploadURLExternal`), the bytes, and the share with its text
 //! (`files.completeUploadExternal`).
@@ -36,8 +36,8 @@ const UPLOAD: &str = "the upload of a file's bytes";
 /// (`users.lookupByEmail`).
 const NOBODY: &str = "users_not_found";
 
-/// Slack's errors that refuse a token. Only a person mends them (a new token, the app installed or
-/// made again), so the node waits for a new credential (docs/io/io-skeleton-v1.md row 5).
+/// Slack's errors that refuse a token. Only a person mends them (the app authorized again from the
+/// account, a new token), so the node waits for a new credential (docs/io/io-skeleton-v1.md row 5).
 const REFUSED: &[&str] = &[
     "not_authed",
     "invalid_auth",
@@ -52,74 +52,47 @@ const REFUSED: &[&str] = &[
     "org_login_required",
 ];
 
-/// The two tokens of the app's credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Token {
-    /// The bot's (`xoxb-`), for the Web API.
-    Bot,
-    /// The app-level token (`xapp-`), for Socket Mode.
-    App,
-}
+/// How a member's token begins: the one Slack gives an account that authorized the app.
+const MEMBERS: &str = "xoxp-";
+/// The header of an answer in which Slack says the permissions the call's token holds.
+const HELD: &str = "x-oauth-scopes";
 
-impl Token {
-    fn name(self) -> &'static str {
-        match self {
-            Token::Bot => "bot token",
-            Token::App => "app-level token",
-        }
-    }
-
-    fn prefix(self) -> &'static str {
-        match self {
-            Token::Bot => "xoxb-",
-            Token::App => "xapp-",
-        }
-    }
-}
-
-/// Whether `value` is of `token`'s kind by its prefix. Two tokens given the other way round are
-/// said so (it happened in stage 0).
-pub fn shape(token: Token, value: &str) -> Result<(), String> {
-    let other = match token {
-        Token::Bot => Token::App,
-        Token::App => Token::Bot,
-    };
+/// Whether `value` is a member's token by how it begins. A token of another kind is said so, by
+/// its kind and never by its value.
+pub fn token_shape(value: &str) -> Result<(), String> {
     if value.is_empty() {
-        return Err(format!(
-            "the credential holds no {}: give the app's two tokens",
-            token.name()
-        ));
+        return Err(
+            "the credential holds no user_token: give the token of the ED's own Slack account"
+                .to_string(),
+        );
     }
-    if value.starts_with(token.prefix()) {
+    if value.starts_with(MEMBERS) {
         return Ok(());
     }
-    if value.starts_with(other.prefix()) {
-        return Err(format!(
-            "the {} is an {} ({}...): the two were given the other way round",
-            token.name(),
-            other.name(),
-            other.prefix()
-        ));
-    }
-    Err(format!(
-        "the {} does not begin with {}: it is not one",
-        token.name(),
-        token.prefix()
-    ))
+    let other = [("xoxb-", "a bot's token"), ("xapp-", "an app-level token")]
+        .into_iter()
+        .find(|(begins, _)| value.starts_with(begins));
+    Err(match other {
+        Some((begins, kind)) => format!(
+            "the user_token is {kind} ({begins}...): the node works as a member of its workspace \
+             and takes the token of the ED's own Slack account ({MEMBERS}...)"
+        ),
+        None => format!("the user_token does not begin with {MEMBERS}: it is not one"),
+    })
 }
 
-/// Who the app is in its workspace, as `auth.test` says it.
+/// Who the node is in its workspace, as `auth.test` says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Whoami {
     pub team_id: String,
     /// The workspace's name.
     pub team: String,
-    /// The app's bot user.
+    /// The ED's own account, a member of the workspace.
     pub user_id: String,
 }
 
 impl Whoami {
-    /// The node's address in Slack: its workspace and its bot user (§2, item 12). The skeleton makes
+    /// The node's address in Slack: its workspace and its account (§2, item 12). The skeleton makes
     /// the node's ICH from it, and identity holds it as the ED's own identifier.
     pub fn address(&self) -> String {
         format!("{}/{}", self.team_id, self.user_id)
@@ -178,7 +151,7 @@ const SLACKS_OWN: &[&str] = &[
     "rate_limited",
 ];
 
-/// One of the app's DMs, as `users.conversations` lists it.
+/// One of the account's DMs, as `users.conversations` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dm {
     /// The DM, as Slack names it.
@@ -232,57 +205,45 @@ impl Web {
         Ok(Self { http, files })
     }
 
-    /// Who the app is (`auth.test`, with the bot's token).
-    pub async fn auth_test(&self, bot_token: &str) -> Result<Whoami, Trouble> {
-        let answer = self.call("auth.test", Token::Bot, bot_token, &[]).await?;
-        whoami(&answer)
+    /// Who the node is (`auth.test`), and the permissions Slack says its token holds: the answer's
+    /// `x-oauth-scopes` header, as Slack wrote it. None when the answer carries no such header.
+    pub async fn auth_test(&self, token: &str) -> Result<(Whoami, Option<String>), Trouble> {
+        let (answer, held) = self.answer("auth.test", token, &[]).await?;
+        Ok((whoami(&answer)?, held))
     }
 
     /// Who a user is (`users.info`): Slack's user object.
-    pub async fn user(&self, bot_token: &str, user: &str) -> Result<Value, Trouble> {
-        let mut answer = self
-            .call("users.info", Token::Bot, bot_token, &[("user", user)])
-            .await?;
+    pub async fn user(&self, token: &str, user: &str) -> Result<Value, Trouble> {
+        let mut answer = self.call("users.info", token, &[("user", user)]).await?;
         Ok(answer["user"].take())
     }
 
-    /// Who has this email in the app's workspace (`users.lookupByEmail`): Slack's user object, the
+    /// Who has this email in the node's workspace (`users.lookupByEmail`): Slack's user object, the
     /// one `users.info` gives. None when Slack knows nobody by it.
-    pub async fn user_by_email(
-        &self,
-        bot_token: &str,
-        email: &str,
-    ) -> Result<Option<Value>, Trouble> {
+    pub async fn user_by_email(&self, token: &str, email: &str) -> Result<Option<Value>, Trouble> {
         let form = [("email", email)];
-        match self
-            .call("users.lookupByEmail", Token::Bot, bot_token, &form)
-            .await
-        {
+        match self.call("users.lookupByEmail", token, &form).await {
             Ok(mut answer) => Ok(Some(answer["user"].take())),
             Err(trouble) if trouble.error() == Some(NOBODY) => Ok(None),
             Err(trouble) => Err(trouble),
         }
     }
 
-    /// The DM between the app and a user of its workspace (`conversations.open`): the one there
+    /// The DM between the account and a user of its workspace (`conversations.open`): the one there
     /// is, or a new one. Nothing is written in it.
-    pub async fn open_dm(&self, bot_token: &str, user: &str) -> Result<String, Trouble> {
+    pub async fn open_dm(&self, token: &str, user: &str) -> Result<String, Trouble> {
         let form = [("users", user)];
-        let answer = self
-            .call("conversations.open", Token::Bot, bot_token, &form)
-            .await?;
+        let answer = self.call("conversations.open", token, &form).await?;
         opened(&answer)
     }
 
-    /// A page of the app's DMs (`users.conversations`, `types=im`).
-    pub async fn dms(&self, bot_token: &str, cursor: Option<&str>) -> Result<Page<Dm>, Trouble> {
+    /// A page of the account's DMs (`users.conversations`, `types=im`).
+    pub async fn dms(&self, token: &str, cursor: Option<&str>) -> Result<Page<Dm>, Trouble> {
         let mut form = vec![("types", "im"), ("limit", PAGE)];
         if let Some(cursor) = cursor {
             form.push(("cursor", cursor));
         }
-        let answer = self
-            .call("users.conversations", Token::Bot, bot_token, &form)
-            .await?;
+        let answer = self.call("users.conversations", token, &form).await?;
         let dms = answer["channels"]
             .as_array()
             .map(|channels| channels.iter().filter_map(dm).collect())
@@ -294,7 +255,7 @@ impl Web {
     /// message at `oldest` is not among them).
     pub async fn history(
         &self,
-        bot_token: &str,
+        token: &str,
         channel: &str,
         oldest: &Ts,
         cursor: Option<&str>,
@@ -307,9 +268,7 @@ impl Web {
         if let Some(cursor) = cursor {
             form.push(("cursor", cursor));
         }
-        let mut answer = self
-            .call("conversations.history", Token::Bot, bot_token, &form)
-            .await?;
+        let mut answer = self.call("conversations.history", token, &form).await?;
         let cursor = next_cursor(&answer);
         let messages = match answer["messages"].take() {
             Value::Array(messages) => messages,
@@ -322,26 +281,18 @@ impl Web {
     /// `markdown_text`): its `ts`.
     pub async fn post(
         &self,
-        bot_token: &str,
+        token: &str,
         channel: &str,
         markdown: &str,
     ) -> Result<Option<String>, Trouble> {
         let form = [("channel", channel), ("markdown_text", markdown)];
-        let answer = self
-            .call("chat.postMessage", Token::Bot, bot_token, &form)
-            .await?;
+        let answer = self.call("chat.postMessage", token, &form).await?;
         Ok(answer["ts"].as_str().map(str::to_string))
     }
 
     /// Puts the `eyes` reaction on a message, or takes it off. One already there, or already gone,
     /// is no trouble.
-    pub async fn seen(
-        &self,
-        bot_token: &str,
-        channel: &str,
-        ts: &Ts,
-        on: bool,
-    ) -> Result<(), Trouble> {
+    pub async fn seen(&self, token: &str, channel: &str, ts: &Ts, on: bool) -> Result<(), Trouble> {
         let (method, fine) = if on {
             ("reactions.add", "already_reacted")
         } else {
@@ -352,7 +303,7 @@ impl Web {
             ("timestamp", ts.as_str()),
             ("name", SEEN),
         ];
-        match self.call(method, Token::Bot, bot_token, &form).await {
+        match self.call(method, token, &form).await {
             Ok(_) => Ok(()),
             Err(trouble) if trouble.error() == Some(fine) => Ok(()),
             Err(trouble) => Err(trouble),
@@ -360,22 +311,15 @@ impl Web {
     }
 
     /// What Slack says of a file (`files.info`): its file object, the one a message carries.
-    pub async fn file(&self, bot_token: &str, file: &str) -> Result<Value, Trouble> {
-        let mut answer = self
-            .call("files.info", Token::Bot, bot_token, &[("file", file)])
-            .await?;
+    pub async fn file(&self, token: &str, file: &str) -> Result<Value, Trouble> {
+        let mut answer = self.call("files.info", token, &[("file", file)]).await?;
         Ok(answer["file"].take())
     }
 
-    /// A file's bytes, read from `url` with the bot's token, `most` bytes at most. The caller
+    /// A file's bytes, read from `url` with the member's token, `most` bytes at most. The caller
     /// gives only an address of Slack's files (`files::slacks`). No redirect is followed, and no
     /// error says the address.
-    pub async fn download(
-        &self,
-        bot_token: &str,
-        url: &str,
-        most: u64,
-    ) -> Result<Download, Unread> {
+    pub async fn download(&self, token: &str, url: &str, most: u64) -> Result<Download, Unread> {
         let later = |error: reqwest::Error| Unread::Later {
             wait: None,
             why: error.without_url().to_string(),
@@ -383,7 +327,7 @@ impl Web {
         let mut response = self
             .files
             .get(url)
-            .bearer_auth(bot_token)
+            .bearer_auth(token)
             .send()
             .await
             .map_err(later)?;
@@ -420,14 +364,14 @@ impl Web {
     /// file is nobody's to see until it is shared (`share`); one never shared, Slack discards.
     pub async fn upload_place(
         &self,
-        bot_token: &str,
+        token: &str,
         name: &str,
         length: usize,
     ) -> Result<(String, String), Trouble> {
         let length = length.to_string();
         let form = [("filename", name), ("length", length.as_str())];
         let answer = self
-            .call("files.getUploadURLExternal", Token::Bot, bot_token, &form)
+            .call("files.getUploadURLExternal", token, &form)
             .await?;
         let text = |field: &str| {
             answer[field]
@@ -482,7 +426,7 @@ impl Web {
     /// (`files.completeUploadExternal` with a `markdown` block; checked live, §11): its `ts`.
     pub async fn share(
         &self,
-        bot_token: &str,
+        token: &str,
         channel: &str,
         files: &[(String, String)],
         markdown: Option<&str>,
@@ -498,34 +442,31 @@ impl Web {
             form.push(("blocks", blocks));
         }
         let answer = self
-            .call("files.completeUploadExternal", Token::Bot, bot_token, &form)
+            .call("files.completeUploadExternal", token, &form)
             .await?;
         Ok(shared_ts(&answer, channel))
     }
 
-    /// A new Socket Mode connection's address (`apps.connections.open`, with the app-level token).
-    /// It carries a ticket: it is never logged.
-    pub async fn open_connection(&self, app_token: &str) -> Result<String, Trouble> {
-        let answer = self
-            .call("apps.connections.open", Token::App, app_token, &[])
-            .await?;
-        answer["url"]
-            .as_str()
-            .filter(|url| url.starts_with("wss://"))
-            .map(str::to_string)
-            .ok_or_else(|| {
-                Trouble::Unreachable("apps.connections.open gave no wss:// address".to_string())
-            })
-    }
-
+    /// A call's answer.
     async fn call(
         &self,
         method: &'static str,
-        token: Token,
-        value: &str,
+        token: &str,
         form: &[(&str, &str)],
     ) -> Result<Value, Trouble> {
-        let mut request = self.http.post(format!("{API}{method}")).bearer_auth(value);
+        let (answer, _) = self.answer(method, token, form).await?;
+        Ok(answer)
+    }
+
+    /// A call's answer and, beside it, the permissions Slack says the token holds, when it says
+    /// them.
+    async fn answer(
+        &self,
+        method: &'static str,
+        token: &str,
+        form: &[(&str, &str)],
+    ) -> Result<(Value, Option<String>), Trouble> {
+        let mut request = self.http.post(format!("{API}{method}")).bearer_auth(token);
         if !form.is_empty() {
             request = request.form(form);
         }
@@ -542,22 +483,27 @@ impl Web {
                 .and_then(|value| value.trim().parse::<u64>().ok());
             return Err(Trouble::Wait(wait(asked)));
         }
+        let held = response
+            .headers()
+            .get(HELD)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let answer: Value = response
             .json()
             .await
             .map_err(|error| Trouble::Unreachable(format!("{method}: HTTP {status}: {error}")))?;
-        verdict(method, token, answer)
+        Ok((verdict(method, answer)?, held))
     }
 }
 
 /// What Slack's answer says: `ok`, or its `error`, a refused token or not.
-fn verdict(method: &'static str, token: Token, answer: Value) -> Result<Value, Trouble> {
+fn verdict(method: &'static str, answer: Value) -> Result<Value, Trouble> {
     if answer["ok"].as_bool() == Some(true) {
         return Ok(answer);
     }
     let error = answer["error"].as_str().unwrap_or("no error named");
     if REFUSED.contains(&error) {
-        return Err(Trouble::Refused(refused(token, error)));
+        return Err(Trouble::Refused(refused(error)));
     }
     Err(Trouble::Answered {
         method,
@@ -639,21 +585,27 @@ fn opened(answer: &Value) -> Result<String, Trouble> {
 }
 
 /// A refused token, in words a person acts on.
-fn refused(token: Token, error: &str) -> String {
+fn refused(error: &str) -> String {
     let what = match error {
-        "account_inactive" => "the app was deleted, or its workspace closed: make the app again",
+        "account_inactive" => {
+            "the ED's Slack account was deactivated, or its workspace closed: once the account is \
+             there again, authorize the app from it and give its new token"
+        }
         "token_revoked" => {
-            "the app was uninstalled from its workspace: install it again and give its new bot token"
+            "the account's authorization of the app was revoked: authorize the app again from the \
+             ED's Slack account and give its new token"
         }
         "not_allowed_token_type" => {
-            "it is not of its kind: the two tokens may be given the other way round"
+            "it is not a member's token: give the one Slack gave the ED's own account when it \
+             authorized the app (xoxp-...)"
         }
         "missing_scope" | "no_permission" => {
-            "the app lacks a permission: make it again from its definition"
+            "the token lacks a permission: authorize the app again from the ED's Slack account, \
+             with the permissions of its definition"
         }
         _ => "Slack does not take it",
     };
-    format!("Slack refused the {} ({error}): {what}", token.name())
+    format!("Slack refused the member's token ({error}): {what}")
 }
 
 /// `auth.test`'s answer, read.
@@ -682,49 +634,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_is_told_by_its_prefix_and_two_swapped_are_said_so() {
-        assert_eq!(shape(Token::Bot, "xoxb-1-2-abc"), Ok(()));
-        assert_eq!(shape(Token::App, "xapp-1-A-2-abc"), Ok(()));
-        let swapped = shape(Token::Bot, "xapp-1-A-2-abc").expect_err("swapped");
-        assert!(swapped.contains("other way round"), "{swapped}");
-        let other = shape(Token::App, "secret").expect_err("not one");
-        assert!(other.contains("does not begin with xapp-"), "{other}");
-        assert!(!other.contains("secret"), "a token is never said: {other}");
-        let none = shape(Token::Bot, "").expect_err("none");
-        assert!(none.contains("holds no bot token"), "{none}");
+    fn a_members_token_is_told_by_how_it_begins_and_another_kind_is_said_so() {
+        assert_eq!(token_shape("xoxp-1-2-3-abc"), Ok(()));
+        // The tokens of the agent app the node was before: said by their kind.
+        let bots = token_shape("xoxb-1-2-abc").expect_err("a bot's");
+        assert!(
+            bots.contains("a bot's token") && bots.contains("xoxp-"),
+            "{bots}"
+        );
+        let apps = token_shape("xapp-1-A-2-abc").expect_err("an app's");
+        assert!(apps.contains("an app-level token"), "{apps}");
+        let other = token_shape("secret").expect_err("not one");
+        assert!(other.contains("does not begin with xoxp-"), "{other}");
+        // A token is never said.
+        for said in [&bots, &apps, &other] {
+            assert!(!said.contains("abc") && !said.contains("secret"), "{said}");
+        }
+        let none = token_shape("").expect_err("none");
+        assert!(none.contains("holds no user_token"), "{none}");
     }
 
     #[test]
     fn a_refused_token_waits_for_a_person_and_any_other_error_is_tried_again() {
         let ok = json!({"ok": true, "team_id": "T1"});
-        assert_eq!(verdict("auth.test", Token::Bot, ok.clone()), Ok(ok));
-        match verdict(
-            "auth.test",
-            Token::Bot,
-            json!({"ok": false, "error": "token_revoked"}),
-        ) {
+        assert_eq!(verdict("auth.test", ok.clone()), Ok(ok));
+        match verdict("auth.test", json!({"ok": false, "error": "token_revoked"})) {
             Err(Trouble::Refused(why)) => {
                 assert!(
-                    why.contains("bot token") && why.contains("uninstalled"),
+                    why.contains("member's token") && why.contains("authorize the app again"),
                     "{why}"
                 )
             }
             other => panic!("refused: {other:?}"),
         }
+        // A deactivated account sends nothing by the door: the node's own check finds it so.
         match verdict(
-            "apps.connections.open",
-            Token::App,
-            json!({"ok": false, "error": "invalid_auth"}),
+            "auth.test",
+            json!({"ok": false, "error": "account_inactive"}),
         ) {
-            Err(Trouble::Refused(why)) => assert!(why.contains("app-level token"), "{why}"),
+            Err(Trouble::Refused(why)) => assert!(why.contains("deactivated"), "{why}"),
             other => panic!("refused: {other:?}"),
         }
-        let failed = verdict(
-            "auth.test",
-            Token::Bot,
-            json!({"ok": false, "error": "internal_error"}),
-        )
-        .expect_err("an error");
+        let failed = verdict("auth.test", json!({"ok": false, "error": "internal_error"}))
+            .expect_err("an error");
         assert_eq!(failed.why(), "auth.test: internal_error");
         assert_eq!(failed.error(), Some("internal_error"));
         assert!(failed.passes(), "Slack's own failure: tried again later");
@@ -734,7 +686,6 @@ mod tests {
     fn an_error_of_the_calls_own_does_not_pass_and_a_wait_does() {
         let own = verdict(
             "chat.postMessage",
-            Token::Bot,
             json!({"ok": false, "error": "channel_not_found"}),
         )
         .expect_err("an error");
@@ -867,19 +818,14 @@ mod tests {
 
     #[test]
     fn an_email_nobody_has_is_an_error_of_the_calls_own() {
-        let nobody = verdict(
-            "users.lookupByEmail",
-            Token::Bot,
-            json!({"ok": false, "error": NOBODY}),
-        )
-        .expect_err("an error");
+        let nobody = verdict("users.lookupByEmail", json!({"ok": false, "error": NOBODY}))
+            .expect_err("an error");
         assert_eq!(nobody.error(), Some(NOBODY));
         assert!(!nobody.passes(), "asked again, Slack says the same");
-        // An app made before the ED wrote first lacks the permission: a person mends it.
+        // A token that lacks the permission: a person mends it.
         assert!(matches!(
             verdict(
                 "conversations.open",
-                Token::Bot,
                 json!({"ok": false, "error": "missing_scope"})
             ),
             Err(Trouble::Refused(_))
@@ -887,9 +833,9 @@ mod tests {
     }
 
     #[test]
-    fn auth_test_gives_the_workspace_and_the_bot_whose_address_stays_in_the_node() {
+    fn auth_test_gives_the_workspace_and_the_account_whose_address_stays_in_the_node() {
         let me = whoami(&json!({"ok": true, "team_id": "T0123", "team": "Fluxbee",
-                                "user_id": "U0456", "bot_id": "B0789"}))
+                                "user": "laura", "user_id": "U0456"}))
         .expect("whoami");
         assert_eq!(me.team, "Fluxbee");
         assert_eq!(me.address(), "T0123/U0456");

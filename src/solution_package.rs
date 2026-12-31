@@ -2564,7 +2564,7 @@ pub mod tests {
 
     /// An ED's own Slack app, as the .deb ships it (docs/io/io-slack-v1.md): a connection whose
     /// channel learns its address once connected.
-    pub const CHAT_SLACK: &str = include_str!("../packaging/solutions/chat-slack/1.json");
+    pub const CHAT_SLACK: &str = include_str!("../packaging/solutions/chat-slack/2.json");
 
     pub fn plain_ed() -> ParsedPackage {
         shipped(PLAIN_ED)
@@ -3947,7 +3947,7 @@ pub mod tests {
 
     #[test]
     fn a_connection_whose_channel_learns_its_address_names_none_and_an_email_always_does() {
-        // A Slack app's bot, learned once connected.
+        // The ED's account in its Slack workspace, learned once logged in.
         let chat = shipped(CHAT_SLACK).package;
         let connection = chat.connection.as_ref().expect("a connection");
         assert_eq!(connection.address, None);

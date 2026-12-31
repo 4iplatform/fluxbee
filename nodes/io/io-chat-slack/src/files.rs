@@ -17,7 +17,7 @@ use crate::web::{Unread, Web};
 pub const FILES_MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// A file's name, in a line and as the ED sees it, at most.
 const NAME_MAX: usize = 120;
-/// Where Slack keeps its files' bytes: the only host the app's token goes to for one.
+/// Where Slack keeps its files' bytes: the only host the member's token goes to for one.
 const FILES_HOST: &str = "files.slack.com";
 /// Slack's word on a file it gives as it is (`file_access`).
 const VISIBLE: &str = "visible";
@@ -51,7 +51,7 @@ pub fn kind(file: &Attached) -> Kind {
     }
 }
 
-/// Whether `url` is an address of Slack's files: the app's token goes to no other.
+/// Whether `url` is an address of Slack's files: the member's token goes to no other.
 pub fn slacks(url: &str) -> bool {
     reqwest::Url::parse(url)
         .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some(FILES_HOST))
@@ -132,7 +132,7 @@ pub struct NotNow {
 /// will never give does.
 pub async fn bring(
     web: &Web,
-    bot_token: &str,
+    token: &str,
     attached: &[Attached],
     patient: bool,
 ) -> Result<Brought, NotNow> {
@@ -146,7 +146,7 @@ pub async fn bring(
                 brought.lines.push(unreadable_line(&name));
                 continue;
             };
-            match web.file(bot_token, id).await {
+            match web.file(token, id).await {
                 Ok(described) => {
                     asked = event::attached(&described);
                     &asked
@@ -190,7 +190,7 @@ pub async fn bring(
             continue;
         }
         let room = FILES_MAX_BYTES.saturating_sub(brought.bytes);
-        match web.download(bot_token, url, room).await {
+        match web.download(token, url, room).await {
             // Slack's sign-in page, where the file is not given.
             Ok(read) if read.page && !is_page(file.mime.as_deref()) => {
                 tracing::warn!("Slack answered a page in place of a file: it is not read");
@@ -374,7 +374,7 @@ mod tests {
                 ..file(Some("hosted"))
             },
         ];
-        let brought = bring(&web, "xoxb-1", &attached, true)
+        let brought = bring(&web, "xoxp-1", &attached, true)
             .await
             .expect("nothing waits");
         assert!(brought.files.is_empty());

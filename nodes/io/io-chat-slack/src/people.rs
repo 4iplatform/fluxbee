@@ -24,7 +24,7 @@ pub struct Person {
     /// The name Slack shows for them. Never their job title (§2, item 8).
     pub name: Option<String>,
     /// Their email, only when Slack answers for it (§9, point 1): Slack marks it confirmed, they
-    /// are a full member (no guest), and of the app's own workspace.
+    /// are a full member (no guest), and of the node's own workspace.
     pub email: Option<String>,
     /// A bot's user, not a person's.
     pub program: bool,
@@ -78,14 +78,14 @@ impl People {
     pub async fn of(
         &self,
         web: &Web,
-        bot_token: &str,
+        token: &str,
         own_team: &str,
         user: &str,
     ) -> Result<Person, Trouble> {
         if let Some(person) = self.kept(user) {
             return Ok(person);
         }
-        let told = web.user(bot_token, user).await?;
+        let told = web.user(token, user).await?;
         let person = person(&told, own_team).ok_or_else(|| Trouble::Answered {
             method: "users.info",
             error: "user_not_found".to_string(),
@@ -99,11 +99,11 @@ impl People {
     pub async fn by_email(
         &self,
         web: &Web,
-        bot_token: &str,
+        token: &str,
         own_team: &str,
         email: &str,
     ) -> Result<Option<Person>, Trouble> {
-        let Some(told) = web.user_by_email(bot_token, email).await? else {
+        let Some(told) = web.user_by_email(token, email).await? else {
             return Ok(None);
         };
         let Some(person) = person(&told, own_team) else {
@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(nobody.name, None);
         assert_eq!(
             nobody.address, "T0123/U2",
-            "its team is the app's when none is named"
+            "its team is the node's when none is named"
         );
         assert_eq!(nobody.email, None);
         assert!(person(&json!({"name": "ana"}), TEAM).is_none(), "no user");

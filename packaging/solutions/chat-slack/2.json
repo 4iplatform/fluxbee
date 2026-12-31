@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "chat-slack",
+  "version": "2",
+  "kind": "connection",
+  "origin": "system",
+  "offered_to": {"tenants": "all"},
+  "title": "Slack, as a member of the workspace",
+  "description": "A Digital Executive in a Slack workspace, as a member with its own Slack account (docs/io/io-slack-v1.md). One Slack app serves the workspace, and the ED's account authorizes it: io.chat.slack logs in with that account's token from the tenant's vault and learns the account once logged in, which identity keeps as one more ICH of the ED. Slack calls the channel's shared door, whose address the deployment's read shows beside the node, and the node tells Slack's calls by the app's signing secret. It may be ordered before its credential: its IO waits for it (waiting_credential), saying in its status the app's definition and what a person does with it, and logs in once it is put.",
+  "family": "chat",
+  "credential": {
+    "kind": "token",
+    "resource_type": "slack",
+    "fields": [
+      {"name": "user_token", "description": "The token Slack gives the ED's own Slack account when it authorizes the workspace's app (xoxp-...)."},
+      {"name": "signing_secret", "description": "The Signing Secret of the workspace's app, from its Basic Information page: the same for every ED of the workspace."}
+    ]
+  },
+  "reports_connection": true,
+  "blanks": [
+    {
+      "name": "credential_key",
+      "type": "vault_key",
+      "resource_type": "slack",
+      "description": "The name of the tenant's vault key that holds the connection's credential, {user_token, signing_secret}, of resource_type slack."
+    }
+  ],
+  "nodes": [
+    {
+      "role": "member",
+      "kind": "IO",
+      "middle": "slack",
+      "runtime": "io.chat.slack",
+      "work_role": "channel",
+      "config": {
+        "io": {
+          "dst_node": {"$ref": "grouping.conscious"},
+          "person_ilk": {"$ref": "grouping.ilk_id"}
+        },
+        "slack": {
+          "auth": {
+            "type": "vault_ref",
+            "resource_type": "slack",
+            "key": {"$blank": "credential_key"}
+          }
+        }
+      }
+    }
+  ],
+  "vault": [
+    {
+      "key": {"$blank": "credential_key"},
+      "resource_type": "slack",
+      "to": "member"
+    }
+  ]
+}

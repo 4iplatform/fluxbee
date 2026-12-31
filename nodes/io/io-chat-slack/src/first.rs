@@ -1,6 +1,6 @@
 //! The ED writes first to a person (docs/io/io-slack-v1.md §10, part 2). The node opens the DM
 //! with them, by their address in the channel; and someone it has no address of is found by
-//! their email, as a member of the app's workspace whose email Slack answers for. Nothing here
+//! their email, as a member of the node's workspace whose email Slack answers for. Nothing here
 //! writes to the person: the ED's first message goes as any answer does (`dm`).
 
 use io_skeleton::Writer;
@@ -13,7 +13,7 @@ use crate::web::{Trouble, Web};
 pub const FINDS_BY: &str = "email";
 
 /// The user of a person's address in the channel, their workspace and their user (§2, item 12).
-/// Only one of the app's own workspace: the app opens a DM in no other. No address is said in
+/// Only one of the node's own workspace: its account opens a DM in no other. No address is said in
 /// what it refuses.
 pub fn user_of<'a>(address: &'a str, own_team: &str) -> Result<&'a str, String> {
     let parts = address.trim().split_once('/');
@@ -22,18 +22,18 @@ pub fn user_of<'a>(address: &'a str, own_team: &str) -> Result<&'a str, String> 
     };
     if team != own_team {
         return Err(
-            "the person is of another Slack workspace than the app's: the app opens a DM in its \
-             own alone"
+            "the person is of another Slack workspace than this connection's: its account opens \
+             a DM in its own alone"
                 .to_string(),
         );
     }
     Ok(user)
 }
 
-/// Opens the DM with `user`, of the app's workspace: the DM, as Slack names it. The one there is,
+/// Opens the DM with `user`, of the node's workspace: the DM, as Slack names it. The one there is,
 /// or a new one; nothing is written in it.
-pub async fn open(web: &Web, bot_token: &str, user: &str) -> Result<String, String> {
-    web.open_dm(bot_token, user)
+pub async fn open(web: &Web, token: &str, user: &str) -> Result<String, String> {
+    web.open_dm(token, user)
         .await
         .map_err(|trouble| not_opened(&trouble))
 }
@@ -44,7 +44,7 @@ pub async fn open(web: &Web, bot_token: &str, user: &str) -> Result<String, Stri
 /// "nobody".
 pub async fn find(
     web: &Web,
-    bot_token: &str,
+    token: &str,
     people: &People,
     own_team: &str,
     known: &[String],
@@ -55,7 +55,7 @@ pub async fn find(
             continue;
         }
         let told = people
-            .by_email(web, bot_token, own_team, email)
+            .by_email(web, token, own_team, email)
             .await
             .map_err(|trouble| not_looked(&trouble))?;
         if let Some(writer) = told.and_then(|person| found(&person, email)) {
@@ -66,7 +66,7 @@ pub async fn find(
 }
 
 /// Whom Slack gave for the email `asked`, as a writer: a person, no bot's user and no deactivated
-/// account, whose email Slack answers for (confirmed, a full member, of the app's workspace:
+/// account, whose email Slack answers for (confirmed, a full member, of the node's workspace:
 /// `people`), and answers with the one asked. The email proves who they are, so one Slack does
 /// not answer for finds nobody.
 fn found(person: &Person, asked: &str) -> Option<Writer> {
@@ -98,11 +98,11 @@ fn is_email(text: &str) -> bool {
 /// Why Slack gave no DM, in words. No address is said.
 fn not_opened(trouble: &Trouble) -> String {
     let what = match trouble.error() {
-        Some("user_not_found") => "Slack knows no such user in the app's workspace",
+        Some("user_not_found") => "Slack knows no such user in this connection's workspace",
         Some("user_disabled") => "the person's account in Slack is deactivated",
-        Some("user_not_visible") => "Slack does not let the app see the person",
+        Some("user_not_visible") => "Slack does not let this connection's account see the person",
         Some("invalid_user_combination" | "restricted_action" | "access_denied") => {
-            "Slack does not let the app open a DM with the person"
+            "Slack does not let this connection's account open a DM with the person"
         }
         _ => "Slack gave no DM with the person",
     };
@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn an_address_gives_its_user_only_in_the_apps_own_workspace() {
+    fn an_address_gives_its_user_only_in_the_nodes_own_workspace() {
         assert_eq!(user_of("T0123/U1", TEAM), Ok("U1"));
         assert_eq!(user_of("  T0123/U1 ", TEAM), Ok("U1"));
         let other = user_of("T9999/U1", TEAM).expect_err("another workspace");
@@ -232,10 +232,10 @@ mod tests {
         let gone = not_opened(&answered("conversations.open", "user_disabled"));
         assert!(gone.contains("deactivated"), "{gone}");
         let hidden = not_opened(&answered("conversations.open", "user_not_visible"));
-        assert!(hidden.contains("does not let the app see"), "{hidden}");
+        assert!(hidden.contains("account see the person"), "{hidden}");
         let barred = not_opened(&answered("conversations.open", "restricted_action"));
         assert!(
-            barred.contains("does not let the app open a DM"),
+            barred.contains("account open a DM with the person"),
             "{barred}"
         );
         let other = not_opened(&answered("conversations.open", "internal_error"));
@@ -247,7 +247,7 @@ mod tests {
             "{wait}"
         );
         let lacks = not_opened(&Trouble::Refused(
-            "Slack refused the bot token (missing_scope)".to_string(),
+            "Slack refused the member's token (missing_scope)".to_string(),
         ));
         assert!(lacks.contains("missing_scope"), "{lacks}");
     }

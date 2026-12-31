@@ -1831,7 +1831,7 @@ async fn a_connection_whose_order_carries_no_address_keeps_its_short_id_s_name_a
     add_secret(&fake, "acme-other-slack", "slack");
     let ed = born(&deployer, &mut rx, "cloud-ed-slack").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
-    let slack = |key: &str| json!({"source": {"id": "chat-slack", "version": "1"}, "blanks": {"credential_key": key}});
+    let slack = |key: &str| json!({"source": {"id": "chat-slack", "version": "2"}, "blanks": {"credential_key": key}});
     let added = deployer
         .handle(
             "command",
@@ -1843,7 +1843,7 @@ async fn a_connection_whose_order_carries_no_address_keeps_its_short_id_s_name_a
     drain(&deployer, &mut rx).await;
     let record = record_of(&deployer, &added);
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
-    // Its IO learns its workspace and its bot once connected: its name is its short id's
+    // Its IO learns its workspace and its account once logged in: its name is its short id's
     // (FINDINGS A-516), and the record holds no address.
     assert_eq!(
         record.nodes[0].node_name,
@@ -1893,7 +1893,7 @@ async fn cd_get_shows_the_shared_door_of_a_connection_whose_channel_is_called_in
     let ed = born(&deployer, &mut rx, "cloud-ed-door").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     let slack = json!({
-        "source": {"id": "chat-slack", "version": "1"},
+        "source": {"id": "chat-slack", "version": "2"},
         "blanks": {"credential_key": "acme-laura-slack"},
     });
     let added = deployer

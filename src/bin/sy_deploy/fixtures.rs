@@ -31,7 +31,7 @@ pub fn email_imap() -> ParsedPackage {
 
 /// The Slack connection, as the .deb ships it (docs/io/io-slack-v1.md): a channel whose order
 /// carries no address, its IO learning its workspace and bot once connected.
-pub const CHAT_SLACK: &str = include_str!("../../../packaging/solutions/chat-slack/1.json");
+pub const CHAT_SLACK: &str = include_str!("../../../packaging/solutions/chat-slack/2.json");
 
 pub fn chat_slack_value() -> Value {
     serde_json::from_str(CHAT_SLACK).expect("chat-slack is JSON")

@@ -1,37 +1,23 @@
 {
   "display_information": {
-    "name": "Digital Executive",
-    "description": "A Digital Executive on Fluxbee."
-  },
-  "features": {
-    "app_home": {
-      "home_tab_enabled": false,
-      "messages_tab_enabled": true,
-      "messages_tab_read_only_enabled": false,
-      "agent_tasks_enabled": false
-    },
-    "bot_user": {
-      "display_name": "Digital Executive",
-      "always_online": true
-    },
-    "agent_view": {
-      "agent_description": "A Digital Executive on Fluxbee."
-    }
+    "name": "Digital Executives",
+    "description": "The Digital Executives of this workspace, on Fluxbee. Each one is a member with its own account."
   },
   "oauth_config": {
     "scopes": {
-      "bot": [
-        "app_mentions:read",
-        "assistant:write",
+      "user": [
         "chat:write",
-        "im:history",
-        "im:read",
-        "im:write",
-        "channels:history",
-        "channels:read",
-        "groups:history",
-        "groups:read",
         "reactions:write",
+        "im:history",
+        "mpim:history",
+        "channels:history",
+        "groups:history",
+        "im:read",
+        "mpim:read",
+        "channels:read",
+        "groups:read",
+        "im:write",
+        "mpim:write",
         "users:read",
         "users:read.email",
         "files:read",
@@ -41,22 +27,14 @@
   },
   "settings": {
     "event_subscriptions": {
-      "bot_events": [
-        "app_home_opened",
-        "app_mention",
+      "user_events": [
         "message.im",
+        "message.mpim",
         "message.channels",
-        "message.groups",
-        "member_joined_channel",
-        "member_left_channel",
-        "channel_left",
-        "group_left",
-        "app_uninstalled",
-        "tokens_revoked",
-        "agent_session_stopped"
+        "message.groups"
       ]
     },
-    "socket_mode_enabled": true,
+    "socket_mode_enabled": false,
     "token_rotation_enabled": false
   }
 }

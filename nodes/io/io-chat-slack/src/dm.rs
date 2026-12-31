@@ -1,6 +1,6 @@
 //! A DM's way through the node (docs/io/io-slack-v1.md §9, part 3). A person's message comes by
-//! the socket, or is read from its DM's history when the node was not there to hear it. The node
-//! asks Slack who wrote it, turns Slack's codes into words, reads its files from Slack (§11), and
+//! the channel's door, or is read from its DM's history when the node was not there to hear it.
+//! The node asks Slack who wrote it, turns Slack's codes into words, reads its files (§11), and
 //! hands it to the skeleton, where it waits in its writer's window. Once the skeleton took it, it
 //! gets the `eyes` reaction. The word
 //! of its window moves the DM's mark: the last message at or before which everything reached the
@@ -39,11 +39,11 @@ use crate::web::{Trouble, Web, Whoami};
 const REPLY_KIND: &str = "dm";
 /// The wait before a DM is read again when Slack was not reached and asked for none.
 const AGAIN_WAIT: Duration = Duration::from_secs(30);
-/// The wait before a DM is read again when Slack refused the app's token: a person mends that.
+/// The wait before a DM is read again when Slack refused the member's token: a person mends that.
 const REFUSED_WAIT: Duration = Duration::from_secs(300);
 /// The pace at which the DMs are read once connected: one call each.
 const SWEEP_PACE: Duration = Duration::from_millis(1500);
-/// How many times a page of the app's DMs is asked for when Slack does not give it.
+/// How many times a page of the account's DMs is asked for when Slack does not give it.
 const SWEEP_TRIES: u32 = 5;
 /// The messages one reading of a DM takes at most, the newest; and the pages it asks for at most.
 const READ_MAX: usize = 1000;
@@ -52,7 +52,7 @@ const READ_PAGES_MAX: usize = 20;
 const HEARD_MARGIN_S: u64 = 120;
 /// A message owed for longer than this that its DM no longer holds was deleted there.
 const STALE_OWED_S: u64 = 600;
-/// A message that comes by the socket at or before its DM's mark, and that the node never met, is
+/// A message that comes by the door at or before its DM's mark, and that the node never met, is
 /// one Slack brought late: taken, when it is no older than this. Slack's last try of an event comes
 /// some six minutes after the first.
 const LATE_MAX_S: u64 = 900;
@@ -70,10 +70,10 @@ const FILE_TRIES_MAX: u32 = 5;
 /// The node's DMs: what it took of each, and who writes in them.
 pub struct Dms {
     web: Web,
-    bot_token: String,
+    token: String,
     store: Store,
     people: People,
-    /// Who the app is in its workspace, as the last run of `listen` learned it: what a DM the ED
+    /// Who the node is in its workspace, as the last run of `listen` learned it: what a DM the ED
     /// opens is checked against.
     me: Mutex<Option<Whoami>>,
     /// The DMs read from their mark since this instance began to listen.
@@ -87,7 +87,7 @@ pub struct Dms {
 
 /// What the worker is given to do.
 pub enum Job {
-    /// A person's message, as the socket brought it.
+    /// A person's message, as a call of the door brought it.
     Event(Piece),
     /// A DM to read from its mark, unless this run of `listen` read it already.
     Missed(String),
@@ -105,14 +105,14 @@ pub struct Run {
     heard_until: Option<Ts>,
 }
 
-/// The line of a DM's reading that went through messages no event of the socket had just brought:
+/// The line of a DM's reading that went through messages no event of the door had just brought:
 /// those that came while the node was not listening, and those that waited (FINDINGS A-563). It
 /// names no DM.
 fn caught_line(messages: u32) {
     if messages > 0 {
         tracing::info!(
             messages,
-            "a DM was read from its mark: it held messages the socket had not just brought"
+            "a DM was read from its mark: it held messages the door had not just brought"
         );
     }
 }
@@ -158,10 +158,10 @@ impl Agenda {
 
 impl Dms {
     /// The DMs of the node whose own directory is `dir`.
-    pub fn new(web: Web, bot_token: String, dir: &Path) -> Self {
+    pub fn new(web: Web, token: String, dir: &Path) -> Self {
         Self {
             web,
-            bot_token,
+            token,
             store: Store::open(dir),
             people: People::default(),
             me: Mutex::new(None),
@@ -171,8 +171,8 @@ impl Dms {
         }
     }
 
-    /// A run of `listen` begins: who the app is, and where its tasks leave their work. Asked before
-    /// the connection opens, so it says up to when the node listened before it.
+    /// A run of `listen` begins: who the node is, and where its tasks leave their work. Asked
+    /// before the run listens, so it says up to when the node listened before it.
     pub fn run(&self, io: Listen, me: Whoami, queue: UnboundedSender<Job>) -> Arc<Run> {
         *self.me.lock().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
         let heard_until = self
@@ -187,7 +187,7 @@ impl Dms {
         })
     }
 
-    /// The node listens now: said once connected, and at each ping after.
+    /// The node listens now: said once its login passed, and at each beat after.
     pub fn heard(&self) {
         self.store.heard(&Ts::at_second(now()));
     }
@@ -243,15 +243,16 @@ impl Dms {
         }
     }
 
-    /// Once connected: asks for a reading of each of the app's DMs, at a pace, so what came while
-    /// the node was not there is taken. One the worker already read in this run is not read twice.
+    /// Once logged in: asks for a reading of each of the account's DMs, at a pace, so what came
+    /// while the node was not there is taken. One the worker already read in this run is not read
+    /// twice.
     pub async fn sweep(self: Arc<Self>, run: Arc<Run>) {
         self.store
             .forget_eyes(&Ts::at_second(now().saturating_sub(MET_KEPT_S)));
         let mut cursor: Option<String> = None;
         let mut tries = 0;
         loop {
-            let (dms, next) = match self.web.dms(&self.bot_token, cursor.as_deref()).await {
+            let (dms, next) = match self.web.dms(&self.token, cursor.as_deref()).await {
                 Ok(page) => page,
                 Err(trouble) if trouble.passes() && tries < SWEEP_TRIES => {
                     tries += 1;
@@ -260,8 +261,8 @@ impl Dms {
                 }
                 Err(trouble) => {
                     tracing::warn!(error = %trouble.why(),
-                        "the app's DMs could not be listed: each is read from its mark when its \
-                         person writes again");
+                        "the account's DMs could not be listed: each is read from its mark when \
+                         its person writes again");
                     return;
                 }
             };
@@ -322,7 +323,7 @@ impl Dms {
             if index > 0 {
                 tokio::time::sleep(PART_PACE).await;
             }
-            match self.web.post(&self.bot_token, channel, part).await {
+            match self.web.post(&self.token, channel, part).await {
                 Ok(ts) if index == 0 => first = ts,
                 Ok(_) => {}
                 Err(trouble) if index == 0 => return not_sent(&trouble),
@@ -341,7 +342,7 @@ impl Dms {
             }
             let shared = self
                 .web
-                .share(&self.bot_token, channel, &uploaded, markdown)
+                .share(&self.token, channel, &uploaded, markdown)
                 .await;
             match shared {
                 Ok(ts) if alone.is_empty() => first = ts,
@@ -374,7 +375,7 @@ impl Dms {
     async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Trouble> {
         let (url, id) = self
             .web
-            .upload_place(&self.bot_token, name, bytes.len())
+            .upload_place(&self.token, name, bytes.len())
             .await?;
         if !files::slacks(&url) {
             return Err(Trouble::Unreachable(
@@ -392,7 +393,7 @@ impl Dms {
     pub async fn open(&self, address: &str) -> Result<Opening, String> {
         let own_team = self.own_team()?;
         let user = first::user_of(address, &own_team)?;
-        let channel = first::open(&self.web, &self.bot_token, user).await?;
+        let channel = first::open(&self.web, &self.token, user).await?;
         self.store.dm(&channel, &format!("{own_team}/{user}"));
         Ok(Opening {
             conversation: Conversation::pair(),
@@ -408,10 +409,10 @@ impl Dms {
     /// member Slack answers for by one of them. Nothing is sent.
     pub async fn find(&self, known: &[String]) -> Result<Option<Writer>, String> {
         let own_team = self.own_team()?;
-        first::find(&self.web, &self.bot_token, &self.people, &own_team, known).await
+        first::find(&self.web, &self.token, &self.people, &own_team, known).await
     }
 
-    /// The app's workspace, once a run of `listen` learned who the app is.
+    /// The node's workspace, once a run of `listen` learned who the node is.
     fn own_team(&self) -> Result<String, String> {
         self.me
             .lock()
@@ -423,7 +424,7 @@ impl Dms {
             })
     }
 
-    /// A message the socket brought.
+    /// A message a call of the door brought.
     async fn event(&self, run: &Run, piece: &Piece, agenda: &mut Agenda) {
         let channel = piece.channel.as_str();
         // Its DM is read again soon: it comes with that reading, in its order.
@@ -481,7 +482,7 @@ impl Dms {
             }
             Err(trouble) => {
                 tracing::warn!(error = %trouble.why(),
-                    "Slack does not give a DM's messages: what the socket brings is taken alone");
+                    "Slack does not give a DM's messages: what the door brings is taken alone");
                 self.read_set().insert(channel.to_string());
                 return true;
             }
@@ -493,7 +494,7 @@ impl Dms {
             );
         }
         let mut held: BTreeSet<Ts> = BTreeSet::new();
-        // The messages this reading goes through that the socket's event did not bring.
+        // The messages this reading goes through that the door's event did not bring.
         let mut caught = 0u32;
         for message in messages.iter().rev() {
             let ts = message["ts"].as_str().and_then(Ts::read);
@@ -517,7 +518,7 @@ impl Dms {
                     }
                     caught += u32::from(again);
                 }
-                // The app's own, and whatever else is no person's: the mark passes it.
+                // The node's own, and whatever else is no person's: the mark passes it.
                 Read::Not(_) => {
                     if let Some(ts) = &ts {
                         self.store.progress(channel, |dm| dm.settle(ts));
@@ -559,7 +560,7 @@ impl Dms {
         for _ in 0..READ_PAGES_MAX {
             let (page, next) = self
                 .web
-                .history(&self.bot_token, channel, from, cursor.as_deref())
+                .history(&self.token, channel, from, cursor.as_deref())
                 .await?;
             messages.extend(page);
             match next {
@@ -578,7 +579,7 @@ impl Dms {
         let (channel, ts) = (piece.channel.as_str(), &piece.ts);
         let asked = self
             .people
-            .of(&self.web, &self.bot_token, &run.me.team_id, &piece.user)
+            .of(&self.web, &self.token, &run.me.team_id, &piece.user)
             .await;
         let person = match asked {
             Ok(person) => person,
@@ -652,7 +653,7 @@ impl Dms {
         let tried = self.file_tries().get(&key).copied().unwrap_or(0);
         let patient = tried + 1 < FILE_TRIES_MAX;
         let began = Instant::now();
-        match files::bring(&self.web, &self.bot_token, &piece.files, patient).await {
+        match files::bring(&self.web, &self.token, &piece.files, patient).await {
             Ok(brought) => {
                 self.file_tries().remove(&key);
                 tracing::info!(
@@ -680,7 +681,7 @@ impl Dms {
         for user in text::named_users(&piece.text).iter().take(NAMES_MAX) {
             let asked = self
                 .people
-                .of(&self.web, &self.bot_token, &run.me.team_id, user)
+                .of(&self.web, &self.token, &run.me.team_id, user)
                 .await;
             if let Err(trouble) = asked {
                 tracing::debug!(error = %trouble.why(),
@@ -753,14 +754,14 @@ impl Dms {
             return;
         }
         self.store.eyes(channel, ts);
-        if let Err(trouble) = self.web.seen(&self.bot_token, channel, ts, true).await {
+        if let Err(trouble) = self.web.seen(&self.token, channel, ts, true).await {
             tracing::debug!(error = %trouble.why(), "the reaction was not put on a message");
         }
     }
 
     async fn no_eyes(&self, channel: &str, ts: &Ts) {
         self.store.no_eyes(channel, ts);
-        if let Err(trouble) = self.web.seen(&self.bot_token, channel, ts, false).await {
+        if let Err(trouble) = self.web.seen(&self.token, channel, ts, false).await {
             tracing::debug!(error = %trouble.why(), "the reaction was not taken off a message");
         }
     }
@@ -861,8 +862,8 @@ fn files_why(trouble: &Trouble) -> String {
     format!("{words} ({})", trouble.why())
 }
 
-/// Now, in seconds since 1970.
-fn now() -> u64 {
+/// Now, in seconds since 1970, by the hive's clock.
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
@@ -892,8 +893,10 @@ mod tests {
         assert_eq!(not_sent(&answered("internal_error")), Sent::Retry(None));
         // A person mends a refused token: it is sent again once they did.
         assert_eq!(
-            not_sent(&Trouble::Refused("the app was uninstalled".to_string())),
-            Sent::Later("the app was uninstalled".to_string())
+            not_sent(&Trouble::Refused(
+                "the authorization was revoked".to_string()
+            )),
+            Sent::Later("the authorization was revoked".to_string())
         );
         // An error of the message's own: sent again it would fail the same.
         assert_eq!(
@@ -939,8 +942,10 @@ mod tests {
             Sent::Retry(None)
         );
         assert_eq!(
-            files_not_sent(&Trouble::Refused("the app was uninstalled".to_string())),
-            Sent::Later("the app was uninstalled".to_string())
+            files_not_sent(&Trouble::Refused(
+                "the authorization was revoked".to_string()
+            )),
+            Sent::Later("the authorization was revoked".to_string())
         );
     }
 
@@ -985,12 +990,12 @@ mod tests {
         assert!(dms.file_tries().is_empty());
     }
 
-    /// The node's DMs, in a directory of their own; `team` is the app's workspace once a run of
+    /// The node's DMs, in a directory of their own; `team` is the node's workspace once a run of
     /// `listen` learned it. None on a machine where the Web client cannot be made.
     fn dms(label: &str, team: Option<&str>) -> Option<Dms> {
         let web = Web::new().ok()?;
         let dir = crate::store::tests::dir(label);
-        let dms = Dms::new(web, "xoxb-1".to_string(), &dir);
+        let dms = Dms::new(web, "xoxp-1".to_string(), &dir);
         *dms.me.lock().unwrap() = team.map(|team| Whoami {
             team_id: team.to_string(),
             team: "Fluxbee".to_string(),

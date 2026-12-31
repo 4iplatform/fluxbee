@@ -1,12 +1,12 @@
 //! What a message of Slack's is to the node (docs/io/io-slack-v1.md §9, part 3): a person's message
-//! in a DM with the app, or one the node leaves alone. The same reading serves an event that came
-//! by the socket and a message read again from a DM's history.
+//! in a DM of the node's account, or one the node leaves alone. The same reading serves an event
+//! that came by the channel's door and a message read again from a DM's history.
 
 use io_skeleton::serde_json::Value;
 
 use crate::ts::Ts;
 
-/// Slackbot's user, in every workspace: it writes the app a DM when it is taken out of a channel.
+/// Slackbot's user, in every workspace: it writes an account Slack's own notices, in a DM.
 pub const SLACKBOT: &str = "USLACKBOT";
 
 /// A person's message in a DM, before the node knows who the person is.
@@ -35,7 +35,7 @@ pub struct Attached {
     pub mime: Option<String>,
     /// Its size in bytes, as Slack says it.
     pub size: Option<u64>,
-    /// Where its bytes are read from with the app's token, when the message names it.
+    /// Where its bytes are read from with the member's token, when the message names it.
     pub url: Option<String>,
     /// How Slack holds it: `hosted`, `snippet`, `external`, `post` and others.
     pub mode: Option<String>,
@@ -54,8 +54,9 @@ pub enum Read {
     Not(&'static str),
 }
 
-/// An event of the Events API: a person's message in a DM with the app, or why it is not one.
-pub fn event(event: &Value, bot_user: &str) -> Read {
+/// An event of the Events API: a person's message in a DM, or why it is not one. `own_user` is
+/// the node's own account.
+pub fn event(event: &Value, own_user: &str) -> Read {
     if event["type"].as_str() != Some("message") {
         return Read::Not("no message");
     }
@@ -63,14 +64,14 @@ pub fn event(event: &Value, bot_user: &str) -> Read {
         return Read::Not("not in a DM");
     }
     match text(event, "channel") {
-        Some(channel) => message(event, &channel, bot_user),
+        Some(channel) => message(event, &channel, own_user),
         None => Read::Not("it names no conversation"),
     }
 }
 
 /// A message of the DM `channel`, as an event or a history gives it: a person's, or why it is not.
 /// A bot is told later, by its user (a person who writes through an app carries a `bot_id` too).
-pub fn message(message: &Value, channel: &str, bot_user: &str) -> Read {
+pub fn message(message: &Value, channel: &str, own_user: &str) -> Read {
     match message["subtype"].as_str() {
         // A person's: plain, with a file, a thread's reply also sent to the conversation, `/me`.
         None | Some("file_share" | "thread_broadcast" | "me_message") => {}
@@ -85,8 +86,8 @@ pub fn message(message: &Value, channel: &str, bot_user: &str) -> Read {
     let Some(user) = text(message, "user") else {
         return Read::Not("it names no writer");
     };
-    if user == bot_user {
-        return Read::Not("the app's own");
+    if user == own_user {
+        return Read::Not("its own");
     }
     if user == SLACKBOT {
         return Read::Not("Slackbot's");
@@ -246,7 +247,7 @@ mod tests {
             ),
             (json!({"hidden": true}), "hidden"),
             (json!({"user": null}), "it names no writer"),
-            (json!({"user": BOT}), "the app's own"),
+            (json!({"user": BOT}), "its own"),
             (json!({"user": SLACKBOT}), "Slackbot's"),
             (json!({"ts": "now"}), "it has no ts"),
             (json!({"text": "  "}), "empty"),
@@ -264,6 +265,6 @@ mod tests {
         };
         assert_eq!(piece.channel, "D9");
         let own = json!({"type": "message", "user": BOT, "ts": "1700000000.000200", "text": "sí"});
-        assert_eq!(message(&own, "D9", BOT), Read::Not("the app's own"));
+        assert_eq!(message(&own, "D9", BOT), Read::Not("its own"));
     }
 }
