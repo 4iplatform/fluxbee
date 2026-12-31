@@ -1850,6 +1850,7 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
 2. **Slack as a member, checked live** (in parallel with 1): one test app that two members authorize by hand,
    over its socket, so nothing of the edge is needed. The operator's part is the app and the two accounts; each
    thing a check writes in Slack is named and asked first.
+   *DONE 2026-12-31 but for a revocation: the facts are in §12.13.*
 3. **The skeleton's part:** the door's data in the contract (with the types of `fluxbee_sdk::shared_door`), the
    call's exact bytes and headers for the channel, `connected` for a channel that is called in, and the
    runtime's version in the `CONFIG_GET` answer (the door's answer names it). Its details talked first.
@@ -1865,3 +1866,38 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
    the gate, with A-566).
 
+### 12.13 Stage 2's facts: Slack as a member on one shared app, live (2026-12-31)
+
+One test app that is not distributed, made by the workspace's owner from a definition with 16 user scopes, no
+bot user, the four `message.*` user events and Socket Mode. Two member accounts of the test workspace ("A" and
+"B") authorized it by hand. The check tool is outside the repo; it shows no id, token or text. Reads first
+(05:26Z), then three steps that write, each OK'd by the operator (05:33Z to 05:36Z).
+
+| What | Result |
+|---|---|
+| A second member authorizes the same app | **Yes.** Each by the plain flow (`oauth/v2/authorize` with `user_scope` alone, `oauth.v2.access`), each got a user token with the 16 scopes; no bot token; no approval asked of the owner. Authorizing twice as one account gives a working token again. |
+| The events of several authorizations over one socket | **They come.** A line each member wrote to its own notes (seen by that member alone) arrived, each naming its own member. |
+| An event both members see | **Sent once.** Six events, each delivered once, no retry. |
+| Which authorization the envelope names | **One of those that see it, and not a fixed one:** A for both lines of the DM between A and B (the second written by B), B for both lines in the channel (the first written by A). `apps.event.authorizations.list` gave both for each. |
+| Its own posts | The event of a member's own line arrives with that member as its writer. |
+| A mention | No event of its own: it is in the text (`<@id>`) of the channel's `message` event. |
+| Writing first | `conversations.open` with the other member, then `chat.postMessage`: accepted; the DM is in both members' lists. (Slack said the DM was already open, so "a DM that never existed" is not shown by this.) |
+| Markdown in a post | `chat.postMessage` with `markdown_text` as a member: accepted, kept as blocks. |
+| The reaction | `reactions.add` as a member: accepted (no event: the app subscribes to none). |
+| Listing its DMs and channels | `users.conversations` as each member: its DMs, no group DM, its two channels. |
+| Finding a member by email | `users.lookupByEmail` as each member: found, a full member. |
+
+**What it says for the node's switch (stage 4), to talk there:**
+
+- **A node cannot tell "this event is my ED's" from the envelope's authorization:** it names one account, and
+  the other account that sees the event is not named. Each node decides from the event itself (a DM that is one
+  of its account's, a channel its account is in), or asks `apps.event.authorizations.list` (one call for each
+  event at each node, against one allowance shared by every ED of the app: 600 a minute).
+- **Every node gets every event** of the workspace's app from the edge, its own account's posts included: "not
+  mine" and "my own post" are the common cases, to drop early and without a log line each.
+- **One event, several EDs:** a line in a channel two EDs are in is one event that both nodes keep, each for
+  its ED. That is the shared door's shape (one broadcast, each node keeps what is its own).
+
+**Not tried, said as it is:** a revocation (what one member's `auth.revoke` does to the other's token); group
+DMs (they need a third member); the same over HTTP through the edge's door instead of the socket (stage 4's
+gate); the app removed or its installer gone.
