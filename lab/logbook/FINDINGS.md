@@ -1474,7 +1474,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   SY.admin's side), never the node, which does not hold the address. It cannot ride `cd_deploy`'s answer, which
   goes at once (`accepted`, `state: deploying`) before the node is born. It can ride the read Cloud already makes
   to follow a connection (`cd_get` of its deployment, which carries `connection.state` today): the hive's side
-  adds the channel's door address there. No new action. Waiting for their word.
+  adds the channel's door address there. No new action. **Decided (the operator: *"si, la dirección va en
+  cd_get, sigamos"*).** A connection whose channel has no door carries no such field.
 - **Status:** the first point decided; its build is the skeleton's part (stage 3), details talked first; no code.
 
 ### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
