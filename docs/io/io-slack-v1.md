@@ -1890,10 +1890,20 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
    facts. Stages 3 and 4 are one release, gated live with Slack, tokens loaded by hand.
+   **Its talk, by points (2026-12-31).** Point 1, which events a node keeps (*"si queres empezar por DM
+   ahora, OK, el bot de slack que no llegue"*): a DM's event is the node's when the DM is its account's
+   (known from Slack's list; one never seen is asked of Slack once, with its own token, and one that is
+   another ED's is remembered and dropped without a log line, counted); the envelope's authorization is
+   not read; its own posts are dropped by its account's user; a program's message in its DM is delivered
+   as anyone's, Slackbot's alone stays aside; everything else is set aside and counted until stage 6.
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
    the gate, with A-566).
+   **The operator's scope rule (2026-12-31):** the node starts with DMs, and it is not done until
+   channels and the messaging people use in Slack to talk to each other are in (*"el nodo no queda lista
+   hasta terminar lo demas ... se cierra con este scope"*). Slackbot's notices never reach the ED
+   (*"bot de slack NO"*); what else stays out is seen in detail with this stage.
 
 ### 12.13 Stage 2's facts: Slack as a member on one shared app, live (2026-12-31)
 
