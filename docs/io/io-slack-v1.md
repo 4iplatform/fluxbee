@@ -1901,6 +1901,11 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    time); one that fails is dropped and counted, with no log line each; the app's signing secret is a
    second field of each ED's own vault entry, beside the member's token (`user_token`, `signing_secret`),
    so each node holds all it needs. Always in SY.vault, never in a config.
+   Point 3, catching up with no socket (*"acepto propuesta (a)"*): the node sweeps at each start, after
+   a wait at random; an event of a DM whose last reading is older than ten minutes makes it read that DM
+   from its mark; a whole sweep every hour, each node at a minute of its own. A lone message lost in a
+   quiet DM may wait up to an hour (the loss itself is FINDINGS A-571); one read for each DM each hour,
+   against the app's one allowance in its workspace.
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
