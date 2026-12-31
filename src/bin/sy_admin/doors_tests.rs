@@ -1,5 +1,5 @@
-//! A channel's shared door in SY.admin (docs/edge-ingress-spec-v6.md §18.4) against a scripted
-//! mesh: the orchestrator's inventory, a node's contract, SY.vault and the edge.
+//! A channel's shared door in SY.admin (docs/edge-ingress-spec-v6.md §18.4, §18.12) against a
+//! scripted mesh: the orchestrator's inventory, a node's contract, SY.vault and the edge.
 
 use super::*;
 use crate::tests::{dst_of, mesh_test_admin, reply_to};
@@ -13,6 +13,8 @@ use fluxbee_sdk::{
 
 const EDGE: &str = "SY.edge@ingress1";
 const NODE: &str = "IO.wapp.ed33nqduod@worker1";
+/// Another node of the channel, first by name.
+const OTHER_NODE: &str = "IO.wapp.aaa@worker1";
 const KEY_ENTRY: &str = "edge_door_key:wapp:ingress1";
 const TOKEN_ENTRY: &str = "edge_door_token:wapp:ingress1";
 
@@ -71,10 +73,12 @@ struct Mesh {
     contracts: BTreeMap<String, Value>,
     /// SY.vault's entries: `{value, metadata}` by key.
     vault: BTreeMap<String, Value>,
-    /// The edge's answer to an open; with none, it opens.
+    /// The edge's answer to an open, a close or its list; with none, it does it.
     edge_refuses: Option<&'static str>,
     /// The rows the edge was asked to open.
     rows: Vec<Value>,
+    /// The doors the edge has open, each by its channel: the row it was opened with.
+    open: BTreeMap<String, Value>,
     /// The closes the edge was asked.
     closes: Vec<Value>,
     /// Every request, by its message and its target.
@@ -89,6 +93,7 @@ impl Mesh {
             vault: BTreeMap::new(),
             edge_refuses: None,
             rows: Vec::new(),
+            open: BTreeMap::new(),
             closes: Vec::new(),
             asked: Vec::new(),
         }
@@ -96,6 +101,38 @@ impl Mesh {
 
     fn asked_of(&self, msg: &str) -> usize {
         self.asked.iter().filter(|(asked, _)| asked == msg).count()
+    }
+
+    /// Every request's message, in the order they came.
+    fn asked_in_order(&self) -> Vec<&str> {
+        self.asked.iter().map(|(asked, _)| asked.as_str()).collect()
+    }
+
+    /// What the edge lists (`EDGE_LIST_URLS`): a row that is no door, then its open doors.
+    fn listed(&self) -> Vec<Value> {
+        let mut rows = vec![json!({
+            "ich": "ich:11111111-1111-4111-8111-111111111111",
+            "url": "/e/ich:11111111-1111-4111-8111-111111111111",
+            "owner_l2_name": "IO.api.ed33nqduod@worker1",
+            "inbound_family": "user",
+            "auth_mode": "bearer",
+            "shared_door": null,
+        })];
+        for row in self.open.values() {
+            let key = row["ich"].as_str().unwrap_or_default();
+            rows.push(json!({
+                "ich": key,
+                "url": format!("/e/{key}"),
+                "owner_l2_name": "",
+                "inbound_family": row["inbound_family"],
+                "auth_mode": "public",
+                "shared_door": {
+                    "channel": row["shared_door"]["channel"],
+                    "headers": row["shared_door"]["headers"],
+                },
+            }));
+        }
+        rows
     }
 
     fn answer(&mut self, sent: &Message) -> Message {
@@ -177,7 +214,13 @@ impl Mesh {
                         MSG_EDGE_OPEN_URL_RESPONSE,
                         json!({ "status": "error", "error": why }),
                     ),
-                    None => reply_to(sent, MSG_EDGE_OPEN_URL_RESPONSE, json!({ "status": "ok" })),
+                    None => {
+                        let channel = sent.payload["shared_door"]["channel"]
+                            .as_str()
+                            .unwrap_or_default();
+                        self.open.insert(channel.to_string(), sent.payload.clone());
+                        reply_to(sent, MSG_EDGE_OPEN_URL_RESPONSE, json!({ "status": "ok" }))
+                    }
                 }
             }
             MSG_EDGE_CLOSE_URL => {
@@ -188,13 +231,33 @@ impl Mesh {
                         MSG_EDGE_CLOSE_URL_RESPONSE,
                         json!({ "status": "error", "error": why }),
                     ),
-                    None => reply_to(
-                        sent,
-                        MSG_EDGE_CLOSE_URL_RESPONSE,
-                        json!({ "status": "ok", "channel": sent.payload["channel"], "closed": true }),
-                    ),
+                    None => {
+                        self.open
+                            .remove(sent.payload["channel"].as_str().unwrap_or_default());
+                        reply_to(
+                            sent,
+                            MSG_EDGE_CLOSE_URL_RESPONSE,
+                            json!({ "status": "ok", "channel": sent.payload["channel"], "closed": true }),
+                        )
+                    }
                 }
             }
+            MSG_EDGE_LIST_URLS => match self.edge_refuses {
+                Some(why) => reply_to(
+                    sent,
+                    MSG_EDGE_LIST_URLS_RESPONSE,
+                    json!({ "status": "error", "error": why }),
+                ),
+                None => {
+                    let channels = self.listed();
+                    let version = channels.len();
+                    reply_to(
+                        sent,
+                        MSG_EDGE_LIST_URLS_RESPONSE,
+                        json!({ "status": "ok", "channels": channels, "version": version }),
+                    )
+                }
+            },
             other => panic!("a door's ask sent {other}"),
         }
     }
@@ -223,29 +286,50 @@ fn ask() -> Value {
     json!({ "channel": "wapp", "edge_node": EDGE })
 }
 
-/// The operator alone asks, and names the channel and the edge, no more.
+/// The installation's public edge, as the tests' registry tells it.
+fn public_edge() -> Result<String, String> {
+    Ok(EDGE.to_string())
+}
+
+/// What a node of the channel asks: its channel, and no more.
+fn node_ask() -> Value {
+    json!({ "channel": "wapp" })
+}
+
+/// The operator names the channel and may name the edge; with none named, the door is the
+/// installation's public edge's.
 #[test]
-fn an_ask_names_a_channel_and_an_edge_and_no_more() {
-    let read = |params: Value, caller: Option<&str>| Ask::from_params(EXTERNALIZE, &params, caller);
+fn the_operator_s_ask_names_a_channel_and_may_name_the_edge() {
+    let read = |params: Value| Ask::from_params(EXTERNALIZE, &params, None, &public_edge);
+    let asked = Ask {
+        channel: "wapp".to_string(),
+        edge_node: EDGE.to_string(),
+        edge_hive: "ingress1".to_string(),
+        node: None,
+    };
+    for named in [
+        ask(),
+        node_ask(),
+        json!({ "channel": " wapp ", "edge_node": null }),
+    ] {
+        assert_eq!(read(named.clone()), Ok(asked.clone()), "{named}");
+    }
+    // Another edge than the public one, when the operator names it.
     assert_eq!(
-        read(ask(), None),
+        read(json!({ "channel": "wapp", "edge_node": "SY.edge@ingress2" })),
         Ok(Ask {
-            channel: "wapp".to_string(),
-            edge_node: EDGE.to_string(),
-            edge_hive: "ingress1".to_string(),
+            edge_node: "SY.edge@ingress2".to_string(),
+            edge_hive: "ingress2".to_string(),
+            ..asked.clone()
         })
-    );
-    let ask_of_a_node = read(ask(), Some(NODE)).expect_err("a node asks");
-    assert_eq!(
-        (ask_of_a_node.http_status, ask_of_a_node.code),
-        (403, "UNAUTHORIZED")
     );
     for refused in [
         json!("wapp"),
         json!({ "edge_node": EDGE }),
-        json!({ "channel": "wapp" }),
         json!({ "channel": "Wapp", "edge_node": EDGE }),
         json!({ "channel": "wapp.x", "edge_node": EDGE }),
+        json!({ "channel": "wapp", "edge_node": "" }),
+        json!({ "channel": "wapp", "edge_node": 5 }),
         json!({ "channel": "wapp", "edge_node": "SY.edge" }),
         json!({ "channel": "wapp", "edge_node": "IO.wapp.x@ingress1" }),
         json!({ "channel": "wapp", "edge_node": "SY.edge@Ingress1" }),
@@ -255,17 +339,99 @@ fn an_ask_names_a_channel_and_an_edge_and_no_more() {
         json!({ "channel": "wapp", "edge_node": EDGE, "inbound_family": "user" }),
         json!({ "channel": "wapp", "edge_node": EDGE, "verify_token": "t" }),
     ] {
-        let refusal = read(refused.clone(), None).expect_err("refused");
+        let refusal = read(refused.clone()).expect_err("refused");
         assert_eq!(
             (refusal.http_status, refusal.code),
             (400, "INVALID_REQUEST"),
             "{refused}"
         );
     }
+    // With no edge named, the public edge must be told, and be an edge.
+    let no_edge = || Err::<String, String>("no connected ingress hive".to_string());
+    let not_an_edge = || Ok::<String, String>("SY.edge@Ingress1".to_string());
+    for public in [
+        &no_edge as &dyn Fn() -> Result<String, String>,
+        &not_an_edge,
+    ] {
+        let refusal =
+            Ask::from_params(EXTERNALIZE, &node_ask(), None, public).expect_err("no public edge");
+        assert_eq!(
+            (refusal.http_status, refusal.code),
+            (502, "EDGE_NOT_CONFIGURED")
+        );
+        // An edge the operator names is not asked of the installation.
+        assert!(Ask::from_params(EXTERNALIZE, &ask(), None, public).is_ok());
+    }
     assert!(names_a_channel(&ask()));
+    assert!(names_a_channel(&node_ask()));
     assert!(!names_a_channel(
         &json!({ "ich": "ich:x", "edge_node": EDGE })
     ));
+}
+
+/// Over the mesh a node of the channel asks for its own channel's door, names the channel alone,
+/// and closes none. No other caller asks for one.
+#[test]
+fn a_node_asks_for_its_own_channel_s_door_alone() {
+    let read = |action: &str, params: Value, caller: &str| {
+        Ask::from_params(action, &params, Some(caller), &public_edge)
+    };
+    assert_eq!(
+        read(EXTERNALIZE, node_ask(), NODE),
+        Ok(Ask {
+            channel: "wapp".to_string(),
+            edge_node: EDGE.to_string(),
+            edge_hive: "ingress1".to_string(),
+            node: Some(NODE.to_string()),
+        })
+    );
+    // Another channel's node, a node that is no IO, Archi, SY.deploy: none asks for this door,
+    // whatever else its ask names.
+    for caller in [
+        "IO.slack.ed33nqduod@worker1",
+        "IO.wappx.ed33nqduod@worker1",
+        "IO.wapp@worker1",
+        "AI.wapp.ed33nqduod@worker1",
+        "SY.architect@motherbee",
+        "SY.deploy@motherbee",
+    ] {
+        for params in [node_ask(), ask()] {
+            let refusal = read(EXTERNALIZE, params.clone(), caller).expect_err("another's door");
+            assert_eq!(
+                (refusal.http_status, refusal.code),
+                (403, "UNAUTHORIZED"),
+                "{caller} {params}"
+            );
+        }
+    }
+    // A caller that is no IO node is refused before its channel is read.
+    let refusal = read(
+        EXTERNALIZE,
+        json!({ "channel": "Wapp" }),
+        "SY.architect@motherbee",
+    )
+    .expect_err("no IO node");
+    assert_eq!((refusal.http_status, refusal.code), (403, "UNAUTHORIZED"));
+    // A node closes no door, its own channel's neither.
+    for params in [node_ask(), ask()] {
+        let refusal = read(UNEXTERNALIZE, params, NODE).expect_err("a node closes none");
+        assert_eq!((refusal.http_status, refusal.code), (403, "UNAUTHORIZED"));
+    }
+    // Its ask names its channel and no more: the edge is not a node's to pick.
+    for refused in [
+        ask(),
+        json!({ "channel": "wapp", "edge_node": null }),
+        json!({ "channel": "wapp", "ich": "wapp-webhook" }),
+        json!({ "channel": "Wapp" }),
+        json!({ "channel": 5 }),
+    ] {
+        let refusal = read(EXTERNALIZE, refused.clone(), NODE).expect_err("refused");
+        assert_eq!(
+            (refusal.http_status, refusal.code),
+            (400, "INVALID_REQUEST"),
+            "{refused}"
+        );
+    }
 }
 
 /// A channel's running nodes are the ones named `IO.<channel>.*` the routers see active.
@@ -490,12 +656,17 @@ async fn a_door_needs_a_running_node_that_declares_one() {
         assert!(mesh.vault.is_empty(), "{code}");
         assert!(mesh.rows.is_empty(), "{code}");
     }
-    // A node asks for nothing: refused before anything is sent.
+    // Another channel's node asks for nothing here: refused before anything is sent.
     let mut mesh = Mesh::with(contract_with_a_token());
     let refused = against(
         &mut harness,
         &mut mesh,
-        open(&ctx, &ctx.rpc, &ask(), Some(NODE)),
+        open(
+            &ctx,
+            &ctx.rpc,
+            &node_ask(),
+            Some("IO.slack.ed33nqduod@worker1"),
+        ),
     )
     .await;
     assert_eq!(refused.http_status, 403);
@@ -564,14 +735,16 @@ async fn closing_a_door_deletes_its_key_and_its_token() {
     assert_eq!(again.envelope["payload"]["key_deleted"], json!(false));
     assert_eq!(again.envelope["payload"]["token_deleted"], json!(false));
     // A node closes no door.
-    let refused = close(&ctx, &ctx.rpc, &ask(), Some(NODE)).await;
-    assert_eq!(refused.http_status, 403);
+    for params in [ask(), node_ask()] {
+        let refused = close(&ctx, &ctx.rpc, &params, Some(NODE)).await;
+        assert_eq!(refused.http_status, 403);
+    }
 }
 
 /// The address the operator gives the provider is the public base and the door's path.
 #[test]
 fn the_answer_gives_the_whole_address_when_the_hive_has_a_public_name() {
-    let asked = Ask::from_params(EXTERNALIZE, &ask(), None).expect("ask");
+    let asked = Ask::from_params(EXTERNALIZE, &ask(), None, &public_edge).expect("ask");
     let (family, door) =
         shared_door::declared_in(&contract_with_a_token()).expect("a door declared");
     let declared = Declared {
@@ -598,4 +771,295 @@ fn the_answer_gives_the_whole_address_when_the_hive_has_a_public_name() {
     assert_eq!(row["shared_door"]["token_ref"], json!(TOKEN_ENTRY));
     let row = door_row(&asked, "door-abc", &declared, &Token::None);
     assert_eq!(row["shared_door"]["token_ref"], Value::Null);
+}
+
+/// A node's ask opens its own channel's door on the installation's public edge, from the contract
+/// that node declares: one read, of it alone, and no inventory. It learns that the door is open,
+/// and nothing of its address. The next asks, another node's and the operator's, build the same
+/// row and keep the address.
+#[tokio::test]
+async fn a_node_s_ask_opens_its_channel_s_door_from_its_own_contract() {
+    let (ctx, mut harness) = mesh_test_admin("door-node-ask");
+    let mut mesh = Mesh::with(contract_without_a_token());
+    // Another node of the channel is running and comes first by name: it is not asked.
+    mesh.nodes.insert(0, running(OTHER_NODE));
+
+    let opened = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), Some(NODE)),
+    )
+    .await;
+    assert_eq!(opened.http_status, 200, "{}", opened.envelope);
+    assert_eq!(opened.envelope["action"], json!("externalize"));
+    assert_eq!(
+        opened.envelope["payload"],
+        json!({ "channel": "wapp", "open": true })
+    );
+    assert_eq!(mesh.asked[0], ("CONFIG_GET".to_string(), json!(NODE)));
+    assert_eq!(mesh.asked_of("CONFIG_GET"), 1);
+    assert_eq!(mesh.asked_of("INVENTORY_REQUEST"), 0);
+    assert_eq!(mesh.asked.last().expect("the open").1, json!(EDGE));
+    assert_eq!(mesh.rows.len(), 1);
+    assert_eq!(mesh.rows[0]["shared_door"]["channel"], json!("wapp"));
+    assert_eq!(mesh.rows[0]["shared_door"]["token_ref"], Value::Null);
+    let key = mesh.rows[0]["ich"].as_str().expect("the key").to_string();
+    assert_eq!(mesh.vault[KEY_ENTRY]["value"]["secret"], json!(key));
+    assert!(!mesh.vault.contains_key(TOKEN_ENTRY));
+
+    // The other node asks: its own contract is read, the row is the same.
+    mesh.contracts
+        .insert(OTHER_NODE.to_string(), contract_without_a_token());
+    let again = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), Some(OTHER_NODE)),
+    )
+    .await;
+    assert_eq!(again.http_status, 200, "{}", again.envelope);
+    assert_eq!(
+        again.envelope["payload"],
+        json!({ "channel": "wapp", "open": true })
+    );
+    assert_eq!(mesh.rows.len(), 2);
+    assert_eq!(mesh.rows[0], mesh.rows[1]);
+    assert_eq!(mesh.asked_of(MSG_VAULT_PUT), 1, "the key is written once");
+
+    // The operator's ask with no edge named is the public edge's, and gets the address.
+    let by_operator = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), None),
+    )
+    .await;
+    assert_eq!(by_operator.http_status, 200, "{}", by_operator.envelope);
+    let payload = &by_operator.envelope["payload"];
+    assert_eq!(payload["edge_node"], json!(EDGE));
+    assert_eq!(payload["url"], json!(format!("/e/{key}")));
+    assert_eq!(payload["built_from"]["node"], json!(OTHER_NODE));
+    assert_eq!(mesh.rows[2], mesh.rows[0]);
+}
+
+/// A node that asks and does not answer the read of its contract, or declares no door, gets no
+/// door: nothing is minted and the edge is not asked.
+#[tokio::test]
+async fn a_node_s_ask_needs_its_own_contract_to_declare_a_door() {
+    let (ctx, mut harness) = mesh_test_admin("door-node-refused");
+    let mut silent = Mesh::with(contract_without_a_token());
+    silent.contracts.clear();
+    let mut no_door = Mesh::with(json!({
+        "node_family": "IO",
+        "channel": "wapp",
+        "reach": { "kind": "connects", "family": "wapp" },
+    }));
+    for (mesh, status, code) in [
+        (&mut silent, 504, "NO_NODE_ANSWERED"),
+        (&mut no_door, 409, "NO_DOOR_DECLARED"),
+    ] {
+        let refused = against(
+            &mut harness,
+            mesh,
+            open(&ctx, &ctx.rpc, &node_ask(), Some(NODE)),
+        )
+        .await;
+        assert_eq!(refused.http_status, status, "{}", refused.envelope);
+        assert_eq!(refused.envelope["error_code"], json!(code));
+        assert_eq!(refused.envelope["payload"], Value::Null);
+        assert_eq!(mesh.asked_in_order(), vec!["CONFIG_GET"], "{code}");
+        assert!(mesh.vault.is_empty(), "{code}");
+        assert!(mesh.rows.is_empty(), "{code}");
+    }
+}
+
+/// A door that greets with a token: a node's ask mints none, since nobody would see it, and is
+/// refused with nothing written until the operator has opened the door once. From then on the
+/// node's ask opens it and the token stays.
+#[tokio::test]
+async fn a_node_s_ask_mints_no_greeting_token() {
+    let (ctx, mut harness) = mesh_test_admin("door-node-token");
+    let mut mesh = Mesh::with(contract_with_a_token());
+
+    let waits = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), Some(NODE)),
+    )
+    .await;
+    assert_eq!(waits.http_status, 409, "{}", waits.envelope);
+    assert_eq!(waits.envelope["error_code"], json!("DOOR_TOKEN_NOT_SET"));
+    assert!(waits.envelope["error_detail"]
+        .as_str()
+        .is_some_and(|detail| detail.contains("the operator opens the door once")));
+    assert_eq!(
+        mesh.asked_in_order(),
+        vec!["CONFIG_GET", MSG_VAULT_GET_METADATA]
+    );
+    assert!(mesh.vault.is_empty());
+    assert!(mesh.rows.is_empty());
+
+    let by_operator = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), None),
+    )
+    .await;
+    assert_eq!(by_operator.http_status, 200, "{}", by_operator.envelope);
+    let token = by_operator.envelope["payload"]["token"]
+        .as_str()
+        .expect("the token, shown to the operator")
+        .to_string();
+
+    let opened = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &node_ask(), Some(NODE)),
+    )
+    .await;
+    assert_eq!(opened.http_status, 200, "{}", opened.envelope);
+    assert_eq!(
+        opened.envelope["payload"],
+        json!({ "channel": "wapp", "open": true })
+    );
+    assert_eq!(mesh.rows.len(), 2);
+    assert_eq!(mesh.rows[0], mesh.rows[1]);
+    assert_eq!(mesh.rows[1]["shared_door"]["token_ref"], json!(TOKEN_ENTRY));
+    assert_eq!(mesh.asked_of(MSG_VAULT_PUT), 2, "nothing written again");
+    assert_eq!(mesh.vault[TOKEN_ENTRY]["value"]["secret"], json!(token));
+}
+
+/// Two nodes of a channel that ask at once are served one after the other: the second's first
+/// request comes after the first's door is open, and both build the same row.
+#[tokio::test]
+async fn asks_for_a_door_are_served_one_at_a_time() {
+    let (ctx, mut harness) = mesh_test_admin("door-one-at-a-time");
+    let mut mesh = Mesh::with(contract_without_a_token());
+    mesh.contracts
+        .insert(OTHER_NODE.to_string(), contract_without_a_token());
+    let params = node_ask();
+
+    let (first, second) = against(&mut harness, &mut mesh, async {
+        tokio::join!(
+            open(&ctx, &ctx.rpc, &params, Some(NODE)),
+            open(&ctx, &ctx.rpc, &params, Some(OTHER_NODE)),
+        )
+    })
+    .await;
+    assert_eq!(first.http_status, 200, "{}", first.envelope);
+    assert_eq!(second.http_status, 200, "{}", second.envelope);
+    assert_eq!(
+        mesh.asked_in_order(),
+        vec![
+            // The first, whole: its contract, no token to keep, the key minted, the open.
+            "CONFIG_GET",
+            MSG_VAULT_DELETE,
+            MSG_VAULT_GET,
+            MSG_VAULT_PUT,
+            MSG_EDGE_OPEN_URL,
+            // Then the second: the key is there.
+            "CONFIG_GET",
+            MSG_VAULT_DELETE,
+            MSG_VAULT_GET,
+            MSG_EDGE_OPEN_URL,
+        ]
+    );
+    assert_eq!(mesh.asked[0].1, json!(NODE));
+    assert_eq!(mesh.asked[5].1, json!(OTHER_NODE));
+    assert_eq!(mesh.rows.len(), 2);
+    assert_eq!(mesh.rows[0], mesh.rows[1]);
+}
+
+/// The read says whether the public edge has the channel's door open, and its address: asked of
+/// the edge's list alone, of no vault entry and of no node.
+#[tokio::test]
+async fn the_read_says_whether_a_channel_s_door_is_open_and_its_address() {
+    let (mut ctx, mut harness) = mesh_test_admin("door-read");
+    ctx.public_base_url = Some("https://hive.example.com".to_string());
+    let mut mesh = Mesh::with(contract_without_a_token());
+    let params = node_ask();
+    let not_open = json!({
+        "channel": "wapp",
+        "edge_node": EDGE,
+        "open": false,
+        "url": null,
+        "public_url": null,
+    });
+
+    let before = against(&mut harness, &mut mesh, read(&ctx, &ctx.rpc, &params)).await;
+    assert_eq!(before.http_status, 200, "{}", before.envelope);
+    assert_eq!(before.envelope["action"], json!("get_channel_door"));
+    assert_eq!(before.envelope["payload"], not_open);
+    assert_eq!(
+        mesh.asked,
+        vec![(MSG_EDGE_LIST_URLS.to_string(), json!(EDGE))]
+    );
+
+    let opened = against(
+        &mut harness,
+        &mut mesh,
+        open(&ctx, &ctx.rpc, &params, Some(NODE)),
+    )
+    .await;
+    assert_eq!(opened.http_status, 200, "{}", opened.envelope);
+    let key = mesh.rows[0]["ich"].as_str().expect("the key").to_string();
+    let asked_before = mesh.asked.len();
+    let open_now = against(&mut harness, &mut mesh, read(&ctx, &ctx.rpc, &params)).await;
+    assert_eq!(open_now.http_status, 200, "{}", open_now.envelope);
+    assert_eq!(
+        open_now.envelope["payload"],
+        json!({
+            "channel": "wapp",
+            "edge_node": EDGE,
+            "open": true,
+            "url": format!("/e/{key}"),
+            "public_url": format!("https://hive.example.com/e/{key}"),
+        })
+    );
+    assert_eq!(mesh.asked.len(), asked_before + 1, "the edge's list alone");
+    // Another channel's door is not this one.
+    let other = against(
+        &mut harness,
+        &mut mesh,
+        read(&ctx, &ctx.rpc, &json!({ "channel": "slack" })),
+    )
+    .await;
+    assert_eq!(other.envelope["payload"]["open"], json!(false));
+    assert_eq!(other.envelope["payload"]["url"], Value::Null);
+
+    // An edge that does not list says so, and the read says nothing of the door.
+    mesh.edge_refuses = Some("busy");
+    let refused = against(&mut harness, &mut mesh, read(&ctx, &ctx.rpc, &params)).await;
+    assert_eq!(refused.http_status, 502, "{}", refused.envelope);
+    assert_eq!(refused.envelope["error_code"], json!("EDGE_REFUSED"));
+    assert_eq!(refused.envelope["payload"], Value::Null);
+    mesh.edge_refuses = None;
+
+    // Closed by the operator, it reads as not open.
+    let closed = against(
+        &mut harness,
+        &mut mesh,
+        close(&ctx, &ctx.rpc, &params, None),
+    )
+    .await;
+    assert_eq!(closed.http_status, 200, "{}", closed.envelope);
+    let after = against(&mut harness, &mut mesh, read(&ctx, &ctx.rpc, &params)).await;
+    assert_eq!(after.envelope["payload"], not_open);
+
+    // It takes a channel's name and no more, and asks nobody when it is refused.
+    let asked_before = mesh.asked.len();
+    for refused in [
+        json!("wapp"),
+        json!({}),
+        json!({ "channel": "Wapp" }),
+        json!({ "channel": "wapp", "edge_node": EDGE }),
+    ] {
+        let refusal = read(&ctx, &ctx.rpc, &refused).await;
+        assert_eq!(refusal.http_status, 400, "{refused}");
+        assert_eq!(refusal.envelope["error_code"], json!("INVALID_REQUEST"));
+    }
+    // With no public edge to tell, it says so.
+    ctx.public_edge_node = Some("ingress1".to_string());
+    let no_edge = read(&ctx, &ctx.rpc, &params).await;
+    assert_eq!(no_edge.http_status, 502, "{}", no_edge.envelope);
+    assert_eq!(no_edge.envelope["error_code"], json!("EDGE_NOT_CONFIGURED"));
+    assert_eq!(mesh.asked.len(), asked_before);
 }

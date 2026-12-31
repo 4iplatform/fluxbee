@@ -295,10 +295,10 @@ caller and the action; a command with no stamped caller is refused too.
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
 | `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `set_installation_blob_store`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`, and the writes of a tenant's legal entity and a person's data, `set_legal_entity`, `set_position`, `remove_position`, `update_person`; `MeshAccess::Cloud`); it reads the legal entity (`get_legal_entity`) | `authorize_llm_usage_scope` |
 | `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders, an ED's settings, and a tenant's legal entity and a person's data among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts`, `refuse_cloud_identity_write` |
-| `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document (`set_capability_document`, its alone), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`), its tenant's keys (`vault_list`, `vault_assign`) and an ED's system mailbox (`ed_mailbox_status`, `ed_mailbox_make`, `ed_mailbox_delete`, the last two its alone); nothing else ([SY.deploy's orders](#sydeploys-orders), [The EDs' system mailboxes](#the-eds-system-mailboxes)) | `authorize_deploy_step` |
+| `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document (`set_capability_document`, its alone), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`), its tenant's keys (`vault_list`, `vault_assign`), an ED's system mailbox (`ed_mailbox_status`, `ed_mailbox_make`, `ed_mailbox_delete`, the last two its alone) and the read of a channel's shared door (`get_channel_door`); nothing else ([SY.deploy's orders](#sydeploys-orders), [The EDs' system mailboxes](#the-eds-system-mailboxes)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
-| `IO.*@H` | `externalize` and `unexternalize` of a channel it owns; `list_externalized` shows only its rows | `authorize_channel_command`, `filter_externalized_channels_for_caller` |
+| `IO.*@H` | `externalize` and `unexternalize` of a channel it owns; `externalize {channel}` of its own channel's shared door (`IO.<channel>.*` for `<channel>`, no other field); `list_externalized` shows only its rows | `authorize_channel_command`, `doors::Ask::from_params`, `filter_externalized_channels_for_caller` |
 | `AI.*@H`, `IO.*@H`, `WF.*@H` | `publish_artifact` (the caller needs a complete identity registration; its tenant owns the publication), and `unpublish_artifact` of its own publications only (FINDINGS A-243, since 0.1.137, where only `AI.*@H` might) | `authorize_artifact_publisher`, `resolve_artifact_publisher`, `handle_unpublish_artifact` |
 
 - **The table lives next to the catalog.** `mesh_access`, right after `INTERNAL_ACTION_REGISTRY`,
@@ -391,24 +391,49 @@ Other checks:
   `node_control_config_get`/`node_control_config_set` on `SY.admin@motherbee`, which reads and
   sets the executor catalog. Over the mesh only Archi asks for those two and for
   `send_node_message`.
-- **A channel's shared door** (`externalize {channel, edge_node}`, `unexternalize {channel,
-  edge_node}`; `src/bin/sy_admin/doors.rs`, [edge-ingress-spec-v6](../edge-ingress-spec-v6.md)
-  §18.4) is the operator's alone: a node that asks gets `403 UNAUTHORIZED`. It takes those two
-  fields and no other. SY.admin finds the channel's running nodes in the inventory (`IO.<channel>.*`,
-  `active`), reads the contract of the first that answers `CONFIG_GET` (at most three asked) and
-  the door it declares (`fluxbee_sdk::shared_door::declared_in`), reads or mints the door's key
-  (`edge_door_key:<channel>:<edge hive>`, its own vault entry, so a door asked for again keeps its
-  address, an edge reinstalled included), mints the greeting token when the contract names one and
-  the door has none (`edge_door_token:<channel>:<edge hive>`, the edge's entry), builds the row
-  and opens it (`EDGE_OPEN_URL`). It answers `url` (`/e/<key>`) and `public_url`, the `family`,
-  `pattern`, `headers` and `greeting`, `built_from` (the node and the version it says it runs)
-  and `token`: the greeting token when it was minted in this call, shown once, else `null` with
-  `token_kept` true. A lost token is replaced by closing the door and asking for it again (a new
-  address). Refusals: `409 NO_NODE_RUNNING`, `409 NO_DOOR_DECLARED`, `504 NO_NODE_ANSWERED`,
-  `503 INVENTORY_UNAVAILABLE` or `VAULT_UNAVAILABLE`, `502 EDGE_REFUSED` or `EDGE_UNREACHABLE`
-  (a token minted for an open the edge did not take is deleted). Closing asks the edge to close
-  the door by its channel, then deletes both vault entries; an edge that does not answer keeps
-  them. No log line holds the key or the token.
+- **A channel's shared door** (`externalize {channel}`, `unexternalize {channel}`,
+  `get_channel_door {channel}`; `src/bin/sy_admin/doors.rs`,
+  [edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18.4, §18.12).
+  - **Who asks for one.** A node of the channel, over the mesh, for its own channel's door and
+    with `channel` alone: `IO.slack.ed33nqduod@worker1` asks for `slack`. Any other mesh caller,
+    another channel's node and Archi among them, gets `403 UNAUTHORIZED`, and so does a node that
+    asks to close one. The operator asks for any channel's, and may name the edge (`edge_node`).
+    With no edge named the door is the installation's public edge's, found as a page's is
+    (`resolve_public_edge_node`: `admin.public_edge_node`, else the one connected ingress); with
+    none to tell, `502 EDGE_NOT_CONFIGURED`. No other field is taken.
+  - **What it is built from.** A node's ask: the contract that node declares, by one `CONFIG_GET`
+    to it. The operator's: the channel's running nodes in the inventory (`IO.<channel>.*`,
+    `active`), the first that answers `CONFIG_GET` (at most three asked). Either way the door is
+    the one the contract declares (`fluxbee_sdk::shared_door::declared_in`).
+  - **The open.** SY.admin reads or mints the door's key (`edge_door_key:<channel>:<edge hive>`,
+    its own vault entry, so a door asked for again keeps its address, an edge reinstalled
+    included), builds the row and opens it (`EDGE_OPEN_URL`). Every ask does the whole of it:
+    SY.admin keeps no memory of an open door.
+  - **The greeting token**, when the contract names one (`edge_door_token:<channel>:<edge hive>`,
+    the edge's entry): the operator's ask mints it when the door has none and shows it once. A
+    node's ask mints none, since nobody would see it: with none held it gets
+    `409 DOOR_TOKEN_NOT_SET`, with nothing written, until the operator has opened the door.
+  - **One at a time.** An open and a close hold `AdminContext::channel_door_lock` for their
+    whole work, the operator's included: the nodes of a channel that start together wait their
+    turn, and two first opens do not mint two keys.
+  - **The answers.** A node gets `{channel, open: true}`: no address, no key, no token. The
+    operator gets `url` (`/e/<key>`) and `public_url`, the `family`, `pattern`, `headers` and
+    `greeting`, `built_from` (the node and the version it says it runs) and `token`: the greeting
+    token when it was minted in this call, shown once, else `null` with `token_kept` true. A lost
+    token is replaced by closing the door and asking for it again (a new address).
+  - **Refusals:** `409 NO_NODE_RUNNING`, `409 NO_DOOR_DECLARED`, `504 NO_NODE_ANSWERED` (for a
+    node's ask, the asker itself did not answer), `503 INVENTORY_UNAVAILABLE` or
+    `VAULT_UNAVAILABLE`, `502 EDGE_REFUSED` or `EDGE_UNREACHABLE` (a token minted for an open the
+    edge did not take is deleted).
+  - **Closing**, the operator's alone, asks the edge to close the door by its channel, then
+    deletes both vault entries; an edge that does not answer keeps them.
+  - **Reading**, `get_channel_door` (`GET /channels/{channel}/door`, in the catalog): whether the
+    public edge has the channel's door open, and its address. SY.admin asks the edge's list
+    (`EDGE_LIST_URLS`) and reads no vault entry. It answers `channel`, `edge_node`, `open`, and
+    with the door open `url` and `public_url` (both `null` otherwise). The operator, Archi
+    (`GET /channels/<channel>/door` as an SCMD) and SY.deploy, by its row, ask it; no IO node,
+    and it is not one of Fluxbee Cloud's actions. The command log does not record it.
+  - No log line holds the key or the token.
 - **The secrets only their node reads are never read back** (FINDINGS A-316, since 0.1.139): an
   externalized endpoint's bearer (`edge_channel_secret:<ich>`, the Cloud's door among them), the
   edge's TLS key (`edge_tls*`), each owned by its edge, and SY.web's key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
@@ -523,6 +548,8 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `cognition_clear` | `SY.cognition@<hive>` | `COGNITION_CLEAR` → `COGNITION_CLEAR_RESPONSE` (`handle_cognition_clear`) |
 | `node_control_config_get/set`, `send_node_message` | the node; a bare name is a node of the path's hive, and a name of another hive is refused (`node_name_on_hive`, FINDINGS A-127) | `CONFIG_GET`, `CONFIG_SET`; the message as given, with no answer awaited |
 | `externalize`, `unexternalize`, `list_externalized` | `SY.edge@<hive>` | `EDGE_OPEN_URL`, `EDGE_CLOSE_URL`, `EDGE_LIST_URLS` |
+| `externalize` of a channel's shared door | the node whose contract the door is built from (the asker, or a running node of the channel), `SY.vault@motherbee`, then the edge | `CONFIG_GET`, `VAULT_GET`, `VAULT_GET_METADATA`, `VAULT_PUT`, `VAULT_DELETE`, `EDGE_OPEN_URL` |
+| `get_channel_door` | the installation's public edge | `EDGE_LIST_URLS` |
 | `publish_cloud_endpoint` | `SY.cloud@motherbee` (the record), then `SY.vault@motherbee` and the edge (its externalize, the token's mint), then, when the run names `cloud_origins`, the public edge and `SY.web@motherbee`, then, when the door moved, the edge it moved from | the record first (FINDINGS A-255, A-317): `CONFIG_GET` to SY.cloud and, unless its config names that edge already, a `CONFIG_SET` of that config with `io.edge_node`, at its `config_version` + 1, which SY.cloud keeps in its own config file and trusts at once; a read not answered, or a write refused as stale, not delivered or not answered, is tried once more, 30 s in all (`record_cloud_edge`, `set_cloud_edge`); then `VAULT_*`, `EDGE_OPEN_URL`; last, when the record named another edge, `EDGE_CLOSE_URL` of SY.cloud's channel to that edge, 15 s, tried once more at once (`close_moved_cloud_door`). The door is SY.cloud's channel, the ICH whose id comes from its type `cloud` and its outside name `door` and which SY.cloud writes on its own system ILK when it starts (a channel holds no address), read from identity's shared memory: none, or one disabled, answers `400 INVALID_REQUEST` (`resolve_cloud_door_ich`). One run at a time (`cloud_door_lock`, in SY.admin's context): one asked while another runs is refused at once, `409 BUSY` with `payload.retryable: true`, nothing read, recorded or minted (`cloud_door_busy`). `edge_node` must be `SY.edge@<hive>` (`is_cloud_door_edge`), before anything is read or recorded. The answer is the externalize's (`url`, `ich`, `owner_l2_name`, `edge_node`, `token`), with `cloud_origins`, `cloud_origins_persisted` when the run named them, and, on a move, `previous_edge_node` and `previous_edge_closed`; an old door that did not close, asked twice, is in a `warning`, with the `unexternalize` that closes it once that edge answers (`moved_cloud_door_warning`). On a move SY.cloud drops what comes through the old door from the record on, a few seconds before that door closes. The previous token stops at once on a move; on a rotation on the same edge it works for up to 10 minutes (SY.edge's grace, in its memory: the edge keeps one previous token, and a restart or another run ends it sooner). Nothing extends it. A record that fails answers `502 CONFIG_RECORD_FAILED` before anything is minted (FINDINGS A-273, A-317): no token, no door opened or closed, so a token the Cloud holds works as before. Only when a `CONFIG_SET` got no answer does the detail say SY.cloud may have applied it all the same, and on a move to put `io.edge_node` back to the old edge with `node_control_config_set` first (`cloud_edge_maybe_written`): meanwhile SY.cloud drops every Cloud request through the old door. The cause is fixed first, then `publish_cloud_endpoint` runs again, on the motherbee's HTTP API (`POST /hives/motherbee/cloud/endpoint`) or through Archi, which shows the token once and keeps it masked (FINDINGS A-124). A door that does not open (the externalize's error) puts the record back as it was, a `CONFIG_SET` of the edge SY.cloud trusted before or of none, 30 s in all (`put_back_cloud_edge_record`), and the error's detail says so, or that SY.cloud may still trust the run's edge and how to put it back. When the edge refused the open or did not answer it, the vault had already taken the token this run minted, which no one received: SY.admin first rolls `edge_channel_secret:<ich>` back to the token before it (`VAULT_ROLLBACK` to SY.vault, 5 s, `roll_back_cloud_token`; the operator's call of 2026-11-12 on FINDINGS A-317), so the vault holds the token the door served before the run, and the detail says it rolled back (`cloud_token_said`): on a rotation on the same edge, when the edge refused the open or the router did not reach it, the token that edge serves and reads again when it restarts; on a move, the old edge's, though the key stays the new edge's (this run's put made it the owner, and a rollback does not change it), so the old edge reads none once it restarts and the run goes again on an edge that answers. An edge that did not answer the open (`StoredChannelToken`'s `open_unanswered`: any error of `EDGE_OPEN_URL` but the router's `UNREACHABLE` or `TTL_EXCEEDED`, `never_reached`; a 15 s timeout above all) may have taken it all the same: SY.edge answers an open, then reads its token from the vault, and the rollback reaches the vault, not the edge's memory (a `VAULT_SECRET_CHANGED` re-reads only an entry with no token). It then serves this run's token until it restarts, and on a rotation the Cloud's beside it only for up to 10 minutes after the open (its grace); the detail says so, and that the run goes again on an edge that answers (0.1.139's integration review). A rollback SY.vault refused, or that did not reach it, changed nothing and is asked once more at once; one SY.vault did not answer in time is not asked again, since a rollback swaps the token and the one before it; `NO_PREVIOUS_VERSION` means no token before this run. Each of these is logged, nothing asks again later, and the detail says the vault then holds (or, unanswered, may hold) the token no one received, which the edge the door was on reads when it restarts (after a move it reads none, the key being the new edge's). A run takes up to 110 s by its bounds, and the exposure lock's wait when it names `cloud_origins`; one whose door does not open, up to 115 s; Archi waits 240 s for it. A token goes out once, only in an ok answer, and in no error or log line. When the run names `cloud_origins`, once its door is open: the exposure lock waited for, the exposures registry written, then `EDGE_WEB_ROUTES` (with `frame_origins`) to the public edge and `IO_WEB_EXPOSURES` (with `cloud_origins`) to SY.web together, 5 s each ([Cloud's origins](#clouds-origins)) |
 | `publish_artifact` | the producer's hive's `SY.orchestrator` when the blob is not on the motherbee yet, then `SY.blob@motherbee`, then the public edge | `SYSTEM_SYNC_HINT`, `BLOB_CURATE`, `EDGE_PUBLISH_BLOB` |
 | `unpublish_artifact` | the publication's edge, then `SY.blob@motherbee` | `EDGE_UNPUBLISH_BLOB`, `BLOB_RELEASE` ([Publications](#publications-and-the-audit-log)) |
@@ -2664,7 +2691,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 39, 148 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 40, 150 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2678,6 +2705,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `publish_artifact` | — (mesh only) | Publish an existing BlobRef through SY.edge. Mesh-only: the router-stamped AI.*, IO.* or WF.* caller, on a worker or the motherbee, becomes the publication owner. |
 | `unpublish_artifact` | `POST /artifacts/unpublish` | Take a public page down before it expires, by its publication_id or the key of its link. The operator takes down any page; over the mesh an AI.*, IO.* or WF.* node takes down only its own. |
 | `list_published_artifacts` | `GET /artifacts` | List the public pages that are up, newest first: each one's publication_id (what unpublish_artifact takes), status, file name, content type, size, tenant, publisher, edge, and when it went up and expires. Never a link's key. |
+| `get_channel_door` | `GET /channels/{channel}/door` | Read whether a channel's shared door is open on the installation's public edge, and its address: channel, edge_node, open, url (the edge's path, /e/<key>) and public_url (the hive's public base and that path, the address the provider is given), both null while it is not open. The channel is the middle of its nodes' names (slack for the nodes named IO.slack.*). A node of the channel opens its door at its start, or the operator does (POST /channels/externalize); this read opens nothing. |
 | `list_versions` | `GET /versions` | List core and runtime versions across hives, and each hive's installation file. |
 | `get_versions` | `GET /hives/{hive}/versions` | Read core and runtime versions for one hive, and its installation file. |
 | `get_installation` | `GET /installation` | Read the installation file: the motherbee's (its version, hash, state and ai: the default provider and each provider's model), the versions recorded with their values (the newest 20 unless asked), and each hive's copy with the config update it applied last. |

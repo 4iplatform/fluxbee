@@ -13813,6 +13813,15 @@ fn translate_scmd(
             target_hive: local_hive_id.to_string(),
             params: scmd_page_params(raw_query, json!({}), SCMD_PAGE_KEYS),
         }),
+        // Whether a channel's shared door is open on the public edge, and its address
+        // (docs/edge-ingress-spec-v6.md §18.12). Opening and closing one are no SCMD: a node of
+        // the channel asks for its own, and the operator's two calls are SY.admin's HTTP API.
+        ("GET", ["channels", channel, "door"]) => Ok(AdminTranslation {
+            admin_target,
+            action: "get_channel_door".to_string(),
+            target_hive: local_hive_id.to_string(),
+            params: json!({ "channel": channel }),
+        }),
         ("GET", ["config", "storage"]) => Ok(AdminTranslation {
             admin_target,
             action: "get_storage".to_string(),
@@ -34685,6 +34694,12 @@ mod tests {
                 "motherbee",
                 json!({}),
             ),
+            (
+                "curl -X GET /channels/slack/door".to_string(),
+                "get_channel_door",
+                "motherbee",
+                json!({ "channel": "slack" }),
+            ),
         ] {
             let translated = translate_scmd("motherbee", parse(&raw))
                 .unwrap_or_else(|err| panic!("{raw}: {err}"));
@@ -34698,6 +34713,7 @@ mod tests {
             "\"list_streams\" => \"curl -X GET /hives/worker-220/streams\"",
             "\"list_tenant_nodes\" => \"curl -X GET /hives/motherbee/identity/tenants/tnt:.../nodes\"",
             "\"list_exposures\" => \"curl -X GET /web/exposures\"",
+            "\"get_channel_door\" => \"curl -X GET /channels/slack/door\"",
         ] {
             assert!(admin_src.contains(example), "{example}");
         }

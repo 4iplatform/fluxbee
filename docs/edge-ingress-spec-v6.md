@@ -563,28 +563,32 @@ Meta's (WhatsApp), the tested case that keeps what July built:
 
 ### 18.4 The operator's act (SY.admin)
 
-- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone as built.
-  *Agreed 2026-12-31, not built:* the channel's own nodes ask for it too, each at its start
-  (§18.12, FINDINGS A-570). The operator does not see Archi as the path.
+- **Asking for a door:** `externalize { channel }`, by two callers (§18.12, FINDINGS A-570): a
+  node of the channel for its own channel's door, and the operator, who may name the edge
+  (`edge_node`; with none, the installation's public edge). The operator does not see Archi as
+  the path.
   `channel` is the node family's middle name: `slack` for the nodes named `IO.slack.*`.
 - **What SY.admin does:**
-  1. finds a running node of that channel and reads its contract (`CONFIG_GET`, as it already
-     does); with none running it refuses, saying so;
+  1. reads the contract the door is built from (`CONFIG_GET`, as it already does): the asker's
+     own for a node's ask; for the operator's, a running node's of that channel, and with none
+     running it refuses, saying so;
   2. mints the door's key, the unguessable part of the address, or reads the one this channel
      already has;
   3. mints the greeting's token when the contract names one, and keeps it in SY.vault for the
-     edge, as today. A door's vault entries are named by its channel, never by its key: SY.vault's
-     change notice names a key to every node (FINDINGS A-567);
+     edge, as today: for the operator's ask alone, a node's mints none (§18.12). A door's vault
+     entries are named by its channel, never by its key: SY.vault's change notice names a key to
+     every node (FINDINGS A-567);
   4. builds the row: the key, the family, the greeting, the headers, and the pattern `IO.<channel>.*`
      in every hive;
   5. opens it on the edge with `EDGE_OPEN_URL` (§7.6) and waits for its yes.
-- **The answer:** the address, the node and the runtime version the row was built from, and the
-  greeting's token, shown this once.
-- **Asking again** rebuilds the row from a running node's contract and keeps the address. Nothing
-  rebuilds a door by itself: a node's new version that declares a header more takes effect when
-  the operator asks again.
-- **Closing:** `unexternalize { channel, edge_node }`, the operator alone. The door's key and its
-  token are deleted with it.
+- **The answer:** to the operator, the address, the node and the runtime version the row was
+  built from, and the greeting's token, shown this once; to a node, that its channel's door is
+  open, and no more.
+- **Asking again** rebuilds the row from the contract and keeps the address. A node's new
+  version that declares a header more takes effect at that node's next start, when it asks, or
+  when the operator asks again.
+- **Closing:** `unexternalize { channel }`, the operator alone (`edge_node` as for the ask). The
+  door's key and its token are deleted with it.
 - **`list_externalized`** shows a door with its channel, its family, its headers and its pattern.
 - **What goes:** the parameters `fanout_family`, `verify_token` and the operator-typed key of
   today's fan-out, and the family's default `user`.
@@ -759,7 +763,10 @@ What the build made exact, beyond the text above. Each point is in the code and 
 - **The IO side** (§18.6): agreed by points, not built
   ([io-skeleton-v1](io/io-skeleton-v1.md) row 11).
 
-### 18.12 A node asks for its channel's door (agreed 2026-12-31, not built)
+### 18.12 A node asks for its channel's door (agreed 2026-12-31; SY.admin's side built)
+
+*Built so far: SY.admin's side, below under "As built in SY.admin". Not built yet: the skeleton's
+ask ([io-skeleton-v1](io/io-skeleton-v1.md) row 11) and SY.deploy's read for `cd_get`.*
 
 Agreed with the operator by points, each read in the code first. Their words are in
 [io-slack-v1](io/io-slack-v1.md) §12.12, and the node's side in
@@ -805,3 +812,24 @@ Agreed with the operator by points, each read in the code first. Their words are
   Cloud, and the address is stored nowhere.
 - **Not built with it:** a node noticing that its door was closed or lost after the yes; the
   three channel actions in Archi's catalog.
+
+**As built in SY.admin** (`src/bin/sy_admin/doors.rs`; [SY.admin](nodes/sy-admin.md), "A
+channel's shared door"):
+
+- **A node's ask:** `externalize { channel }` over the mesh, `channel` its only field. Admitted
+  when the router-stamped caller is `IO.<channel>.*`; any other mesh caller, and a node's
+  `unexternalize`, get `403 UNAUTHORIZED`. Its answer is `{ channel, open: true }`.
+- **Its refusals**, each with words: `504 NO_NODE_ANSWERED` (the asker did not answer the read of
+  its contract within 5 s), `409 NO_DOOR_DECLARED`, `409 DOOR_TOKEN_NOT_SET` (the contract names
+  a greeting token and the door has none yet: the operator opens it once), `502
+  EDGE_NOT_CONFIGURED` (the public edge cannot be told), `502 EDGE_REFUSED` or
+  `EDGE_UNREACHABLE`, `503 VAULT_UNAVAILABLE`. None is final for the node: it asks again.
+- **The order of a node's open:** its contract, the token (kept, or the refusal above, so that a
+  door that waits for the operator leaves nothing in the vault), the key, the edge.
+- **One at a time:** one lock in SY.admin (`channel_door_lock`) held by an open and by a close
+  for their whole work. The asker's own wait is the skeleton's.
+- **The read:** `get_channel_door { channel }`, `GET /channels/{channel}/door`, in the catalog.
+  It answers `channel`, `edge_node`, `open`, `url` (`/e/<key>`) and `public_url` (the hive's
+  public base and that path), the last two `null` while the door is not open. Over the mesh
+  Archi and SY.deploy (its row's twenty-fifth action) ask it; an IO node and Cloud's door are
+  refused. SY.admin's command log does not record it.

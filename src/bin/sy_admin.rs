@@ -386,6 +386,11 @@ struct AdminContext {
     /// door's close: a run reads the edge SY.cloud's config names before it writes its own, and
     /// two at once would read the same one.
     cloud_door_lock: Arc<Mutex<()>>,
+    /// One open or close of a channel's shared door at a time (`doors`,
+    /// docs/edge-ingress-spec-v6.md §18.12), held for the whole of it: each reads the vault,
+    /// writes it and asks the edge, every mesh command runs in its own task (A-68), and the nodes
+    /// of a channel that start together each ask for its door. An ask waits its turn.
+    channel_door_lock: Arc<Mutex<()>>,
     /// Serializes rotate+append on the command audit log (see `append_admin_command_log_locked`).
     command_log_lock: Arc<std::sync::Mutex<()>>,
     /// The public edge's certificate (docs/acme-edge-certificates-v1.md §6, §7).
@@ -844,6 +849,7 @@ async fn main() -> Result<(), AdminError> {
         runtime_manifest_lock: Arc::new(Mutex::new(())),
         runtimes_root: PathBuf::from(DIST_RUNTIME_ROOT_DIR),
         cloud_door_lock: Arc::new(Mutex::new(())),
+        channel_door_lock: Arc::new(Mutex::new(())),
         command_log_lock: Arc::new(std::sync::Mutex::new(())),
         acme: acme_service,
         web: web_routes,
@@ -5510,7 +5516,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "39";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "40";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -5561,6 +5567,14 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
     InternalActionSpec {
         action: "list_published_artifacts",
         route: InternalActionRoute::Command("list_published_artifacts"),
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    // Whether a channel's shared door is open on the public edge, and its address
+    // (docs/edge-ingress-spec-v6.md §18.12).
+    InternalActionSpec {
+        action: "get_channel_door",
+        route: InternalActionRoute::Command("get_channel_door"),
         requires_target: false,
         allow_legacy_hive_id: false,
     },
@@ -6511,6 +6525,10 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // The public pages that are up (FINDINGS A-212): Archi's read. Taking one down stays the
         // operator's, through a plan.
         "list_published_artifacts" => MeshAccess::Archi,
+        // Whether a channel's shared door is open, and its address (docs/edge-ingress-spec-v6.md
+        // §18.12): Archi's read, and SY.deploy's by its row. No IO node reads it: a node learns
+        // from its own ask that its channel's door is open, and no more.
+        "get_channel_door" => MeshAccess::Archi,
         // A hive's cognition forgets every conversation: only behind the operator's word
         // (FINDINGS A-160).
         "cognition_clear" => MeshAccess::Nobody,
@@ -6872,8 +6890,9 @@ const DEPLOY_NODE_ROLE: &str = "SY.deploy";
 /// the first source that needs it. Its bounds (which nodes, which tenants) come later (§12). Stage
 /// 3 adds its workflows (docs/digital-executive-v1-stage-3.md §4): `wf_rules_delete` has
 /// SY.wf-rules purge the workflow's WF node under SY.wf-rules' own row, SY.deploy asking for no
-/// purge itself.
-const DEPLOY_STEP_ACTIONS: [&str; 24] = [
+/// purge itself. The read of a channel's shared door joined with the door a node asks for itself
+/// (docs/edge-ingress-spec-v6.md §18.12).
+const DEPLOY_STEP_ACTIONS: [&str; 25] = [
     // A node's whole life.
     "run_node",
     "start_node",
@@ -6909,6 +6928,9 @@ const DEPLOY_STEP_ACTIONS: [&str; 24] = [
     "ed_mailbox_status",
     "ed_mailbox_make",
     "ed_mailbox_delete",
+    // Whether the shared door of a connection's channel is open, and its address, which `cd_get`
+    // shows beside the connection's status (docs/edge-ingress-spec-v6.md §18.12). A read.
+    "get_channel_door",
 ];
 
 /// SY.deploy@motherbee's row in the A-62 table: the actions of `DEPLOY_STEP_ACTIONS`, a node's
@@ -6922,8 +6944,9 @@ fn authorize_deploy_step(
     if !DEPLOY_STEP_ACTIONS.contains(&action) {
         return Err(format!(
             "{caller} may not ask for '{action}': SY.deploy's row holds a node's life, a \
-             deployment's people, its workflows, its tenant's keys and an ED's system mailbox \
-             (docs/digital-executive-v1-stage-2.md §8, stage 3 §4, docs/ed-system-mailbox-v1.md)"
+             deployment's people, its workflows, its tenant's keys, an ED's system mailbox and \
+             the read of a channel's shared door (docs/digital-executive-v1-stage-2.md §8, stage \
+             3 §4, docs/ed-system-mailbox-v1.md, docs/edge-ingress-spec-v6.md §18.12)"
         ));
     }
     if action == "kill_node"
@@ -10584,7 +10607,8 @@ async fn externalize_channel(
     stored_token: &mut Option<StoredChannelToken>,
 ) -> Result<InternalAdminDispatchResult, AdminError> {
     // A channel's shared door (docs/edge-ingress-spec-v6.md §18) is asked for by the channel's
-    // name, by the operator alone, and built from the contract of a running node of it.
+    // name: by a node of the channel for its own, built from that node's contract, or by the
+    // operator, built from a running node of it (`doors`).
     if doors::names_a_channel(&params) {
         return Ok(doors::open(ctx, client, &params, caller_l2_name).await);
     }
@@ -11109,6 +11133,12 @@ async fn dispatch_internal_admin_command(
         // whatever hive a caller names as the target (Archi names its own).
         "list_published_artifacts" => {
             return Ok(handle_list_published_artifacts(ctx, &params));
+        }
+        // A read of the public edge's rows, so not in the audit log, and its answer holds a
+        // door's address, which no log keeps. The edge is the installation's, whatever hive a
+        // caller names as the target.
+        "get_channel_door" => {
+            return Ok(doors::read(ctx, client, &params).await);
         }
         "executor_validate_plan" => {
             if let Some(detail) = executor_plan_masked_value(&params) {
@@ -13354,6 +13384,24 @@ async fn handle_http(
                 "list_externalized",
                 None,
                 payload,
+                AdminOrigin::Http,
+            )
+            .await?;
+            respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
+        }
+        // Whether a channel's shared door is open on the public edge, and its address
+        // (docs/edge-ingress-spec-v6.md §18.12).
+        ("GET", path) if path.starts_with("/channels/") && path.ends_with("/door") => {
+            let channel = path
+                .strip_prefix("/channels/")
+                .and_then(|rest| rest.strip_suffix("/door"))
+                .unwrap_or_default();
+            let internal = dispatch_internal_admin_command(
+                ctx,
+                client,
+                "get_channel_door",
+                None,
+                serde_json::json!({ "channel": decode_percent(channel) }),
                 AdminOrigin::Http,
             )
             .await?;
@@ -17938,6 +17986,9 @@ fn admin_action_summary(action: &str) -> &'static str {
         "list_published_artifacts" => {
             "List the public pages that are up, newest first: each one's publication_id (what unpublish_artifact takes), status, file name, content type, size, tenant, publisher, edge, and when it went up and expires. Never a link's key."
         }
+        "get_channel_door" => {
+            "Read whether a channel's shared door is open on the installation's public edge, and its address: channel, edge_node, open, url (the edge's path, /e/<key>) and public_url (the hive's public base and that path, the address the provider is given), both null while it is not open. The channel is the middle of its nodes' names (slack for the nodes named IO.slack.*). A node of the channel opens its door at its start, or the operator does (POST /channels/externalize); this read opens nothing."
+        }
         "hive_status" => "Read the local hive status summary.",
         "list_hives" => "List all known hives: each one's registry entry, and alive (true while it runs and this hive reaches it, false otherwise, null when the router's link state cannot be read).",
         "get_hive" => "Read one hive definition.",
@@ -18270,6 +18321,7 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "publish_cloud_endpoint" => vec!["POST /hives/{hive}/cloud/endpoint"],
         "unpublish_artifact" => vec!["POST /artifacts/unpublish"],
         "list_published_artifacts" => vec!["GET /artifacts"],
+        "get_channel_door" => vec!["GET /channels/{channel}/door"],
         "hive_status" => vec!["GET /hive/status"],
         "list_hives" => vec!["GET /hives"],
         "get_hive" => vec!["GET /hives/{hive_id}"],
@@ -18571,6 +18623,11 @@ fn admin_action_path_params(action: &str) -> Vec<serde_json::Value> {
             "deployment_id",
             "string",
             "The deployment, as cd_deploy answered it.",
+        )],
+        "get_channel_door" => vec![admin_action_path_param(
+            "channel",
+            "string",
+            "The channel, the middle of its nodes' names: slack for the nodes named IO.slack.*.",
         )],
         "cd_forget" => vec![admin_action_path_param(
             "deployment_id",
@@ -20551,6 +20608,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
             r#"curl -X POST /artifacts/unpublish -d '{"publication_id":"pub:550e8400-e29b-41d4-a716-446655440000"}'"#
         }
         "list_published_artifacts" => "curl -X GET /artifacts",
+        "get_channel_door" => "curl -X GET /channels/slack/door",
         "hive_status" => "curl -X GET /hive/status",
         "list_hives" => "curl -X GET /hives",
         "get_hive" => "curl -X GET /hives/worker-220",
@@ -21033,6 +21091,15 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Each row: publication_id, status, filename_original, content_type, presentation, size (bytes), tenant_id and publisher_l2_name (the producer and its tenant when it published), edge_node, created_at and expires_at (epoch seconds).",
             "A link's key is the permission to read its page, so no row carries it, whole or in part: take a page down by its publication_id. Whoever holds a link can still take its page down by the link's key.",
             "Pages (FINDINGS A-198): newest first, with limit at most that many from cursor on, and next_cursor while pages follow; total is how many are up. Without limit, every page. A cursor the list did not give answers INVALID_CURSOR (400).",
+        ],
+        "get_channel_door" => vec![
+            "Motherbee-only: SY.admin asks the installation's public edge (admin.public_edge_node, else the one connected ingress hive) for the rows it has open (EDGE_LIST_URLS) and reads no vault entry. Takes no hive.",
+            "The channel is the path's (GET /channels/{channel}/door): the middle of its nodes' names, slack for the nodes named IO.slack.*.",
+            "The answer: channel, edge_node, open. With the door open, url is the edge's path (/e/<key>) and public_url the hive's public base and that path (null when the hive has no public name); both are null while it is not open.",
+            "The address is what the provider is given (a Slack app's Request URL, a webhook's callback), and its last part is the door's key: show it to whoever sets the provider up, and keep it out of summaries and logs. SY.admin's command log does not record this read.",
+            "A door is opened by a node of the channel, which asks for its own channel's door at its start (externalize {channel} over the mesh, built from that node's contract), or by the operator (POST /channels/externalize {channel}, built from a running node of the channel). The operator alone closes it (POST /channels/unexternalize {channel}). This read opens and closes nothing.",
+            "Asked by the operator, by Archi, and by SY.deploy, which shows the address in cd_get beside the connection's status. No IO node reads it, and it is not one of Fluxbee Cloud's actions: Cloud reads the address in cd_get.",
+            "400 INVALID_REQUEST for a channel that is no channel name, or for any other field; 502 EDGE_NOT_CONFIGURED when the public edge cannot be told; 502 EDGE_UNREACHABLE or EDGE_REFUSED when the edge does not answer or does not list its rows.",
         ],
         "publish_runtime_package" => vec![
             "Motherbee-only operation.",
@@ -32964,6 +33031,7 @@ mod tests {
             "executor_execute_plan",
             "sync_hint",
             "list_published_artifacts",
+            "get_channel_door",
         ] {
             assert!(
                 mesh_admits(relay, evil, None, &json!({})).is_err(),
@@ -35499,6 +35567,7 @@ mod tests {
             runtime_manifest_lock: Arc::new(Mutex::new(())),
             runtimes_root: root.join("dist").join("runtimes"),
             cloud_door_lock: Arc::new(Mutex::new(())),
+            channel_door_lock: Arc::new(Mutex::new(())),
             command_log_lock: Arc::new(std::sync::Mutex::new(())),
             acme: acme::tests::inert_service(&state_dir),
             web: Arc::new(WebRoutes::new(
@@ -43188,7 +43257,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "39");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "40");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -52506,6 +52575,61 @@ mod tests {
         assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"list_published_artifacts"));
     }
 
+    /// The read of a channel's shared door (docs/edge-ingress-spec-v6.md §18.12): the operator's
+    /// by its route, Archi's and SY.deploy's over the mesh, no IO node's and not the Cloud's; it
+    /// changes nothing.
+    #[test]
+    fn get_channel_door_is_a_read_for_the_operator_archi_and_sy_deploy() {
+        let action = "get_channel_door";
+        let spec = resolve_internal_action_spec(action).expect("registered");
+        assert!(!spec.requires_target);
+        assert!(admin_action_is_read_only(action));
+        assert!(!admin_action_requires_confirmation(action));
+        assert!(admin_action_executor_available(action));
+        let doc = build_admin_action_doc(spec);
+        assert_eq!(
+            doc["path_patterns"],
+            json!(["GET /channels/{channel}/door"])
+        );
+        assert_eq!(
+            doc["executor_contract"]["function_schema"]["required"],
+            json!(["channel"])
+        );
+        assert_eq!(
+            admin_methods_allowed_for_path("/channels/slack/door"),
+            vec!["GET"]
+        );
+        assert_eq!(
+            admin_action_example_scmd(action).as_deref(),
+            Some("curl -X GET /channels/slack/door")
+        );
+        assert!(!admin_action_request_notes(action).is_empty());
+        assert_eq!(mesh_access(action), Some(MeshAccess::Archi));
+        assert!(DEPLOY_STEP_ACTIONS.contains(&action));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action));
+        let params = json!({ "channel": "slack" });
+        for admitted in ["SY.architect@motherbee", "SY.deploy@motherbee"] {
+            assert_eq!(
+                mesh_admits(admitted, action, None, &params),
+                Ok(MeshAdmission::Admitted),
+                "{admitted}"
+            );
+        }
+        for refused in [
+            "IO.slack.ed33nqduod@worker1",
+            "IO.slack.ed33nqduod@motherbee",
+            "AI.ed33nqduod@worker1",
+            "WF.invoice@motherbee",
+            "SY.cloud@motherbee",
+            "SY.deploy@worker1",
+        ] {
+            assert!(
+                mesh_admits(refused, action, None, &params).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
     /// The answers to a purge of `tenant`: SY.vault holds none of its secrets, and SY.identity
     /// answers `purged`.
     async fn purge_answers(
@@ -55031,6 +55155,7 @@ mod tests {
             "ed_mailbox_status",
             "ed_mailbox_make",
             "ed_mailbox_delete",
+            "get_channel_door",
         ];
         assert_eq!(DEPLOY_STEP_ACTIONS, row);
         // What a step names, as SY.deploy sends it (stage 2 §5.2, §9; stage 3 §4).
