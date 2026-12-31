@@ -708,7 +708,7 @@ async fn apply_open_url(
     msg: &Message,
     ttl: u8,
 ) {
-    let outcome: Result<(String, usize), String> = (|| {
+    let outcome: Result<(String, String, usize), String> = (|| {
         authorize_edge_service_command(msg, MSG_EDGE_OPEN_URL)?;
         let row: EndpointRow = serde_json::from_value(msg.payload.clone())
             .map_err(|err| format!("invalid EDGE_OPEN_URL payload: {err}"))?;
@@ -729,13 +729,14 @@ async fn apply_open_url(
                 entry.previous_secret_expires_at_ms = Some(now_epoch_ms() + SHARED_SECRET_GRACE_MS);
             }
         }
+        let label = row_label(&ich, entry.shared_door.as_ref());
         guard.insert(ich.clone(), entry);
         let count = guard.len();
-        Ok((ich, count))
+        Ok((ich, label, count))
     })();
     let payload = match &outcome {
-        Ok((ich, count)) => {
-            tracing::info!(ich = %ich, endpoints = count, trace_id = %msg.routing.trace_id, "sy-edge opened URL (EDGE_OPEN_URL)");
+        Ok((ich, label, count)) => {
+            tracing::info!(row = %label, endpoints = count, trace_id = %msg.routing.trace_id, "sy-edge opened URL (EDGE_OPEN_URL)");
             persist_after_change(registry, endpoints_path);
             json!({ "status": "ok", "ich": ich, "url": format!("/e/{ich}") })
         }
@@ -767,7 +768,7 @@ async fn apply_close_url(
     msg: &Message,
     ttl: u8,
 ) {
-    let outcome: Result<(String, bool), String> = (|| {
+    let outcome: Result<(String, String, bool), String> = (|| {
         authorize_edge_service_command(msg, MSG_EDGE_CLOSE_URL)?;
         let ich = msg
             .payload
@@ -780,12 +781,13 @@ async fn apply_close_url(
         let mut guard = registry
             .write()
             .map_err(|_| "registry lock poisoned".to_string())?;
-        let existed = guard.remove(&ich).is_some();
-        Ok((ich, existed))
+        let removed = guard.remove(&ich);
+        let label = row_label(&ich, removed.as_ref().and_then(|e| e.shared_door.as_ref()));
+        Ok((ich, label, removed.is_some()))
     })();
     let payload = match &outcome {
-        Ok((ich, existed)) => {
-            tracing::info!(ich = %ich, existed, trace_id = %msg.routing.trace_id, "sy-edge closed URL (EDGE_CLOSE_URL)");
+        Ok((ich, label, existed)) => {
+            tracing::info!(row = %label, existed, trace_id = %msg.routing.trace_id, "sy-edge closed URL (EDGE_CLOSE_URL)");
             if *existed {
                 persist_after_change(registry, endpoints_path);
             }
@@ -825,6 +827,7 @@ async fn apply_list_urls(
                         "secret_ref": row.secret_ref,
                         "methods": row.methods,
                         "tenant_id": row.tenant_id,
+                        "shared_door": row.shared_door.as_ref().map(SharedDoor::listing),
                     })
                 })
                 .collect();
@@ -1329,26 +1332,13 @@ fn validate_endpoint_row_for_open(row: &EndpointRow) -> Result<(), String> {
     if family.eq_ignore_ascii_case(SYSTEM_KIND) {
         return Err("inbound_family must not be system".to_string());
     }
-    // A FANOUT row targets an IO.* family GLOB (no single owner); it needs a verify-token for the
-    // connection-handshake challenge (or a ref to fetch it). auth is Public (the provider sends no
-    // bearer; per-message auth is the downstream HMAC), so there is no secret requirement here.
-    if let Some(fanout) = row
-        .fanout_family
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if !fanout.starts_with("IO.") || !fanout.contains('@') {
-            return Err(format!(
-                "fanout_family must be a fully-qualified IO.* glob, got '{fanout}'"
-            ));
+    // A shared door (§18) has no owner and no auth at the edge (each node checks its provider's
+    // signature): what it declares is checked whole.
+    if let Some(door) = &row.shared_door {
+        if !row.owner_l2_name.trim().is_empty() || row.auth_mode != AuthMode::Public {
+            return Err("a shared door has no owner and no auth of its own".to_string());
         }
-        if !non_empty_str(row.verify_token.as_deref())
-            && !non_empty_str(row.verify_token_ref.as_deref())
-        {
-            return Err("fanout endpoints require verify_token or verify_token_ref".to_string());
-        }
-        return Ok(());
+        return validate_shared_door(door);
     }
     // Ordinary unicast row: a single fully-qualified IO.* owner, or exactly SY.cloud, Fluxbee
     // Cloud's door since the SY move (docs/io-to-sy-v1.md §2, decision 6); no other SY node.
@@ -1720,6 +1710,245 @@ enum AuthMode {
     SharedSecret,
 }
 
+/// Where a shared door's greeting carries its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum GreetingIn {
+    /// The address's query.
+    Query,
+    /// The top level of a JSON body.
+    Body,
+}
+
+/// The one call a provider makes to prove a shared door's address answers, as the channel's IO
+/// node declares it in its contract (docs/edge-ingress-spec-v6.md §18.3). The edge holds no
+/// provider's word of its own (I7): Meta's `hub.challenge` and Slack's `url_verification` are both
+/// this, with their data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoorGreeting {
+    /// Its HTTP method, `GET` or `POST`.
+    method: String,
+    #[serde(rename = "in")]
+    place: GreetingIn,
+    /// The fields that say "this call is the greeting": each holds exactly this value.
+    when: std::collections::BTreeMap<String, String>,
+    /// The field whose value is the answer.
+    give_back: String,
+    /// The field whose value has to equal the door's token, when the provider sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+}
+
+/// A shared door (§18): what SY.admin built from the contract of a node of the channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedDoor {
+    /// The channel's name, the middle of its nodes' names (`slack` for `IO.slack.*`).
+    channel: String,
+    /// The L2 pattern of the nodes a call is handed to.
+    pattern: String,
+    greeting: DoorGreeting,
+    /// The request headers handed inward, by name, lower case. No other header goes in.
+    #[serde(default)]
+    headers: Vec<String>,
+    /// The greeting token's VALUE: RAM alone, never persisted (like a row's `secret`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    /// The vault key the edge reads that value from, at boot and at each open: a name, persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_ref: Option<String>,
+}
+
+/// The bounds of what a contract may declare for a door (§18.3), checked here as SY.admin checks
+/// them when it builds the row.
+const DOOR_MAX_WHEN: usize = 4;
+const DOOR_MAX_HEADERS: usize = 8;
+const DOOR_MAX_NAME: usize = 64;
+const DOOR_MAX_CHANNEL: usize = 32;
+/// The longest value a greeting is answered with.
+const DOOR_GIVE_BACK_MAX_BYTES: usize = 512;
+/// Headers a door never hands inward, whatever a contract declares.
+const DOOR_REFUSED_HEADERS: [&str; 3] = ["authorization", "cookie", "host"];
+
+impl SharedDoor {
+    fn trimmed(mut self) -> Self {
+        self.channel = self.channel.trim().to_string();
+        self.pattern = self.pattern.trim().to_string();
+        self.greeting.method = self.greeting.method.trim().to_ascii_uppercase();
+        self.token_ref = self
+            .token_ref
+            .map(|token_ref| token_ref.trim().to_string())
+            .filter(|token_ref| !token_ref.is_empty());
+        self
+    }
+
+    fn without_token(mut self) -> Self {
+        self.token = None;
+        self
+    }
+
+    /// The methods a door takes: POST for its calls, and its greeting's.
+    fn methods(&self) -> Vec<String> {
+        let mut methods = vec!["POST".to_string()];
+        if !self.greeting.method.eq_ignore_ascii_case("POST") {
+            methods.push(self.greeting.method.to_ascii_uppercase());
+        }
+        methods
+    }
+
+    /// What `EDGE_LIST_URLS` says of a door: never its token.
+    fn listing(&self) -> Value {
+        json!({
+            "channel": self.channel,
+            "pattern": self.pattern,
+            "headers": self.headers,
+            "greeting_method": self.greeting.method,
+            "greeting_token": self.greeting.token.is_some(),
+        })
+    }
+}
+
+/// How a log names a row. A shared door's `ich` is the unguessable part of its public address:
+/// a log names the door by its channel, never by that key.
+fn row_label(ich: &str, door: Option<&SharedDoor>) -> String {
+    match door {
+        Some(door) => format!("door:{}", door.channel),
+        None => ich.to_string(),
+    }
+}
+
+/// A field's or a header's name as a door may declare it: ASCII letters, digits, `.`, `_`, `-`.
+fn door_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= DOOR_MAX_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn validate_shared_door(door: &SharedDoor) -> Result<(), String> {
+    let channel = door.channel.trim();
+    if channel.is_empty()
+        || channel.len() > DOOR_MAX_CHANNEL
+        || !channel
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(format!(
+            "a door's channel is not a channel name: '{channel}'"
+        ));
+    }
+    let pattern = door.pattern.trim();
+    if !pattern.starts_with("IO.") || !pattern.contains('@') || !pattern.contains('*') {
+        return Err(format!(
+            "a door's pattern must be a fully-qualified IO.* glob, got '{pattern}'"
+        ));
+    }
+    let greeting = &door.greeting;
+    let method = greeting.method.trim();
+    let is_post = method.eq_ignore_ascii_case("POST");
+    if !is_post && !method.eq_ignore_ascii_case("GET") {
+        return Err(format!(
+            "a door's greeting is a GET or a POST, got '{method}'"
+        ));
+    }
+    if greeting.place == GreetingIn::Body && !is_post {
+        return Err("a greeting whose fields ride in the body is a POST".to_string());
+    }
+    if greeting.when.is_empty() || greeting.when.len() > DOOR_MAX_WHEN {
+        return Err(format!(
+            "a door's greeting names 1 to {DOOR_MAX_WHEN} fields in `when`"
+        ));
+    }
+    for (name, value) in &greeting.when {
+        if !door_name_ok(name) || value.is_empty() || value.len() > DOOR_MAX_NAME {
+            return Err(format!("a door's greeting field is not valid: '{name}'"));
+        }
+    }
+    if !door_name_ok(&greeting.give_back) {
+        return Err("a door's greeting names no valid field to give back".to_string());
+    }
+    if let Some(token_field) = &greeting.token {
+        if !door_name_ok(token_field) {
+            return Err("a door's greeting names no valid token field".to_string());
+        }
+        if !non_empty_str(door.token.as_deref()) && !non_empty_str(door.token_ref.as_deref()) {
+            return Err(
+                "a door whose greeting carries a token needs token or token_ref".to_string(),
+            );
+        }
+    }
+    if door.headers.len() > DOOR_MAX_HEADERS {
+        return Err(format!(
+            "a door hands at most {DOOR_MAX_HEADERS} headers inward"
+        ));
+    }
+    for name in &door.headers {
+        if !door_name_ok(name)
+            || name.bytes().any(|b| b.is_ascii_uppercase())
+            || DOOR_REFUSED_HEADERS.contains(&name.as_str())
+            || header::HeaderName::from_bytes(name.as_bytes()).is_err()
+        {
+            return Err(format!("a door cannot hand the header '{name}' inward"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether these fields are a door's greeting: each field of `when` holds exactly its value.
+fn is_door_greeting(greeting: &DoorGreeting, fields: &HashMap<String, String>) -> bool {
+    greeting
+        .when
+        .iter()
+        .all(|(name, value)| fields.get(name) == Some(value))
+}
+
+/// A door's answer to its greeting (§18.5), the only call it answers with content: the value of
+/// the field the contract names, as plain text. With a token declared, the call's has to equal the
+/// door's, compared in constant time.
+fn door_greeting_response(door: &SharedDoor, fields: &HashMap<String, String>) -> Response {
+    if let Some(token_field) = &door.greeting.token {
+        let want = door.token.as_deref().unwrap_or("");
+        let got = fields.get(token_field).map(String::as_str).unwrap_or("");
+        if want.is_empty() || !constant_time_eq(want.as_bytes(), got.as_bytes()) {
+            tracing::warn!(channel = %door.channel, "sy-edge: a door's greeting came with a wrong token");
+            return http_error(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "greeting token mismatch",
+            );
+        }
+    }
+    match fields.get(&door.greeting.give_back) {
+        Some(value) if !value.is_empty() && value.len() <= DOOR_GIVE_BACK_MAX_BYTES => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            value.clone(),
+        )
+            .into_response(),
+        _ => http_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_GREETING",
+            "the greeting carries no value to give back",
+        ),
+    }
+}
+
+/// The string fields at the top level of a JSON body: where a greeting may carry its fields.
+fn json_top_level_strings(body: &[u8]) -> HashMap<String, String> {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(map)) => map
+            .into_iter()
+            .filter_map(|(name, value)| match value {
+                Value::String(text) => Some((name, text)),
+                _ => None,
+            })
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
 /// One row of the reverse-proxy table, opened by SY.admin via `EDGE_OPEN_URL`
 /// (the edge is born with NONE — v6 §6). The public URL is
 /// `/e/<ich>`; the `ICH` is the channel identity (v6 §4). The edge holds **no
@@ -1751,19 +1980,11 @@ struct EndpointRow {
     methods: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tenant_id: Option<String>,
-    /// FANOUT endpoint (IO.wapp): instead of forwarding to a single `owner_l2_name`, the edge acks the
-    /// external caller immediately and BROADCASTs the request to every node matching this L2 glob
-    /// (e.g. `IO.wapp.*@motherbee`), which each verify + self-select. `None` = ordinary unicast row.
+    /// A shared door (docs/edge-ingress-spec-v6.md §18): no node owns the row, and a call is handed,
+    /// as one broadcast, to every node its pattern names. `None`: a row with one owner. For a door
+    /// `ich` is the address's unguessable key (no `ICH` of identity) and `owner_l2_name` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    fanout_family: Option<String>,
-    /// The resolved webhook verify-token VALUE (RAM only, NEVER persisted — like `secret`). Used to
-    /// answer a provider's connection-handshake challenge (WhatsApp GET `hub.challenge`) AT the edge.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    verify_token: Option<String>,
-    /// Vault key of the verify-token (persisted — just a name). At boot/open the edge re-fetches the
-    /// VALUE into `verify_token`, so it never touches disk (mirrors `secret_ref`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    verify_token_ref: Option<String>,
+    shared_door: Option<SharedDoor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1792,12 +2013,9 @@ struct EndpointEntry {
     previous_secret_expires_at_ms: Option<u64>,
     methods: Option<Vec<String>>,
     tenant_id: Option<String>,
-    /// Fanout L2 glob (e.g. `IO.wapp.*@motherbee`); `Some` = this is a fanout endpoint.
-    fanout_family: Option<String>,
-    /// Resolved verify-token VALUE (RAM only) for the connection-handshake challenge.
-    verify_token: Option<String>,
-    /// Vault key to (re-)fetch `verify_token` from — the durable, disk-safe form.
-    verify_token_ref: Option<String>,
+    /// A shared door's data (§18); `Some`: this row is a door. Its `token` is the greeting token's
+    /// value, in RAM alone.
+    shared_door: Option<SharedDoor>,
 }
 
 /// Index the rows by `ICH` (the URL key). No `ilk` anywhere — the edge is outside
@@ -1805,6 +2023,12 @@ struct EndpointEntry {
 /// Split one row into its `ich` key and the entry stored in the registry.
 fn row_to_entry(row: EndpointRow) -> (String, EndpointEntry) {
     let ich = row.ich.trim().to_string();
+    let shared_door = row.shared_door.map(SharedDoor::trimmed);
+    // A door takes its greeting's method and POST (§18.5), whatever the row says of methods.
+    let methods = match &shared_door {
+        Some(door) => Some(door.methods()),
+        None => row.methods,
+    };
     (
         ich,
         EndpointEntry {
@@ -1820,20 +2044,12 @@ fn row_to_entry(row: EndpointRow) -> (String, EndpointEntry) {
             // one forward when it replaces a live entry.
             previous_secret: None,
             previous_secret_expires_at_ms: None,
-            methods: row.methods,
+            methods,
             tenant_id: row
                 .tenant_id
                 .map(|tenant_id| tenant_id.trim().to_string())
                 .filter(|tenant_id| !tenant_id.is_empty()),
-            fanout_family: row
-                .fanout_family
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
-            verify_token: row.verify_token,
-            verify_token_ref: row
-                .verify_token_ref
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+            shared_door,
         },
     )
 }
@@ -1886,9 +2102,8 @@ fn registry_to_persisted_rows(reg: &HashMap<String, EndpointEntry>) -> Vec<Endpo
             secret_ref: e.secret_ref.clone(), // persist the vault REF (just a name)
             methods: e.methods.clone(),
             tenant_id: e.tenant_id.clone(),
-            fanout_family: e.fanout_family.clone(),
-            verify_token: None, // NEVER persist the verify-token VALUE (RAM only, like secret)
-            verify_token_ref: e.verify_token_ref.clone(), // persist just the vault ref
+            // A door's greeting token is a value: never persisted, like `secret`. Its ref is a name.
+            shared_door: e.shared_door.clone().map(SharedDoor::without_token),
         })
         .collect();
     // Stable order so the file diffs cleanly and the write is deterministic.
@@ -3501,12 +3716,17 @@ async fn resolve_secrets(
             .collect(),
         Err(_) => return,
     };
-    // Fanout endpoints carry a verify_token_ref (and usually no secret_ref), resolved the same way.
+    // A shared door's greeting token (§18) is read the same way, by its ref.
     let pending_verify: Vec<(String, String)> = match registry.read() {
         Ok(guard) => guard
             .iter()
-            .filter(|(_, e)| e.verify_token.is_none() && e.verify_token_ref.is_some())
-            .map(|(ich, e)| (ich.clone(), e.verify_token_ref.clone().unwrap_or_default()))
+            .filter_map(|(ich, e)| {
+                let door = e.shared_door.as_ref()?;
+                if door.token.is_some() {
+                    return None;
+                }
+                Some((ich.clone(), door.token_ref.clone()?))
+            })
             .filter(|(_, r)| !r.is_empty())
             .collect(),
         Err(_) => return,
@@ -3559,19 +3779,22 @@ async fn resolve_secrets(
                 match token {
                     Some(token) => {
                         if let Ok(mut guard) = registry.write() {
-                            if let Some(entry) = guard.get_mut(&ich) {
-                                entry.verify_token = Some(token);
+                            if let Some(door) = guard
+                                .get_mut(&ich)
+                                .and_then(|entry| entry.shared_door.as_mut())
+                            {
+                                door.token = Some(token);
                             }
                         }
-                        tracing::info!(ich = %ich, verify_token_ref = %verify_ref, "sy-edge resolved fanout verify-token from vault");
+                        tracing::info!(token_ref = %verify_ref, "sy-edge read a door's greeting token from vault");
                     }
                     None => {
-                        tracing::warn!(ich = %ich, verify_token_ref = %verify_ref, "vault verify-token has no 'secret' field; the webhook challenge will fail")
+                        tracing::warn!(token_ref = %verify_ref, "a door's greeting token in vault has no 'secret' field; its greeting is refused")
                     }
                 }
             }
             Err(err) => {
-                tracing::warn!(ich = %ich, verify_token_ref = %verify_ref, error = %err, "sy-edge could not fetch fanout verify-token from vault")
+                tracing::warn!(token_ref = %verify_ref, error = %err, "sy-edge could not read a door's greeting token from vault")
             }
         }
     }
@@ -5824,38 +6047,18 @@ async fn invoke(state: Arc<FrontendState>, ich: String, extra: String, req: Requ
         }
     };
 
-    // 1b. FANOUT endpoint (IO.wapp): answer the provider's connection-handshake challenge AT the edge,
-    //     BEFORE the method allowlist + auth — a provider's verification GET (Meta: hub.mode/
-    //     hub.verify_token/hub.challenge) carries no bearer and the row may be POST-only. On a
-    //     constant-time verify-token match, echo the raw hub.challenge as text/plain 200; else 403.
-    //     This is the ONLY synchronous edge response for a fanout row; POST events are fire-and-forget.
-    if entry.fanout_family.is_some() && method == Method::GET {
-        if let Some(query) = uri.query() {
-            let params = parse_query_params(query);
-            if params.get("hub.mode").map(String::as_str) == Some("subscribe") {
-                let want = entry.verify_token.as_deref().unwrap_or("");
-                let got = params
-                    .get("hub.verify_token")
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let challenge = params.get("hub.challenge").cloned().unwrap_or_default();
-                if !want.is_empty() && constant_time_eq(want.as_bytes(), got.as_bytes()) {
-                    return (
-                        StatusCode::OK,
-                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                        challenge,
-                    )
-                        .into_response();
-                }
-                tracing::warn!(ich = %ich, "fanout webhook verify-token mismatch; rejecting challenge");
-                return http_error(
-                    StatusCode::FORBIDDEN,
-                    "FORBIDDEN",
-                    "webhook verify token mismatch",
-                );
+    // 1b. A shared door (§18.5) whose greeting carries its fields in the query: answered here,
+    //     before the body is read. What says "this is the greeting", what is given back and
+    //     whether a token is compared are the row's data, declared by the channel's IO node.
+    if let Some(door) = &entry.shared_door {
+        if door.greeting.place == GreetingIn::Query
+            && method.as_str().eq_ignore_ascii_case(&door.greeting.method)
+        {
+            let fields = uri.query().map(parse_query_params).unwrap_or_default();
+            if is_door_greeting(&door.greeting, &fields) {
+                return door_greeting_response(door, &fields);
             }
         }
-        // A GET that is not a verification challenge falls through to the method allowlist.
     }
 
     // 2. Method allowlist (if the row constrains methods).
@@ -5904,7 +6107,7 @@ async fn invoke(state: Arc<FrontendState>, ich: String, extra: String, req: Requ
             )
         }
         Ok(Err(_)) | Err(_) => {
-            tracing::debug!(ich = %ich, peer = %peer, "sy-edge: an /e/ request body came too slowly");
+            tracing::debug!(row = %row_label(&ich, entry.shared_door.as_ref()), peer = %peer, "sy-edge: an /e/ request body came too slowly");
             return http_error(
                 StatusCode::REQUEST_TIMEOUT,
                 "BODY_TIMEOUT",
@@ -5922,23 +6125,42 @@ async fn invoke(state: Arc<FrontendState>, ich: String, extra: String, req: Requ
         }
     };
 
-    // 4b. FANOUT endpoint (IO.wapp events): ack the caller 200 IMMEDIATELY and BROADCAST the request to
-    //     every node matching the family glob (they each verify the signature + self-select by
-    //     phone_number_id). Fire-and-forget — the reply goes out-of-band via the provider API, so the
-    //     edge never waits for a node reply (avoids provider retries). The RAW body + the
-    //     X-Hub-Signature-256 header (stripped by filter_request_headers) ride in the payload so each
-    //     node verifies the HMAC over the exact bytes. The edge holds NO app_secret — a thin frontier.
-    if let Some(family_glob) = entry.fanout_family.clone() {
-        let signature = headers
-            .get("x-hub-signature-256")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let mut fanout_ctx = serde_json::Map::new();
-        fanout_ctx.insert("method".to_string(), json!(method.as_str()));
-        fanout_ctx.insert("path".to_string(), json!(normalize_extra_path(&extra)));
-        if let Some(query) = uri.query() {
-            fanout_ctx.insert("query".to_string(), json!(query));
+    // 4b. A shared door (§18.5). Its greeting may carry its fields in the body; any other call is
+    //     a POST, handed inward as ONE broadcast to every node the row's pattern names, and
+    //     answered 200 at once: the edge waits for no node. Each node keeps what is its own.
+    //     Inward go the body exactly as it came and the headers the row names, so each node checks
+    //     its provider's signature over the exact bytes; the edge holds no secret of a provider's
+    //     app. The message carries no `meta.ich`: a door is no channel of identity, and its key is
+    //     the secret part of the address.
+    if let Some(door) = &entry.shared_door {
+        if door.greeting.place == GreetingIn::Body
+            && method.as_str().eq_ignore_ascii_case(&door.greeting.method)
+        {
+            let fields = json_top_level_strings(&body);
+            if is_door_greeting(&door.greeting, &fields) {
+                return door_greeting_response(door, &fields);
+            }
         }
+        if method != Method::POST {
+            return http_error(
+                StatusCode::BAD_REQUEST,
+                "NOT_A_GREETING",
+                "this door takes its greeting and POST calls",
+            );
+        }
+        let mut handed_headers = serde_json::Map::new();
+        for name in &door.headers {
+            if let Some(value) = headers.get(name.as_str()).and_then(|v| v.to_str().ok()) {
+                handed_headers.insert(name.clone(), json!(value));
+            }
+        }
+        let mut door_ctx = serde_json::Map::new();
+        door_ctx.insert("method".to_string(), json!(method.as_str()));
+        door_ctx.insert("path".to_string(), json!(normalize_extra_path(&extra)));
+        if let Some(query) = uri.query() {
+            door_ctx.insert("query".to_string(), json!(query));
+        }
+        door_ctx.insert("headers".to_string(), Value::Object(handed_headers));
         let message = Message {
             routing: Routing {
                 src: state.sender.uuid().to_string(),
@@ -5949,26 +6171,20 @@ async fn invoke(state: Arc<FrontendState>, ich: String, extra: String, req: Requ
             },
             meta: Meta {
                 msg_type: entry.inbound_family.clone(),
-                ich: Some(ich.clone()),
-                // Narrow the broadcast to the IO.wapp family glob (else it would hit every node).
-                target: Some(family_glob),
-                context: Some(Value::Object(fanout_ctx)),
+                target: Some(door.pattern.clone()),
+                context: Some(Value::Object(door_ctx)),
                 ..Meta::default()
             },
-            payload: json!({
-                "raw_body_base64": base64_encode(&body),
-                "signature": signature,
-            }),
+            payload: json!({ "raw_body_base64": base64_encode(&body) }),
         };
         if let Err(err) = state.sender.send(message).await {
-            tracing::warn!(ich = %ich, error = %err, "sy-edge fanout broadcast failed to enqueue");
+            tracing::warn!(channel = %door.channel, error = %err, "sy-edge: a door's call could not be handed to the router");
             return http_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "FANOUT_SEND_FAILED",
-                "could not fan out webhook",
+                "DOOR_SEND_FAILED",
+                "could not hand the call on",
             );
         }
-        // Ack the provider immediately (WhatsApp best practice: 200 fast, process async).
         return (StatusCode::OK, "").into_response();
     }
 
@@ -6167,8 +6383,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Parse a URL query string into decoded key→value pairs (for a fanout endpoint's webhook-verification
-/// GET: `hub.mode`, `hub.verify_token`, `hub.challenge`). No `url` crate dependency here.
+/// Parse a URL query string into decoded key and value pairs: a shared door's greeting may carry
+/// its fields there (§18.5). No `url` crate dependency here.
 fn parse_query_params(query: &str) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
     for pair in query.split('&') {
@@ -6725,30 +6941,153 @@ mod tests {
         assert_eq!(percent_decode("bad%zz"), "bad%zz"); // invalid escape passes through
     }
 
+    /// A shared door's row as SY.admin builds it from a contract, Meta's shape: the greeting is a
+    /// GET with its fields in the query, and a token.
+    fn meta_door_row(ich: &str) -> EndpointRow {
+        serde_json::from_value(json!({
+            "ich": ich,
+            "owner_l2_name": "",
+            "inbound_family": "io.wapp.inbound.v1",
+            "auth_mode": "public",
+            "shared_door": {
+                "channel": "wapp",
+                "pattern": "IO.wapp.*@*",
+                "greeting": {
+                    "method": "GET",
+                    "in": "query",
+                    "when": {"hub.mode": "subscribe"},
+                    "give_back": "hub.challenge",
+                    "token": "hub.verify_token",
+                },
+                "headers": ["x-hub-signature-256"],
+                "token_ref": "edge_door_token:wapp",
+            },
+        }))
+        .expect("row")
+    }
+
+    /// Slack's shape: the greeting is a POST with its fields in the body, and no token.
+    fn slack_door_row(ich: &str) -> EndpointRow {
+        serde_json::from_value(json!({
+            "ich": ich,
+            "owner_l2_name": "",
+            "inbound_family": "io.slack.inbound.v1",
+            "auth_mode": "public",
+            "shared_door": {
+                "channel": "slack",
+                "pattern": "IO.slack.*@*",
+                "greeting": {
+                    "method": "POST",
+                    "in": "body",
+                    "when": {"type": "url_verification"},
+                    "give_back": "challenge",
+                },
+                "headers": ["x-slack-signature", "x-slack-request-timestamp"],
+            },
+        }))
+        .expect("row")
+    }
+
     #[test]
-    fn validate_accepts_fanout_row_and_enforces_verify_token_and_glob() {
-        let base = EndpointRow {
-            ich: "ich:wapp".into(),
-            owner_l2_name: String::new(), // fanout rows have no single owner
-            inbound_family: "io.wapp.inbound.v1".into(),
-            auth_mode: AuthMode::Public,
-            secret: None,
-            secret_ref: None,
-            methods: Some(vec!["GET".into(), "POST".into()]),
-            tenant_id: None,
-            fanout_family: Some("IO.wapp.*@motherbee".into()),
-            verify_token: None,
-            verify_token_ref: Some("edge_wapp_verify:ich:wapp".into()),
-        };
+    fn a_door_s_row_is_checked_whole() {
+        let base = meta_door_row("ich:door");
         assert!(validate_endpoint_row_for_open(&base).is_ok());
-        // missing both verify_token and ref => rejected
-        let mut no_vt = base.clone();
-        no_vt.verify_token_ref = None;
-        assert!(validate_endpoint_row_for_open(&no_vt).is_err());
-        // a fanout_family that is not a fully-qualified IO.* glob => rejected
-        let mut bad_glob = base.clone();
-        bad_glob.fanout_family = Some("wapp".into());
-        assert!(validate_endpoint_row_for_open(&bad_glob).is_err());
+        assert!(validate_endpoint_row_for_open(&slack_door_row("ich:door")).is_ok());
+        fn broken(base: &EndpointRow, change: impl Fn(&mut SharedDoor)) -> bool {
+            let mut row = base.clone();
+            change(row.shared_door.as_mut().expect("a door"));
+            validate_endpoint_row_for_open(&row).is_err()
+        }
+        // A token declared with nowhere to read it.
+        assert!(broken(&base, |door| door.token_ref = None));
+        // A pattern that is no IO.* glob with its hive.
+        assert!(broken(&base, |door| door.pattern = "wapp".into()));
+        assert!(broken(&base, |door| door.pattern = "SY.admin@*".into()));
+        assert!(broken(&base, |door| door.pattern = "IO.wapp.one@motherbee".into()));
+        // A channel that is no channel name.
+        assert!(broken(&base, |door| door.channel = "Wapp!".into()));
+        // A greeting is a GET or a POST, and one in the body is a POST.
+        assert!(broken(&base, |door| door.greeting.method = "PUT".into()));
+        assert!(broken(&base, |door| door.greeting.place = GreetingIn::Body));
+        // `when` names 1 to 4 fields.
+        assert!(broken(&base, |door| door.greeting.when.clear()));
+        assert!(broken(&base, |door| {
+            for n in 0..DOOR_MAX_WHEN {
+                door.greeting.when.insert(format!("f{n}"), "v".into());
+            }
+        }));
+        assert!(broken(&base, |door| door.greeting.give_back = "a b".into()));
+        // Headers: at most 8, lower case, never the caller's credentials.
+        for refused in ["authorization", "cookie", "host", "X-Hub", "bad name", ""] {
+            assert!(
+                broken(&base, |door| door.headers = vec![refused.to_string()]),
+                "{refused}"
+            );
+        }
+        assert!(broken(&base, |door| {
+            door.headers = (0..=DOOR_MAX_HEADERS).map(|n| format!("x-h{n}")).collect()
+        }));
+        // A door has no owner and no auth of its own.
+        let mut owned = base.clone();
+        owned.owner_l2_name = "IO.wapp.a@motherbee".into();
+        assert!(validate_endpoint_row_for_open(&owned).is_err());
+        let mut with_auth = base.clone();
+        with_auth.auth_mode = AuthMode::SharedSecret;
+        with_auth.secret = Some("s".into());
+        assert!(validate_endpoint_row_for_open(&with_auth).is_err());
+        // A field the edge does not know is refused: a typo never opens half a door.
+        let mut odd = serde_json::to_value(&base).expect("json");
+        odd["shared_door"]["greeting"]["give_bak"] = json!("x");
+        assert!(serde_json::from_value::<EndpointRow>(odd).is_err());
+    }
+
+    #[test]
+    fn a_door_s_token_is_never_persisted_and_its_methods_are_its_own() {
+        let (ich, mut entry) = row_to_entry(meta_door_row(" ich:meta "));
+        assert_eq!(ich, "ich:meta");
+        assert_eq!(
+            entry.methods,
+            Some(vec!["POST".to_string(), "GET".to_string()])
+        );
+        assert_eq!(
+            row_to_entry(slack_door_row("ich:slack")).1.methods,
+            Some(vec!["POST".to_string()])
+        );
+        entry.shared_door.as_mut().expect("a door").token = Some("greeting-value-9".into());
+        let listing = entry.shared_door.as_ref().expect("a door").listing();
+        assert_eq!(
+            listing,
+            json!({
+                "channel": "wapp",
+                "pattern": "IO.wapp.*@*",
+                "headers": ["x-hub-signature-256"],
+                "greeting_method": "GET",
+                "greeting_token": true,
+            })
+        );
+        let mut reg: HashMap<String, EndpointEntry> = HashMap::new();
+        reg.insert(ich, entry);
+        let rows = registry_to_persisted_rows(&reg);
+        let text = serde_json::to_string(&rows).expect("json");
+        assert!(!text.contains("greeting-value-9"), "{text}");
+        let back: Vec<EndpointRow> = serde_json::from_str(&text).expect("rows");
+        let door = back[0].shared_door.as_ref().expect("the door survives");
+        assert_eq!(door.token, None);
+        assert_eq!(door.token_ref.as_deref(), Some("edge_door_token:wapp"));
+        assert_eq!(door.greeting.token.as_deref(), Some("hub.verify_token"));
+        assert!(validate_endpoint_row_for_open(&back[0]).is_ok());
+    }
+
+    #[test]
+    fn a_greeting_in_a_body_is_read_from_its_top_level_strings() {
+        let fields = json_top_level_strings(
+            br#"{"type":"url_verification","challenge":"abc","n":1,"deep":{"type":"x"}}"#,
+        );
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields.get("challenge").map(String::as_str), Some("abc"));
+        assert!(json_top_level_strings(b"[1,2]").is_empty());
+        assert!(json_top_level_strings(b"not json").is_empty());
+        assert!(json_top_level_strings(b"").is_empty());
     }
 
     #[test]
@@ -6769,9 +7108,7 @@ mod tests {
                 previous_secret_expires_at_ms: None,
                 methods: None,
                 tenant_id: None,
-                fanout_family: None,
-                verify_token: None,
-                verify_token_ref: None,
+                shared_door: None,
             },
         );
         reg.insert(
@@ -6786,9 +7123,7 @@ mod tests {
                 previous_secret_expires_at_ms: None,
                 methods: None,
                 tenant_id: None,
-                fanout_family: None,
-                verify_token: None,
-                verify_token_ref: None,
+                shared_door: None,
             },
         );
         persist_registry(&path, &reg);
@@ -7009,9 +7344,7 @@ mod tests {
             previous_secret_expires_at_ms: Some(1_000),
             methods: None,
             tenant_id: None,
-            fanout_family: None,
-            verify_token: None,
-            verify_token_ref: None,
+            shared_door: None,
         };
         let with = |bearer: &str| {
             let mut h = HeaderMap::new();
@@ -9494,6 +9827,16 @@ mod tests {
         state.registry.write().expect("registry").insert(ich, entry);
     }
 
+    /// Open a shared door from its row; `token` is the value the vault would give the edge.
+    fn open_test_door(state: &FrontendState, row: EndpointRow, token: Option<&str>) {
+        validate_endpoint_row_for_open(&row).expect("a valid door");
+        let (ich, mut entry) = row_to_entry(row);
+        if let Some(door) = entry.shared_door.as_mut() {
+            door.token = token.map(str::to_string);
+        }
+        state.registry.write().expect("registry").insert(ich, entry);
+    }
+
     /// The door's real routes, served in plaintext: every host but a web host reaches them.
     fn real_door(state: &Arc<FrontendState>) -> Door {
         Door {
@@ -9632,6 +9975,191 @@ mod tests {
             "nothing was forwarded"
         );
         trickle.abort();
+    }
+
+    fn door_get(target: &str) -> String {
+        format!("GET {target} HTTP/1.1\r\nhost: edge.example.com\r\nconnection: close\r\n\r\n")
+    }
+
+    fn door_post(target: &str, extra_headers: &str, body: &str) -> String {
+        format!(
+            "POST {target} HTTP/1.1\r\nhost: edge.example.com\r\ncontent-type: application/json\r\n{extra_headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// §18.5, Meta's shape: the greeting rides in the query, with a token.
+    #[tokio::test]
+    async fn a_door_answers_a_greeting_in_the_query_and_checks_its_token() {
+        let (dispatcher, mut router) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "SY.edge@ingress1",
+            build_sy_edge_rpc_profile().expect("profile"),
+        );
+        let state = door_state(&dispatcher, std::env::temp_dir(), Duration::from_secs(5));
+        open_test_door(&state, meta_door_row("ich:meta"), Some("tok"));
+        open_test_door(&state, meta_door_row("ich:cold"), None);
+        let door = real_door(&state);
+
+        let good = exchange(
+            &door,
+            &door_get(
+                "/e/ich:meta?hub.mode=subscribe&hub.verify_token=tok&hub.challenge=1158201444",
+            ),
+        )
+        .await;
+        assert_eq!(good.status, 200);
+        assert_eq!(good.body, b"1158201444");
+        assert_eq!(
+            good.header("content-type").as_deref(),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_security_headers(&good);
+
+        let wrong = exchange(
+            &door,
+            &door_get("/e/ich:meta?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=7"),
+        )
+        .await;
+        assert_eq!(wrong.status, 403);
+        // A door whose token was not read from the vault yet answers no greeting.
+        let cold = exchange(
+            &door,
+            &door_get("/e/ich:cold?hub.mode=subscribe&hub.verify_token=&hub.challenge=7"),
+        )
+        .await;
+        assert_eq!(cold.status, 403);
+        // A greeting with nothing to give back.
+        let empty = exchange(
+            &door,
+            &door_get("/e/ich:meta?hub.mode=subscribe&hub.verify_token=tok"),
+        )
+        .await;
+        assert_eq!(empty.status, 400);
+        assert_eq!(empty.json()["error_code"], "BAD_GREETING");
+        // A GET that is no greeting.
+        let other = exchange(&door, &door_get("/e/ich:meta?hub.mode=unsubscribe")).await;
+        assert_eq!(other.status, 400);
+        assert_eq!(other.json()["error_code"], "NOT_A_GREETING");
+        // A method the door does not take.
+        let put = exchange(
+            &door,
+            "PUT /e/ich:meta HTTP/1.1\r\nhost: edge.example.com\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(put.status, 405);
+
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(50))
+                .await
+                .is_none(),
+            "no greeting and no refusal is handed inward"
+        );
+    }
+
+    /// §18.5, Slack's shape: the greeting rides in the body, with no token.
+    #[tokio::test]
+    async fn a_door_answers_a_greeting_in_the_body() {
+        let (dispatcher, mut router) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "SY.edge@ingress1",
+            build_sy_edge_rpc_profile().expect("profile"),
+        );
+        let state = door_state(&dispatcher, std::env::temp_dir(), Duration::from_secs(5));
+        open_test_door(&state, slack_door_row("ich:slack"), None);
+        let door = real_door(&state);
+
+        let greeting = exchange(
+            &door,
+            &door_post(
+                "/e/ich:slack",
+                "",
+                r#"{"token":"legacy","challenge":"3eZbrw1aBm2rZgRNFdxV","type":"url_verification"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(greeting.status, 200);
+        assert_eq!(greeting.body, b"3eZbrw1aBm2rZgRNFdxV");
+        assert_eq!(
+            greeting.header("content-type").as_deref(),
+            Some("text/plain; charset=utf-8")
+        );
+        // Its greeting is a POST: a GET is no method of this door.
+        let get = exchange(
+            &door,
+            &door_get("/e/ich:slack?type=url_verification&challenge=x"),
+        )
+        .await;
+        assert_eq!(get.status, 405);
+
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(50))
+                .await
+                .is_none(),
+            "a greeting is not handed inward"
+        );
+    }
+
+    /// §18.5: any other call goes inward as ONE broadcast to the row's pattern, with the body
+    /// exactly as it came and the headers the row names, and is answered 200 at once.
+    #[tokio::test]
+    async fn a_door_hands_a_call_inward_with_its_exact_bytes_and_its_named_headers() {
+        let (dispatcher, mut router) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "SY.edge@ingress1",
+            build_sy_edge_rpc_profile().expect("profile"),
+        );
+        let state = door_state(&dispatcher, std::env::temp_dir(), Duration::from_secs(5));
+        open_test_door(&state, slack_door_row("ich:slack"), None);
+        let door = real_door(&state);
+
+        // The spacing is the caller's: a signature is over these bytes, not over a reading of them.
+        let body =
+            "{\"type\":\"event_callback\",  \"team_id\":\"T1\",\"event\":{\"type\":\"message\"}}";
+        let answer = exchange(
+            &door,
+            &door_post(
+                "/e/ich:slack/events?x=1",
+                "x-slack-signature: v0=abc\r\nx-slack-request-timestamp: 1767052800\r\nauthorization: Bearer nope\r\nx-other: 1\r\n",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, 200);
+        assert!(answer.body.is_empty());
+
+        let handed = router
+            .next_outgoing_within(Duration::from_secs(5))
+            .await
+            .expect("the call reaches the mesh");
+        assert!(matches!(handed.routing.dst, Destination::Broadcast));
+        assert_eq!(handed.meta.msg_type, "io.slack.inbound.v1");
+        assert_eq!(handed.meta.target.as_deref(), Some("IO.slack.*@*"));
+        assert_eq!(
+            handed.meta.ich, None,
+            "a door's key never rides in a message"
+        );
+        let context = handed.meta.context.expect("context");
+        assert_eq!(context["method"], "POST");
+        assert_eq!(context["path"], "/events");
+        assert_eq!(context["query"], "x=1");
+        assert_eq!(
+            context["headers"],
+            json!({
+                "x-slack-signature": "v0=abc",
+                "x-slack-request-timestamp": "1767052800",
+            })
+        );
+        assert_eq!(
+            handed.payload,
+            json!({ "raw_body_base64": base64_encode(body.as_bytes()) })
+        );
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(50))
+                .await
+                .is_none(),
+            "one call, one broadcast"
+        );
     }
 
     /// A-86: the edge's own wait (here its channel's handler, slower than the pace's idle) is
@@ -10312,22 +10840,7 @@ mod tests {
             public.insert(download.key_sha256.clone(), download);
         }
         open_test_channel(&state, "ich:t");
-        let (ich, mut fanout) = row_to_entry(
-            serde_json::from_value(json!({
-                "ich": "ich:fan",
-                "owner_l2_name": "",
-                "inbound_family": "user",
-                "auth_mode": "public",
-                "fanout_family": "IO.wapp.*@motherbee",
-            }))
-            .expect("row"),
-        );
-        fanout.verify_token = Some("tok".to_string());
-        state
-            .registry
-            .write()
-            .expect("registry")
-            .insert(ich, fanout);
+        open_test_door(&state, meta_door_row("ich:fan"), Some("tok"));
         let door = real_door(&state);
         let get = |target: &str, extra: &str| {
             format!("GET {target} HTTP/1.1\r\nhost: edge.example.com\r\n{extra}connection: close\r\n\r\n")
@@ -10347,7 +10860,7 @@ mod tests {
                 exchange(&door, &get("/e/ich:none", "")).await,
             ),
             (
-                "fanout challenge",
+                "a door's greeting",
                 200,
                 exchange(
                     &door,
