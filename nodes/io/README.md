@@ -67,7 +67,7 @@ impl Channel for Chat {
         Contract::new("chat", "chat")                   // the channel (its function, or provider); its config's key
             .field("room", Kind::Text)                  // chat.room, required
             .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
-            .dials_out()                                // or .called_in() for calls through SY.edge
+            .dials_out()                                // or .called_in(door): its provider calls the channel's shared door on SY.edge
             // .whole_messages()                        // its messages arrive whole, as a mail does
     }
     async fn start(config: &Config, _dir: &Path) -> anyhow::Result<Self> {

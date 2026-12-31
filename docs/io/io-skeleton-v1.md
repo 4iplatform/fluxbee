@@ -209,7 +209,8 @@ impl Channel for Chat {
 fn main() { io_skeleton::run::<Chat>() }
 ```
 
-A channel that is called in (a webhook through SY.edge) loops on `io.request()` in `listen` instead.
+A channel that is called in (its provider calls the channel's shared door on SY.edge, row 11)
+loops on `io.request()` in `listen` instead.
 
 **The types:**
 
@@ -219,8 +220,8 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - its config key;
   - typed fields: text, number, yes/no, list or object;
   - credentials, each with its vault resource type;
-  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge. *Agreed
-    2026-12-31, not built:* `called_in` always carries the channel's door (row 11);
+  - how events reach it: `dials_out()`, or `called_in(door)` through the channel's shared door
+    on SY.edge. The door is the provider's greeting and the headers handed in (row 11);
   - how its messages arrive: in pieces, the default, or `whole_messages()`, as a mail does
     ([stage 2](io-skeleton-v1-stage-2.md) §2). It is the channel's nature, not a config's choice;
   - the type of identifier it finds its people by besides its own addresses, when it has a
@@ -257,11 +258,12 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
     pieces (a `Went`): the writer's address, the conversation, the ids of the arrivals the window
     joined, and whether their one message reached its node, `Ok` or a `NotTaken` as `arrived`
     gives (rows 6 and 7). Since the Slack IO's stage 2;
-  - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it.
-    *Agreed 2026-12-31, not built:* a door's call, with its body's exact bytes and no reply
-    to give (row 11);
-  - `connection(state)` reports the connection of a channel that dials out. *Agreed
-    2026-12-31, not built:* of one that is called in too (row 11);
+  - `request()` gives the next call of the channel's shared door: its method, its path, its
+    query, the declared headers as text by name, and its body's exact bytes. There is no reply
+    to give. `request.passed()` tells the skeleton that the call passed the channel's check
+    (row 11);
+  - `connection(state)` reports the channel's connection: its link to its server for one that
+    dials out, its own check of its credential for one that is called in (row 11);
   - `address(address)` tells the node's own address, for a channel that learns it once connected
     (its `address()` is `None`). Until then nothing is taken from the channel (`no_address`, for the
     moment) and nothing is sent (row 10). Since the Slack IO's stage 1.
@@ -414,8 +416,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
     `DEGRADED` with its `code` and `detail` in `last_error`, after any of the reasons above. The
     channel goes on: one that cannot go on returns from `listen`.
-  - A channel called in has no connection of its own, so it is `HEALTHY` without one. *Agreed
-    2026-12-31, not built:* it reports a connection as one that dials out does, `connected`
+  - A channel called in reports a connection as one that dials out does. It is `connected`
     once its login passed, identity holds its channel and its channel's door is open; until
     the door is open it reads `DEGRADED` with `connecting` (row 11).
 
@@ -768,9 +769,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
       a customer's address in the whole installation, and whoever wrote from it read as that ED.
     - A node that proved its address keeps it: a login that fails later in the instance, or in a
       later instance, takes nothing back. The channel ends when its node is retired.
-    - A channel called in logs in nowhere: its channel is written once it has its address.
-      *Agreed 2026-12-31, not built:* its login is its own check of its credential, reported
-      as a connection (row 11).
+    - A channel called in logs in too: its login is its own check of its credential, reported
+      as a connection (row 11). Its channel is written once that passed.
     - The login proves a mailbox on the server the order names, not that the address is the
       customer's own: a whole proof would be a code the system sends to it. Not built.
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
@@ -823,8 +823,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   built ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18.11): the operator asks SY.admin
   for the channel's door, SY.admin builds the row from a running node's contract, and the edge
   answers the provider's greeting itself.
-- **The skeleton's part: agreed 2026-12-31 by points, not built.** The operator's words are in
-  [io-slack-v1](io-slack-v1.md) §12.12, and SY.admin's side of it in the edge's spec, §18.12.
+- **The skeleton's part: agreed 2026-12-31 by points, built in 0.1.241.** The operator's words
+  are in [io-slack-v1](io-slack-v1.md) §12.12, and SY.admin's side of it in the edge's spec,
+  §18.12. What the build made exact is at the end, under "As built".
   - **The door is declared in the channel's code, in its contract.** It is the channel's nature,
     as "arrives whole" is: never a config's field, an order's or Cloud's data.
     - `called_in` always carries its door: the provider's greeting and the headers handed in, in
@@ -866,10 +867,28 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
       passed.
   - **The version it runs** is in its `CONFIG_GET` answer (`runtime_version`), so SY.admin says
     which version a door was built from.
+  - **As built** (`nodes/io/skeleton/src/door.rs`; the body's decoder is the SDK's,
+    `fluxbee_sdk::shared_door::call_body`):
+    - The ask is `externalize { channel }` to `SY.admin@motherbee`, and waits up to 60 seconds
+      for each answer. It runs in a task of its own: SY.admin reads the asker's contract
+      (`CONFIG_GET`) while the ask waits, and the node answers it.
+    - An ask with no answer is a refusal as any other (`NO_ANSWER`), tried again.
+    - A closed door stops no send: what the ED writes still goes out through the channel.
+    - The status's `extensions.door` is `{ open, last_refusal: { code, message } | null,
+      calls: { reached, passed, last_passed_ms_ago } }`. No address and no key: a node holds
+      neither.
+    - While the door is not open, `extensions.connection.detail` says "its channel's door is
+      not open" with the last refusal's code and words, or that the node asked and waits for
+      SY.admin's answer.
+    - A header reaches the channel by its name in lower case. A header whose value is no text
+      is left out.
+    - No node of the repo is called in before Slack's
+      ([io-slack-v1](io-slack-v1.md) §12.14): until its gate, this part is proven by the
+      skeleton's tests alone.
 - **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and
   keeps it published, and answers its calls (HTTP 200 and a body; a node cannot choose the
-  status). It is built with the first node that needs it. *Agreed 2026-12-31:* until then the
-  reply path (`request.reply`) leaves the skeleton, with the `called_in()` that has no door.
+  status). It is built with the first node that needs it. Until then the skeleton has no reply
+  path: `request.reply` left it in 0.1.241, with the `called_in()` that had no door.
 - A node never opens a listener of its own.
 
 ### Row 12: the main loop

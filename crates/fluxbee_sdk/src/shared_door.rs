@@ -7,6 +7,9 @@
 //! declaration, with its bounds. It lives here because three sides have to agree on it and ship in
 //! different crates: the IO skeleton declares it, SY.admin reads it from a running node and builds
 //! the edge's row, and SY.edge checks the row it takes.
+//!
+//! It holds too the one field of a door's call the edge writes and the skeleton reads: the call's
+//! body, exactly as it came (`DOOR_CALL_BODY`, `call_body`).
 
 use std::collections::BTreeMap;
 
@@ -173,6 +176,63 @@ pub fn door_key_vault_key(channel: &str, edge_hive: &str) -> String {
 /// The vault key of a door's greeting token: the edge's entry, read by the edge alone.
 pub fn door_token_vault_key(channel: &str, edge_hive: &str) -> String {
     format!("{DOOR_VAULT_KEY_PREFIX}token:{channel}:{edge_hive}")
+}
+
+/// The field of the payload of a door's call that holds the call's body, exactly as it came:
+/// standard base64, padded (§18.5). SY.edge writes it; the IO skeleton reads it with `call_body`.
+pub const DOOR_CALL_BODY: &str = "raw_body_base64";
+
+/// The body of a door's call, the exact bytes the provider sent: what SY.edge wrapped in the
+/// message's payload (§18.5), unwrapped, so a node checks its provider's signature over them. An
+/// error says what the payload lacks: the message has no door's shape.
+pub fn call_body(payload: &Value) -> Result<Vec<u8>, String> {
+    let text = payload
+        .get(DOOR_CALL_BODY)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("its payload has no {DOOR_CALL_BODY}"))?;
+    base64_decode(text)
+        .ok_or_else(|| format!("its {DOOR_CALL_BODY} is not standard base64 with its padding"))
+}
+
+/// Standard base64 with its padding, as SY.edge writes a door's body. Nothing else is taken: no
+/// line breaks, no URL alphabet, no padding left out.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    fn six_bits(byte: u8) -> Option<u32> {
+        Some(u32::from(match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        }))
+    }
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let groups = bytes.len() / 4;
+    let mut out = Vec::with_capacity(groups * 3);
+    for (index, group) in bytes.chunks_exact(4).enumerate() {
+        let padding = group.iter().rev().take_while(|byte| **byte == b'=').count();
+        // Padding ends the text, with one or two marks.
+        if padding > 2 || (padding > 0 && index + 1 != groups) {
+            return None;
+        }
+        let mut bits = 0u32;
+        for byte in &group[..4 - padding] {
+            bits = (bits << 6) | six_bits(*byte)?;
+        }
+        bits <<= 6 * padding;
+        out.push((bits >> 16) as u8);
+        if padding < 2 {
+            out.push((bits >> 8) as u8);
+        }
+        if padding < 1 {
+            out.push(bits as u8);
+        }
+    }
+    Some(out)
 }
 
 /// What a node's contract (`CONFIG_GET`'s `contract`) declares for a shared door: the family of a
@@ -342,6 +402,97 @@ mod tests {
         for name in [&key, &token] {
             assert!(crate::vault::vault_key_is_valid(name), "{name}");
             assert!(name.starts_with(DOOR_VAULT_KEY_PREFIX));
+        }
+    }
+
+    /// The edge's way of wrapping a door's body (`base64_encode` in `sy_edge.rs`), written again
+    /// here to prove the decoder against every byte.
+    fn as_the_edge_wraps(input: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in input.chunks(3) {
+            let bits = chunk.iter().enumerate().fold(0u32, |bits, (at, byte)| {
+                bits | (u32::from(*byte) << (16 - 8 * at))
+            });
+            for place in 0..4 {
+                if place <= chunk.len() {
+                    out.push(ALPHABET[((bits >> (18 - 6 * place)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_doors_body_comes_back_as_the_bytes_that_came() {
+        assert_eq!(DOOR_CALL_BODY, "raw_body_base64");
+        // The vectors the edge's encoder is tested with (RFC 4648 §10).
+        for (wrapped, body) in [
+            ("", ""),
+            ("Zg==", "f"),
+            ("Zm8=", "fo"),
+            ("Zm9v", "foo"),
+            ("Zm9vYg==", "foob"),
+            ("Zm9vYmE=", "fooba"),
+            ("Zm9vYmFy", "foobar"),
+        ] {
+            assert_eq!(as_the_edge_wraps(body.as_bytes()), wrapped);
+            assert_eq!(
+                call_body(&json!({"raw_body_base64": wrapped})),
+                Ok(body.as_bytes().to_vec()),
+                "{wrapped}"
+            );
+        }
+        // Every byte, at each of the three lengths a text ends on: a signature is checked over
+        // these bytes, so not one may change.
+        let every: Vec<u8> = (0..=255).collect();
+        for length in [256, 255, 254] {
+            let body = &every[..length];
+            assert_eq!(
+                call_body(&json!({"raw_body_base64": as_the_edge_wraps(body)})),
+                Ok(body.to_vec()),
+                "{length} bytes"
+            );
+        }
+        // A JSON body keeps its spaces and its order, as text would not after a parse.
+        let json_body = br#"{ "b": 1,  "a": [2, 3] }"#;
+        assert_eq!(
+            call_body(&json!({"raw_body_base64": as_the_edge_wraps(json_body)})),
+            Ok(json_body.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_payload_with_no_doors_shape_gives_no_body() {
+        for not_base64 in [
+            "Zg",
+            "Zg=",
+            "Z===",
+            "====",
+            "Zg==Zg==",
+            "Zm9v\n",
+            "Zm-_",
+            "=Zg=",
+            " Zg==",
+            "Zm9v Zm9v",
+        ] {
+            assert!(
+                call_body(&json!({"raw_body_base64": not_base64})).is_err(),
+                "{not_base64:?}"
+            );
+        }
+        for no_shape in [
+            json!({}),
+            json!({"raw_body_base64": 3}),
+            json!({"raw_body_base64": null}),
+            json!({"body": "Zg=="}),
+            json!("Zg=="),
+            Value::Null,
+        ] {
+            assert!(call_body(&no_shape).is_err(), "{no_shape}");
         }
     }
 }

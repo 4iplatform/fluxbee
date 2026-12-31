@@ -1,15 +1,16 @@
 //! What a channel's `listen` uses: hand an arrival over, hear what became of a window's messages,
-//! take a call from SY.edge, report its connection (docs/io/io-skeleton-v1.md §3). The skeleton
-//! holds the other ends.
+//! take a call of its channel's shared door, report its connection (docs/io/io-skeleton-v1.md §3).
+//! The skeleton holds the other ends.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use fluxbee_sdk::delivery::retry_delay;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 
+use crate::door::Door;
 use crate::message::{Arrival, NotTaken, Went, STOPPED};
 use crate::tally::{Tally, IN_A_ROW};
 
@@ -58,8 +59,9 @@ impl WentQueue {
     }
 }
 
-/// The connection of a channel that dials out, as its status reports it (`extensions.connection`,
-/// the fields SY.deploy reads).
+/// A channel's connection, as its status reports it (`extensions.connection`, the fields SY.deploy
+/// reads). Every channel reports one: for a channel that dials out it is its link to its server;
+/// for one that is called in, its own check of its credential (row 11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Connection {
     Connecting,
@@ -118,27 +120,31 @@ impl Connection {
     }
 }
 
-/// A call from SY.edge to a channel that is called in.
+/// A call a provider made to the channel's shared door, as SY.edge handed it to every node of the
+/// channel (row 11). The edge answered the provider already: there is no reply to give. The
+/// channel keeps a call that is its own and drops the rest without a word.
 #[derive(Debug)]
 pub struct Request {
     pub method: String,
+    /// The path after the door's key.
     pub path: String,
     pub query: Option<String>,
-    pub headers: Map<String, Value>,
-    /// The call's body: its JSON, or a string, as SY.edge gives it.
-    pub body: Value,
-    answer: Option<oneshot::Sender<Value>>,
+    /// The headers the contract's door declares, of those that came: by name, in lower case.
+    pub headers: BTreeMap<String, String>,
+    /// The call's body, the exact bytes that came: what a provider's signature is checked over.
+    pub body: Vec<u8>,
+    /// Where a call that passed is counted, for one the skeleton handed over.
+    door: Option<Arc<Door>>,
 }
 
 impl Request {
-    /// A call; `answer` takes its reply when the call waits for one.
+    /// A call.
     pub fn new(
         method: &str,
         path: &str,
         query: Option<String>,
-        headers: Map<String, Value>,
-        body: Value,
-        answer: Option<oneshot::Sender<Value>>,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
     ) -> Self {
         Self {
             method: method.to_string(),
@@ -146,15 +152,22 @@ impl Request {
             query,
             headers,
             body,
-            answer,
+            door: None,
         }
     }
 
-    /// Answers the call: HTTP 200 with `body`. False when the call waits for no reply, or no longer.
-    pub fn reply(mut self, body: Value) -> bool {
-        match self.answer.take() {
-            Some(answer) => answer.send(body).is_ok(),
-            None => false,
+    /// The call, counted by `door` once the channel says it passed.
+    pub(crate) fn counted_by(mut self, door: Arc<Door>) -> Self {
+        self.door = Some(door);
+        self
+    }
+
+    /// Tells the skeleton the call passed the channel's check, its provider's signature: the
+    /// status counts the calls that reached the node and the ones that passed, with how long ago
+    /// the last one did. Counted once for a call.
+    pub fn passed(&mut self) {
+        if let Some(door) = self.door.take() {
+            door.call_passed(Instant::now());
         }
     }
 }
@@ -220,27 +233,20 @@ pub(crate) fn listen_pair(
 
 /// Whether an instance's channel proved the node's address: its server took its login, at least
 /// once (row 10; docs/ich-and-identifiers-v1.md §5: an address is "proven by its node's login, and
-/// written when it connects"). Until then nothing of the node is written in identity. A channel
-/// that reports no connection logs in nowhere: it has nothing to prove.
+/// written when it connects"). Until then nothing of the node is written in identity. Every
+/// channel reports its connection: one that is called in says `Connected` once its own check of
+/// its credential passed (row 11).
 pub(crate) struct Login {
-    connection: Option<watch::Receiver<Connection>>,
+    connection: watch::Receiver<Connection>,
     taken: bool,
 }
 
 impl Login {
-    /// Of a channel that reports its connection.
+    /// Of the instance whose connection `connection` reports.
     pub fn of(connection: watch::Receiver<Connection>) -> Self {
         Self {
-            connection: Some(connection),
+            connection,
             taken: false,
-        }
-    }
-
-    /// Of a channel that reports none.
-    pub fn none() -> Self {
-        Self {
-            connection: None,
-            taken: true,
         }
     }
 
@@ -248,10 +254,7 @@ impl Login {
     /// fails later takes nothing back.
     pub fn taken(&mut self) -> bool {
         if !self.taken {
-            self.taken = self
-                .connection
-                .as_mut()
-                .is_some_and(|connection| connection.borrow_and_update().is_connected());
+            self.taken = self.connection.borrow_and_update().is_connected();
         }
         self.taken
     }
@@ -259,13 +262,9 @@ impl Login {
     /// Waits until the connection says something new. For ever once the login was taken, and once
     /// the instance's `Listen` is gone: it is being replaced, and its tasks end with it.
     pub async fn changed(&mut self) {
-        if !self.taken {
-            if let Some(connection) = self.connection.as_mut() {
-                if connection.changed().await.is_ok() {
-                    self.taken = connection.borrow_and_update().is_connected();
-                    return;
-                }
-            }
+        if !self.taken && self.connection.changed().await.is_ok() {
+            self.taken = self.connection.borrow_and_update().is_connected();
+            return;
         }
         std::future::pending::<()>().await;
     }
@@ -406,13 +405,16 @@ impl Listen {
         }
     }
 
-    /// The next call from SY.edge, for a channel that is called in. `None` once the skeleton stops
-    /// this instance.
+    /// The next call of the channel's shared door, for a channel that is called in. `None` once
+    /// the skeleton stops this instance. A call that came while no instance ran is not kept: the
+    /// node's own sweep covers what it missed.
     pub async fn request(&self) -> Option<Request> {
         self.requests.lock().await.recv().await
     }
 
-    /// Reports the connection of a channel that dials out. The last report is the status's.
+    /// Reports the channel's connection. The last report is the status's. A channel that is
+    /// called in reports its own check of its credential; the skeleton says `connected` once that
+    /// passed, identity holds the node's channel and the channel's door is open (row 11).
     pub fn connection(&self, state: Connection) {
         self.connection.send_replace(state);
     }
@@ -625,27 +627,38 @@ mod tests {
         );
     }
 
+    /// A door's call reaches `listen` as it came, and the channel says once that it passed its
+    /// check: the door counts it once.
     #[tokio::test]
-    async fn a_request_is_answered_once() {
+    async fn a_call_reaches_listen_with_its_bytes_and_is_counted_once_when_it_passes() {
         let (listen, ends) = pair(4);
-        let (answer, answered) = oneshot::channel();
+        let door = Arc::new(Door::default());
+        let body = br#"{ "x": 1 }"#.to_vec();
+        let headers = BTreeMap::from([("x-chat-signature".to_string(), "v0=abc".to_string())]);
         ends.requests
-            .send(Request::new(
-                "POST",
-                "/",
-                None,
-                Map::new(),
-                json!({"x": 1}),
-                Some(answer),
-            ))
+            .send(
+                Request::new("POST", "/", Some("a=1".to_string()), headers, body.clone())
+                    .counted_by(Arc::clone(&door)),
+            )
             .await
             .expect("send");
-        let request = listen.request().await.expect("request");
-        assert_eq!(request.body["x"], 1);
-        assert!(request.reply(json!({"ok": true})));
-        assert_eq!(answered.await.expect("reply")["ok"], true);
-        let no_wait = Request::new("POST", "/", None, Map::new(), Value::Null, None);
-        assert!(!no_wait.reply(json!({})));
+        let mut request = listen.request().await.expect("request");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/");
+        assert_eq!(request.query.as_deref(), Some("a=1"));
+        assert_eq!(request.headers["x-chat-signature"], "v0=abc");
+        assert_eq!(request.body, body);
+        fn passed(door: &Door) -> Value {
+            door.status(Instant::now())["calls"]["passed"].clone()
+        }
+        assert_eq!(passed(&door), 0, "not before the channel says so");
+        request.passed();
+        request.passed();
+        assert_eq!(passed(&door), 1, "once for a call");
+        // One a channel's test builds is counted nowhere.
+        let mut own = Request::new("POST", "/", None, BTreeMap::new(), Vec::new());
+        own.passed();
+        assert_eq!(passed(&door), 1);
         drop(ends.requests);
         assert!(listen.request().await.is_none());
     }
@@ -692,14 +705,12 @@ mod tests {
         assert!(waited.await.is_err());
     }
 
-    /// A login its server took before anyone looked is taken, and a channel that reports no
-    /// connection has nothing to prove.
+    /// A login its server took before anyone looked is taken.
     #[tokio::test]
-    async fn a_login_taken_earlier_and_a_channel_that_reports_none_are_taken() {
+    async fn a_login_taken_earlier_is_taken() {
         let (listen, ends) = pair(1);
         listen.connection(Connection::Connected);
         assert!(Login::of(ends.connection.clone()).taken());
-        assert!(Login::none().taken());
         // Its `Listen` gone, an instance that never logged in waits for ever: its tasks end with it.
         let (listen, ends) = pair(1);
         let mut login = Login::of(ends.connection.clone());

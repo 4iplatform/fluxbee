@@ -26,8 +26,8 @@ use fluxbee_sdk::{
     NodeConfig, NodeSender, NodeUuidMode, OperationalRouteProfile, RouteMatch, RouteTarget,
     RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
 };
-use serde_json::{json, Map, Value};
-use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, Notify, Semaphore};
 use tracing_subscriber::EnvFilter;
 
 use crate::channel::Channel;
@@ -36,6 +36,7 @@ use crate::control::{
     Control, CredentialReader, NoIdentity, VaultReader, BACKOFF_MAX, BACKOFF_MIN, CONTROL_VERBS,
 };
 use crate::conversations::now_ms;
+use crate::door;
 use crate::inbound::{identity_timeout, Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::message::Outbound;
@@ -54,12 +55,10 @@ use crate::settings::Settings;
 
 /// The lane of the control plane, its notices and SY.vault's broadcasts.
 const LANE_CONTROL: &str = "control";
-/// The lane of the calls SY.edge sends to a channel that is called in.
+/// The lane of the calls of the shared door of a channel that is called in, as SY.edge hands them.
 const LANE_REQUESTS: &str = "requests";
 /// The lane of everything else: messages for the channel.
 const LANE_OUTBOUND: &str = "outbound";
-/// How long SY.edge's call waits for the channel's reply.
-const REQUEST_REPLY_WAIT: Duration = Duration::from_secs(25);
 /// How long the router is tried again between attempts.
 const ROUTER_RETRY: Duration = Duration::from_secs(2);
 /// How many messages for the channel wait for the send worker.
@@ -145,7 +144,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
             RouteMatch::any_msg_type(ADMIN_KIND),
             RouteTarget::Command(LANE_CONTROL),
         );
-    if let Reach::CalledIn { family } = contract.reach() {
+    if let Reach::CalledIn { family, .. } = contract.reach() {
         profile = profile.command_channel(LANE_REQUESTS).post_pending_rule(
             RouteMatch::any_msg_type(family.clone()),
             RouteTarget::Command(LANE_REQUESTS),
@@ -208,6 +207,25 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
     let state = control.state();
     tracing::info!(node_name = %control.settings.node_name, state = %state.current_state.as_str(),
         config_version = state.config_version, "config at boot");
+    // A channel that is called in asks for its channel's shared door as soon as the node is on its
+    // router (row 11): before its login and whatever its login says, with or without a config, so
+    // the door's address is there before the first credential is. In a task of its own: SY.admin
+    // reads this node's contract (`CONFIG_GET`, on the control lane) while the ask waits.
+    let door_ask = control.door().map(|door| {
+        let dispatcher = Arc::clone(&dispatcher);
+        let node = control.settings.node_name.clone();
+        let channel = control.contract.channel().to_string();
+        tokio::spawn(async move {
+            door::ask_until_open(
+                &node,
+                &channel,
+                &door,
+                || door::ask_admin(&dispatcher, &channel),
+                door::ask_again_after,
+            )
+            .await;
+        })
+    });
     control.start_at_boot();
 
     let refresh = Arc::new(Notify::new());
@@ -249,10 +267,10 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         let requests_lane = dispatcher.take_command_receiver(LANE_REQUESTS).await?;
         loops.push(tokio::spawn(requests_loop(
             Arc::clone(&control),
-            Arc::clone(&dispatcher),
             requests_lane,
         )));
     }
+    loops.extend(door_ask);
 
     let stopped_by = stop::asked().await;
     let node = &control.settings.node_name;
@@ -1074,43 +1092,65 @@ async fn refuse(
     }
 }
 
-/// A call from SY.edge as `listen` takes it: its method, path, query and headers from the message's
-/// context, its body the payload. A call sent to the node alone waits for the channel's reply; one
-/// sent to a family (a shared webhook) does not.
-fn request_of(msg: &Message) -> (Request, Option<oneshot::Receiver<Value>>) {
-    let context = msg.meta.context.clone().unwrap_or(Value::Null);
-    let text = |key: &str| context.get(key).and_then(Value::as_str).map(str::to_string);
-    let waits = matches!(msg.routing.dst, Destination::Unicast(_));
-    let (answer, answered) = if waits {
-        let (answer, answered) = oneshot::channel();
-        (Some(answer), Some(answered))
-    } else {
-        (None, None)
+/// A call of the channel's shared door as `listen` takes it (row 11,
+/// docs/edge-ingress-spec-v6.md §18.5): its method, the path after the door's key, its query and
+/// the declared headers that came, from the message's context; and its body, the exact bytes that
+/// came, SY.edge's wrapper undone. An error says why a message of the family has no door's shape.
+pub(crate) fn request_of(msg: &Message) -> Result<Request, String> {
+    let body = fluxbee_sdk::shared_door::call_body(&msg.payload)?;
+    let context = msg.meta.context.as_ref();
+    let text = |key: &str| {
+        context
+            .and_then(|context| context.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_string)
     };
-    let request = Request::new(
+    // A header is text by its name, in lower case, as the contract's door declares it.
+    let headers: std::collections::BTreeMap<String, String> = context
+        .and_then(|context| context.get("headers"))
+        .and_then(Value::as_object)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    Some((name.to_ascii_lowercase(), value.as_str()?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Request::new(
         &text("method").unwrap_or_else(|| "POST".to_string()),
         &text("path").unwrap_or_else(|| "/".to_string()),
         text("query"),
-        context
-            .get("headers")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_else(Map::new),
-        msg.payload.clone(),
-        answer,
-    );
-    (request, answered)
+        headers,
+        body,
+    ))
 }
 
-/// The requests lane: SY.edge's calls, each handed to the running channel's `listen`. While the
-/// channel does not run, a call that waits is answered with the reason.
-async fn requests_loop<C: Channel>(
-    control: Arc<Control<C>>,
-    dispatcher: Arc<RouterDispatcher>,
-    mut lane: RpcCommandReceiver,
-) {
+/// The requests lane: the calls of the channel's shared door, each handed to the running channel's
+/// `listen`. There is no reply to give: SY.edge answered the provider already. A message of the
+/// family that is no door's call is dropped with a warning, and so is a call that comes while the
+/// channel does not run: the node's own sweep covers what it missed. Each call that reaches the
+/// node is counted, for the status.
+async fn requests_loop<C: Channel>(control: Arc<Control<C>>, mut lane: RpcCommandReceiver) {
     let node = control.settings.node_name.clone();
+    let door = control.door();
     while let Some(msg) = lane.recv().await {
+        let request = match request_of(&msg) {
+            Ok(request) => request,
+            Err(why) => {
+                tracing::warn!(node_name = %node, trace_id = %msg.routing.trace_id, why = %why,
+                    "a message of the channel's family is no call of its door: dropped");
+                continue;
+            }
+        };
+        let request = match door.as_ref() {
+            Some(door) => {
+                door.call_reached();
+                request.counted_by(Arc::clone(door))
+            }
+            None => request,
+        };
         let target = {
             let slot = control
                 .slot
@@ -1120,61 +1160,17 @@ async fn requests_loop<C: Channel>(
                 .as_ref()
                 .map(|running| running.requests.clone())
         };
-        let (request, answered) = request_of(&msg);
-        let reply_to = msg.clone();
-        let dispatcher = Arc::clone(&dispatcher);
-        let node = node.clone();
         match target {
             Some(requests) => {
                 if requests.send(request).await.is_err() {
-                    tracing::warn!(node_name = %node, "a call came while the channel restarted");
-                    continue;
-                }
-                if let Some(answered) = answered {
-                    tokio::spawn(async move {
-                        if let Ok(Ok(body)) =
-                            tokio::time::timeout(REQUEST_REPLY_WAIT, answered).await
-                        {
-                            send_edge_reply(&dispatcher, &reply_to, body).await;
-                        }
-                    });
+                    tracing::warn!(node_name = %node, "a call came while the channel restarted: dropped");
                 }
             }
             None => {
                 let reason = not_running(&control).map_or("channel_not_running", |why| why.reason);
-                tracing::warn!(node_name = %node, reason = %reason, "a call came while the channel does not run");
-                if answered.is_some() {
-                    send_edge_reply(
-                        &dispatcher,
-                        &reply_to,
-                        json!({"status": "error", "error_code": reason}),
-                    )
-                    .await;
-                }
+                tracing::warn!(node_name = %node, reason = %reason,
+                    "a call came while the channel does not run: dropped");
             }
         }
-    }
-}
-
-/// The channel's reply to a call: a message of the call's family on its trace, which SY.edge turns
-/// into HTTP 200 with `body`.
-async fn send_edge_reply(dispatcher: &RouterDispatcher, call: &Message, body: Value) {
-    let sender = dispatcher.sender_snapshot();
-    let reply = Message {
-        routing: Routing {
-            src: sender.uuid().to_string(),
-            src_l2_name: None,
-            dst: Destination::Unicast(call.routing.src.clone()),
-            ttl: 16,
-            trace_id: call.routing.trace_id.clone(),
-        },
-        meta: Meta {
-            msg_type: call.meta.msg_type.clone(),
-            ..Meta::default()
-        },
-        payload: body,
-    };
-    if let Err(error) = sender.send(reply).await {
-        tracing::warn!(error = %error, "a reply to SY.edge was not sent");
     }
 }

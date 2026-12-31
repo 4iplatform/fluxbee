@@ -65,8 +65,8 @@ the normal admin command plane, with **no inbound path into the mesh control pla
   or expose another node.
 - *(2026-12-30) A shared door (§18) has no owning node, so I8 cannot authorize it: it is the
   operator's act, asked once for a channel. I8 holds unchanged for a row with one owner.*
-- *(2026-12-31) Agreed, not built: a channel's node asks for its own channel's door, and
-  SY.admin admits it for that channel alone (§18.12). Closing a door stays the operator's.*
+- *(2026-12-31) A channel's node asks for its own channel's door, and SY.admin admits it for
+  that channel alone (§18.12, built in 0.1.241). Closing a door stays the operator's.*
 
 ---
 
@@ -478,7 +478,8 @@ edge `config` subsystem (thread B) if not needed for the first proof.
 Decided with the operator on 2026-12-30, in the talk on io.chat.slack
 ([io-slack-v1](io/io-slack-v1.md) §12.10 and §12.11). §18.1 to §18.10 are the text as agreed.
 The part of SY.edge and SY.admin is built, and §18.11 says how, with what the build made exact.
-The IO side (§18.6) is not built: no IO node declares a door yet. The code as it is: the pages of
+The IO side (§18.6): the skeleton's part is built in 0.1.241, and the first node that declares a
+door is Slack's. The code as it is: the pages of
 [SY.edge](nodes/sy-edge.md) and [SY.admin](nodes/sy-admin.md).
 
 ### 18.1 What it is
@@ -621,11 +622,11 @@ reads `meta.ich` on this path (read in the code, 2026-12-30).
 
 ### 18.6 On the IO's side (the skeleton)
 
-Agreed 2026-12-31 by points, not built: the whole of it is in
+Agreed 2026-12-31 by points and built in the skeleton in 0.1.241: the whole of it is in
 [io-skeleton-v1](io/io-skeleton-v1.md) row 11, and SY.admin's side of a node's ask in §18.12.
 
-- A door's call reaches a node's requests lane, and the node waits for no answer to give (the code
-  already tells a call sent to a family from one sent to the node alone).
+- A door's call reaches a node's requests lane, and the node has no answer to give: the skeleton
+  has no reply path.
 - The channel gets the body's exact bytes and the declared headers, so it can check its provider's
   signature.
 - The node keeps a call that is its own and drops the rest without a word.
@@ -736,8 +737,8 @@ What the build made exact, beyond the text above. Each point is in the code and 
   at most three, in name order, and the first that answers decides: its contract is the row,
   or the refusal. No node running: 409 `NO_NODE_RUNNING`. No door declared: 409
   `NO_DOOR_DECLARED`. None answers: 504 `NO_NODE_ANSWERED`.
-- **The answer** names the node the row was built from. Its `runtime_version` stays null until
-  the skeleton says it in its `CONFIG_GET` answer (the skeleton's part).
+- **The answer** names the node the row was built from. Its `runtime_version` is what the
+  skeleton says in its `CONFIG_GET` answer since 0.1.241, and null for an older node.
 - **Two entries in SY.vault,** named by the channel and the edge's hive:
   `edge_door_key:<channel>:<hive>` (SY.admin's) and `edge_door_token:<channel>:<hive>` (the
   edge's). The admin API neither reads nor writes them: metadata, the list and the delete
@@ -760,13 +761,14 @@ What the build made exact, beyond the text above. Each point is in the code and 
   `POST /channels/unexternalize`, `GET /channels/externalized`). The operator does not see
   Archi as the path (2026-12-31), so the catalog rows are not built. Decided 2026-12-31: the
   channel's IO node asks for its own channel's door (§18.12, FINDINGS A-570).
-- **The IO side** (§18.6): agreed by points, not built
-  ([io-skeleton-v1](io/io-skeleton-v1.md) row 11).
+- **The IO side** (§18.6): the skeleton's part is built in 0.1.241
+  ([io-skeleton-v1](io/io-skeleton-v1.md) row 11). The first node that declares a door is
+  Slack's.
 
-### 18.12 A node asks for its channel's door (agreed 2026-12-31; SY.admin's side built)
+### 18.12 A node asks for its channel's door (agreed 2026-12-31; SY.admin's and the skeleton's sides built)
 
-*Built so far: SY.admin's side, below under "As built in SY.admin". Not built yet: the skeleton's
-ask ([io-skeleton-v1](io/io-skeleton-v1.md) row 11) and SY.deploy's read for `cd_get`.*
+*Built so far: SY.admin's side, below under "As built in SY.admin", and the skeleton's ask
+([io-skeleton-v1](io/io-skeleton-v1.md) row 11). Not built yet: SY.deploy's read for `cd_get`.*
 
 Agreed with the operator by points, each read in the code first. Their words are in
 [io-slack-v1](io/io-slack-v1.md) §12.12, and the node's side in

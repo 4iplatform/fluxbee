@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 use crate::channel::Channel;
 use crate::config::{Config, Secret};
 use crate::contract::{Arrives, Contract, Reach};
+use crate::door::Door;
 use crate::inbound::{silence_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Login, Request};
 use crate::message::NotTaken;
@@ -293,7 +294,10 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         .collect();
     let reach = match contract.reach() {
         Reach::DialsOut => json!({"kind": "dials_out"}),
-        Reach::CalledIn { family } => json!({"kind": "called_in", "family": family}),
+        // The shape SY.admin reads a door from (`fluxbee_sdk::shared_door::declared_in`).
+        Reach::CalledIn { family, door } => {
+            json!({"kind": "called_in", "family": family, "door": door})
+        }
     };
     let mut skeleton_keys = json!({
         "io.dst_node": "node name (<name>@<hive>)",
@@ -337,6 +341,10 @@ pub(crate) struct Control<C> {
     sends: Mutex<Tally>,
     /// How the channel's arrivals go (FINDINGS A-442), counted by its `Listen`.
     arrivals: Arc<Mutex<Tally>>,
+    /// The channel's shared door as the node knows it, for a channel that is called in (row 11):
+    /// whether its ask opened it, and the calls it brought. The node's, not an instance's: the
+    /// door is asked for once in a run, whatever the config and the login say.
+    door: Option<Arc<Door>>,
 }
 
 impl<C: Channel> Control<C> {
@@ -366,6 +374,8 @@ impl<C: Channel> Control<C> {
             )
             .unwrap_or_else(|error| failed(problem("config_bootstrap_failed", error.to_string())))
         };
+        let door =
+            matches!(contract.reach(), Reach::CalledIn { .. }).then(|| Arc::new(Door::default()));
         Self {
             settings,
             contract,
@@ -377,11 +387,18 @@ impl<C: Channel> Control<C> {
             apply: tokio::sync::Mutex::new(()),
             sends: Mutex::new(Tally::new(&SENDS)),
             arrivals: Arc::new(Mutex::new(Tally::new(&ARRIVALS))),
+            door,
         }
     }
 
     pub fn state(&self) -> ManagedControlPlaneState {
         lock(&self.plane).clone()
+    }
+
+    /// The channel's shared door, for a channel that is called in: the skeleton asks for it and
+    /// counts its calls here.
+    pub fn door(&self) -> Option<Arc<Door>> {
+        self.door.clone()
     }
 
     /// Reads the credentials a config names.
@@ -515,12 +532,9 @@ impl<C: Channel> Control<C> {
             })
         };
         // Its address is written in identity once its channel's server took its login, which
-        // proves it (row 10, FINDINGS A-539). A channel that reports no connection logs in nowhere.
-        let login = if self.contract.reports_connection() {
-            Login::of(ends.connection.clone())
-        } else {
-            Login::none()
-        };
+        // proves it (row 10, FINDINGS A-539). A channel that is called in logs in too: its own
+        // check of its credential (row 11).
+        let login = Login::of(ends.connection.clone());
         let in_identity = self
             .sink
             .start_channel(&origin, ends.address.clone(), login);
@@ -838,15 +852,13 @@ impl<C: Channel> Control<C> {
             };
             return Some(problem(code, health.last_error.clone().unwrap_or_default()));
         }
-        if self.contract.reports_connection() {
-            let connection = running.connection.borrow().clone();
-            if !connection.is_connected() {
-                let detail = connection.to_status()["detail"]
-                    .as_str()
-                    .unwrap_or("the channel is not connected")
-                    .to_string();
-                return Some(problem(connection.state(), detail));
-            }
+        let connection = running.connection.borrow().clone();
+        if !connection.is_connected() {
+            let detail = connection.to_status()["detail"]
+                .as_str()
+                .unwrap_or("the channel is not connected")
+                .to_string();
+            return Some(problem(connection.state(), detail));
         }
         if running.address.borrow().is_none() {
             return Some(problem(
@@ -856,6 +868,11 @@ impl<C: Channel> Control<C> {
         }
         if self.awaits_identity(running) {
             return Some(problem("connecting", LOGGED_IN_NOT_WRITTEN));
+        }
+        // A channel that is called in is connected once its door is open too (row 11): until
+        // then it says why, with the last refusal's code and words.
+        if let Some(waiting) = self.door.as_ref().and_then(|door| door.waiting()) {
+            return Some(problem("connecting", waiting));
         }
         None
     }
@@ -881,7 +898,8 @@ impl<C: Channel> Control<C> {
     /// `NODE_STATUS_GET`'s answer: the SDK's payload for the config's state; `DEGRADED` with the
     /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440), its
     /// arrivals are refused (A-442) or something of its own does not work (`Channel::status`); the
-    /// connection of a channel that dials out; how its sends and its arrivals go; and what the
+    /// channel's connection; the shared door of one that is called in; how its sends and its
+    /// arrivals go; and what the
     /// channel says of itself.
     pub fn status_payload(&self) -> Value {
         let state = self.state();
@@ -911,54 +929,64 @@ impl<C: Channel> Control<C> {
         if !own.data.is_empty() {
             payload["extensions"]["channel"] = Value::Object(own.data);
         }
-        if self.contract.reports_connection() {
-            let connection = {
-                let slot = lock(&self.slot);
-                if let Some(running) = slot.running.as_ref() {
-                    let refused = lock(&running.health)
-                        .address_refused
-                        .clone()
-                        .or_else(|| self.sink.address_refused());
-                    Some(match refused {
-                        // Its `listen` is stopped, or about to be: the last state it said goes
-                        // with it.
-                        Some(code) => json!({
-                            "state": ADDRESS_REFUSED,
-                            "detail": address_refused(&code).message,
-                        }),
-                        // `connected` is said once identity holds the node's channel (A-537).
-                        None if self.awaits_identity(running) => json!({
-                            "state": "connecting",
-                            "detail": LOGGED_IN_NOT_WRITTEN,
-                        }),
-                        None => running.connection.borrow().to_status(),
-                    })
-                } else if state.current_state == ManagedNodeLifecycleState::Configured
-                    && slot.stopped.code == "missing_secret"
-                {
-                    // Waiting for a credential SY.vault does not hold: at boot, after a CONFIG_SET,
-                    // or after it was deleted (stage 2 §6).
-                    Some(json!({"state": "waiting_credential", "detail": slot.stopped.message}))
-                } else {
-                    None
-                }
-            };
-            if let Some(mut connection) = connection {
-                let waits = matches!(
-                    connection["state"].as_str(),
-                    Some("waiting_credential" | "auth_failed" | ADDRESS_REFUSED)
-                );
-                if waits {
-                    if let Some(setup) = state
-                        .effective_config
-                        .as_ref()
-                        .and_then(|config| self.setup(config))
-                    {
-                        connection["setup"] = Value::Object(setup);
+        let connection = {
+            let slot = lock(&self.slot);
+            if let Some(running) = slot.running.as_ref() {
+                let refused = lock(&running.health)
+                    .address_refused
+                    .clone()
+                    .or_else(|| self.sink.address_refused());
+                Some(match refused {
+                    // Its `listen` is stopped, or about to be: the last state it said goes
+                    // with it.
+                    Some(code) => json!({
+                        "state": ADDRESS_REFUSED,
+                        "detail": address_refused(&code).message,
+                    }),
+                    // `connected` is said once identity holds the node's channel (A-537).
+                    None if self.awaits_identity(running) => json!({
+                        "state": "connecting",
+                        "detail": LOGGED_IN_NOT_WRITTEN,
+                    }),
+                    None => {
+                        let connection = running.connection.borrow().clone();
+                        // And, for a channel that is called in, once its door is open (row 11).
+                        match self.door.as_ref().and_then(|door| door.waiting()) {
+                            Some(waiting) if connection.is_connected() => {
+                                json!({"state": "connecting", "detail": waiting})
+                            }
+                            _ => connection.to_status(),
+                        }
                     }
-                }
-                payload["extensions"]["connection"] = connection;
+                })
+            } else if state.current_state == ManagedNodeLifecycleState::Configured
+                && slot.stopped.code == "missing_secret"
+            {
+                // Waiting for a credential SY.vault does not hold: at boot, after a CONFIG_SET,
+                // or after it was deleted (stage 2 §6).
+                Some(json!({"state": "waiting_credential", "detail": slot.stopped.message}))
+            } else {
+                None
             }
+        };
+        if let Some(mut connection) = connection {
+            let waits = matches!(
+                connection["state"].as_str(),
+                Some("waiting_credential" | "auth_failed" | ADDRESS_REFUSED)
+            );
+            if waits {
+                if let Some(setup) = state
+                    .effective_config
+                    .as_ref()
+                    .and_then(|config| self.setup(config))
+                {
+                    connection["setup"] = Value::Object(setup);
+                }
+            }
+            payload["extensions"]["connection"] = connection;
+        }
+        if let Some(door) = self.door.as_ref() {
+            payload["extensions"]["door"] = door.status(now);
         }
         if self.contract.arrives() == Arrives::InPieces {
             if let Some(config) = state.effective_config.as_ref() {
@@ -1014,12 +1042,14 @@ impl<C: Channel> Control<C> {
         })
     }
 
-    /// `CONFIG_GET`'s answer.
+    /// `CONFIG_GET`'s answer. `runtime_version` is the version the node runs, so SY.admin says
+    /// which version a channel's door was built from (row 11).
     pub fn config_get_payload(&self) -> Value {
         let state = self.state();
         json!({
             "ok": true,
             "node_name": self.settings.node_name,
+            "runtime_version": self.settings.version,
             "state": state.current_state.as_str(),
             "schema_version": state.schema_version,
             "config_version": state.config_version,
@@ -1172,7 +1202,7 @@ fn failed(error: ControlPlaneErrorInfo) -> ManagedControlPlaneState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::Kind;
+    use crate::contract::{DoorDeclaration, DoorGreeting, GreetingIn, Kind};
     use crate::conversations::Conversations;
     use crate::listen::{Listen, WentQueue};
     use crate::message::{
@@ -1181,7 +1211,7 @@ mod tests {
     };
     use crate::open::{find_through, found_is, open_through, person_to, OpenTo, FIND_BY_MAX};
     use crate::outbound::own_route;
-    use crate::runtime::not_running;
+    use crate::runtime::{not_running, request_of};
     use fluxbee_sdk::identity::PersonIdentifier;
     use std::path::{Path, PathBuf};
 
@@ -2444,6 +2474,214 @@ mod tests {
         assert!(payload.get("finds_by").is_none(), "{payload}");
         let finds = contract_payload(&Fake::contract().finds_people_by("email"));
         assert_eq!(finds["finds_by"], "email");
+
+        // A channel that is called in says the family of its calls and its door, in the shape
+        // SY.admin builds the channel's door from (row 11).
+        let called = contract_payload(&Fake::contract().called_in(fake_door()));
+        assert_eq!(called["reach"]["kind"], "called_in");
+        let (family, door) =
+            fluxbee_sdk::shared_door::declared_in(&called).expect("the door SY.admin reads");
+        assert_eq!(family, "io.fake.inbound.v1");
+        assert_eq!(door, fake_door());
+        assert!(
+            fluxbee_sdk::shared_door::declared_in(&payload).is_err(),
+            "a channel that dials out declares none"
+        );
+    }
+
+    /// The door a channel of these tests declares when it is called in: its provider greets with
+    /// a POST whose answer is in its body, and a call's signature comes in one header.
+    fn fake_door() -> DoorDeclaration {
+        DoorDeclaration {
+            greeting: DoorGreeting {
+                method: "POST".to_string(),
+                place: GreetingIn::Body,
+                when: BTreeMap::from([("type".to_string(), "url_verification".to_string())]),
+                give_back: "challenge".to_string(),
+                token: None,
+            },
+            headers: vec!["x-fake-signature".to_string()],
+        }
+    }
+
+    /// `CONFIG_GET` says the version the node runs beside its contract: SY.admin builds the
+    /// channel's door from the two when the node asks for it (row 11).
+    #[tokio::test]
+    async fn config_get_says_the_version_the_node_runs_and_the_door_its_contract_declares() {
+        let (called, _vault) =
+            control_with("config-get-door", Fake::contract().called_in(fake_door()));
+        let answer = called.config_get_payload();
+        assert_eq!(answer["runtime_version"], "0.0.0", "{answer}");
+        let (family, door) = fluxbee_sdk::shared_door::declared_in(&answer["contract"])
+            .expect("the door SY.admin reads");
+        assert_eq!(family, "io.fake.inbound.v1");
+        assert_eq!(door, fake_door());
+        assert!(called.door().is_some());
+
+        // A channel that dials out has no door: none declared, none asked for, none in its status.
+        let dials = control("config-get-dials");
+        let answer = dials.config_get_payload();
+        assert_eq!(answer["runtime_version"], "0.0.0", "{answer}");
+        assert!(fluxbee_sdk::shared_door::declared_in(&answer["contract"]).is_err());
+        assert!(dials.door().is_none());
+        let status = dials.status_payload();
+        assert!(status["extensions"].get("door").is_none(), "{status}");
+    }
+
+    /// A channel that is called in is `connected` once its login passed, identity holds its
+    /// channel and its channel's door is open (row 11). Until the door is open the node says
+    /// `connecting` with why, as SY.deploy's check reads it; a closed door stops no send.
+    #[tokio::test]
+    async fn a_channel_that_is_called_in_is_connected_once_its_door_is_open() {
+        let sink = Arc::new(Written::default());
+        let (control, _vault) = control_with_sink(
+            "door-not-open",
+            Fake::contract().called_in(fake_door()),
+            Arc::clone(&sink) as Arc<dyn ArrivalSink>,
+        );
+        let control = Arc::new(control);
+        let door = control
+            .door()
+            .expect("a channel that is called in has a door");
+        let applied = control
+            .config_set(&config_set(2, "door-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("its server took the login", || {
+            control
+                .channel_problem()
+                .is_some_and(|problem| problem.message == LOGGED_IN_NOT_WRITTEN)
+        })
+        .await;
+        // Its channel is not in identity yet: that is said first, whatever its door says.
+        assert_eq!(
+            control.status_payload()["extensions"]["connection"],
+            json!({"state": "connecting", "detail": LOGGED_IN_NOT_WRITTEN})
+        );
+        *lock(&sink.0) = Some("ich:door-room".to_string());
+
+        // Logged in and written, its door asked for and not answered yet.
+        let asked = door.waiting().expect("its door is not open");
+        assert!(asked.contains("waits for SY.admin's answer"), "{asked}");
+        let problem = control.channel_problem().expect("its door is not open");
+        assert_eq!(
+            (problem.code.as_str(), problem.message.as_str()),
+            ("connecting", asked.as_str())
+        );
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED", "{status}");
+        assert_eq!(status["last_error"]["code"], "connecting", "{status}");
+        assert_eq!(
+            status["extensions"]["connection"],
+            json!({"state": "connecting", "detail": asked})
+        );
+        assert_eq!(status["extensions"]["door"]["open"], false, "{status}");
+        assert!(
+            not_running(&control).is_none(),
+            "a closed door stops no send"
+        );
+        assert!(control.current_instance().is_some());
+
+        // SY.admin refused the ask: the connection says the refusal's code and words.
+        door.refused("EDGE_NOT_CONFIGURED", "the installation has no public edge");
+        let status = control.status_payload();
+        assert_eq!(status["extensions"]["connection"]["state"], "connecting");
+        let detail = status["extensions"]["connection"]["detail"]
+            .as_str()
+            .expect("why");
+        assert!(
+            detail.contains("EDGE_NOT_CONFIGURED: the installation has no public edge"),
+            "{detail}"
+        );
+        assert_eq!(
+            status["extensions"]["door"]["last_refusal"]["code"],
+            "EDGE_NOT_CONFIGURED"
+        );
+
+        // The yes: connected, and the refusal is gone.
+        door.opened();
+        assert!(control.channel_problem().is_none());
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "HEALTHY", "{status}");
+        assert_eq!(
+            status["extensions"]["connection"],
+            json!({"state": "connected"})
+        );
+        assert_eq!(
+            status["extensions"]["door"],
+            json!({
+                "open": true,
+                "last_refusal": null,
+                "calls": {"reached": 0, "passed": 0, "last_passed_ms_ago": null},
+            })
+        );
+        control.stop();
+    }
+
+    /// A door's call as SY.edge hands it (docs/edge-ingress-spec-v6.md §18.5) reaches the channel
+    /// with the exact bytes that came and its headers as text by name; a message of the family
+    /// with no door's shape is no call.
+    #[test]
+    fn a_doors_call_is_read_with_its_exact_bytes_and_its_headers_by_name() {
+        let mut call = for_the_channel("SY.edge@ingress1");
+        call.meta.msg_type = "io.fake.inbound.v1".to_string();
+        call.meta.context = Some(json!({
+            "method": "POST",
+            "path": "/events",
+            "query": "a=1&b=2",
+            "headers": {
+                "X-Fake-Signature": "v0=abc",
+                "x-fake-request-timestamp": "1700000000",
+                "x-not-text": 7,
+            },
+        }));
+        // The body a provider sent, its spaces as they came: what its signature is over.
+        let sent = br#"{ "type": "event_callback",  "n": 1 }"#;
+        call.payload =
+            json!({"raw_body_base64": "eyAidHlwZSI6ICJldmVudF9jYWxsYmFjayIsICAibiI6IDEgfQ=="});
+        let request = request_of(&call).expect("a door's call");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/events");
+        assert_eq!(request.query.as_deref(), Some("a=1&b=2"));
+        assert_eq!(request.body, sent.to_vec());
+        assert_eq!(
+            request.headers,
+            BTreeMap::from([
+                (
+                    "x-fake-request-timestamp".to_string(),
+                    "1700000000".to_string()
+                ),
+                ("x-fake-signature".to_string(), "v0=abc".to_string()),
+            ])
+        );
+
+        // SY.edge always says the method and the path; without them a call reads as a POST to
+        // the door itself.
+        call.meta.context = None;
+        let bare = request_of(&call).expect("a door's call");
+        assert_eq!(
+            (
+                bare.method.as_str(),
+                bare.path.as_str(),
+                bare.query.as_deref()
+            ),
+            ("POST", "/", None)
+        );
+        assert!(bare.headers.is_empty());
+        // A call may have no body.
+        call.payload = json!({"raw_body_base64": ""});
+        assert!(request_of(&call).expect("a door's call").body.is_empty());
+
+        // No door's shape: no call.
+        for payload in [
+            json!({"type": "text", "content": "Hola"}),
+            json!({"raw_body_base64": "not base64!"}),
+            json!({"raw_body_base64": 7}),
+            Value::Null,
+        ] {
+            call.payload = payload;
+            assert!(request_of(&call).is_err());
+        }
     }
 
     #[tokio::test]

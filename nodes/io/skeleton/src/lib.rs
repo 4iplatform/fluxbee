@@ -11,6 +11,7 @@ pub mod config;
 pub mod contract;
 mod control;
 mod conversations;
+mod door;
 mod inbound;
 pub mod listen;
 pub mod message;
@@ -23,7 +24,10 @@ mod tally;
 
 pub use channel::Channel;
 pub use config::{Config, Secret};
-pub use contract::{Arrives, ConfigError, Contract, Credential, Field, Kind, Reach};
+pub use contract::{
+    Arrives, ConfigError, Contract, Credential, DoorDeclaration, DoorGreeting, Field, GreetingIn,
+    Kind, Reach,
+};
 pub use listen::{Connection, Listen, Request};
 pub use message::{
     Arrival, ChannelProblem, ChannelStatus, Conversation, File, Forward, NotTaken, Notice, Opening,

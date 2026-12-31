@@ -3,6 +3,12 @@
 
 use serde_json::{Map, Value};
 
+/// A channel's shared door as its contract declares it (row 11, docs/edge-ingress-spec-v6.md
+/// §18.3): the one call its provider makes to prove the address answers, and the request headers
+/// handed to the node. The types and their bounds are `fluxbee_sdk::shared_door`'s, one text for
+/// SY.edge, SY.admin and this skeleton, handed on here so a node depends on the skeleton alone.
+pub use fluxbee_sdk::shared_door::{DoorDeclaration, DoorGreeting, GreetingIn};
+
 /// The longest channel name identity keeps: its shared memory holds a channel's type in 32 bytes.
 pub const CHANNEL_NAME_MAX_CHARS: usize = 31;
 /// The keys of a config that belong to the skeleton, never to a channel.
@@ -80,10 +86,15 @@ pub struct Credential {
 /// How a channel's events reach its node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
-    /// The node connects to the channel, and reports its connection.
+    /// The node connects to the channel.
     DialsOut,
-    /// The channel calls the node through SY.edge, with messages of this family.
-    CalledIn { family: String },
+    /// The channel's provider calls one address of SY.edge for every node of the channel, its
+    /// shared door, and the edge hands each call to the nodes as a message of this family. `door`
+    /// is what the provider needs of that address (row 11).
+    CalledIn {
+        family: String,
+        door: DoorDeclaration,
+    },
 }
 
 /// How a channel's messages arrive (docs/io/io-skeleton-v1-stage-2.md §2): the channel's nature,
@@ -183,17 +194,22 @@ impl Contract {
         self
     }
 
-    /// The node connects to its channel, and reports its connection.
+    /// The node connects to its channel.
     pub fn dials_out(mut self) -> Self {
         self.reach = Reach::DialsOut;
         self
     }
 
-    /// The channel calls the node through SY.edge, with messages of the family
-    /// `io.<channel>.inbound.v1`.
-    pub fn called_in(mut self) -> Self {
+    /// The channel's provider calls the channel's shared door on SY.edge, which hands each call to
+    /// the channel's nodes as a message of the family `io.<channel>.inbound.v1` (row 11). `door`
+    /// is the channel's nature, as "arrives whole" is: the greeting its provider makes and the
+    /// headers a node needs to check a call's signature, never a config's field. It holds no secret
+    /// and no id of a provider's app. One out of its bounds is a mistake of the contract's
+    /// (`problems`): the node does not start.
+    pub fn called_in(mut self, door: DoorDeclaration) -> Self {
         self.reach = Reach::CalledIn {
             family: format!("io.{}.inbound.v1", self.channel),
+            door,
         };
         self
     }
@@ -243,11 +259,6 @@ impl Contract {
     /// one (`finds_people_by`).
     pub fn finds_by(&self) -> Option<&str> {
         self.finds_by.as_deref()
-    }
-
-    /// Whether the node reports a connection of its own: it does when it dials out.
-    pub fn reports_connection(&self) -> bool {
-        matches!(self.reach, Reach::DialsOut)
     }
 
     /// The contract's own mistakes, a developer's: none for a contract the skeleton can run.
@@ -326,6 +337,11 @@ impl Contract {
                 problems.push(format!(
                     "the channel finds its people by '{id_type}', its own type: a person's address in the channel is found already"
                 ));
+            }
+        }
+        if let Reach::CalledIn { door, .. } = &self.reach {
+            if let Err(why) = door.validate() {
+                problems.push(format!("the channel's door is out of its bounds: {why}"));
             }
         }
         problems
@@ -540,6 +556,22 @@ fn check_identity(identity: Option<&Value>) -> Result<(), ConfigError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    /// A door as a chat's provider would need it: a POST that carries a challenge to give back,
+    /// and the header its calls are signed in.
+    fn door() -> DoorDeclaration {
+        DoorDeclaration {
+            greeting: DoorGreeting {
+                method: "POST".to_string(),
+                place: GreetingIn::Body,
+                when: BTreeMap::from([("type".to_string(), "url_verification".to_string())]),
+                give_back: "challenge".to_string(),
+                token: None,
+            },
+            headers: vec!["x-chat-signature".to_string()],
+        }
+    }
 
     fn chat() -> Contract {
         Contract::new("chat", "chat")
@@ -564,19 +596,62 @@ mod tests {
     #[test]
     fn a_sound_contract_has_no_problems() {
         assert!(chat().problems().is_empty());
-        assert!(chat().called_in().problems().is_empty());
+        assert!(chat().called_in(door()).problems().is_empty());
     }
 
     #[test]
-    fn a_called_in_contract_names_its_family() {
+    fn a_called_in_contract_names_its_family_and_its_door() {
+        assert_eq!(chat().reach(), &Reach::DialsOut);
         assert_eq!(
-            chat().called_in().reach(),
+            chat().called_in(door()).reach(),
             &Reach::CalledIn {
-                family: "io.chat.inbound.v1".to_string()
+                family: "io.chat.inbound.v1".to_string(),
+                door: door(),
             }
         );
-        assert!(chat().reports_connection());
-        assert!(!chat().called_in().reports_connection());
+    }
+
+    /// The door's bounds are the SDK's (`shared_door::validate_declaration`), the ones SY.admin and
+    /// SY.edge check: a declaration out of them is the contract's mistake, and the node does not
+    /// start (`run_node` refuses a contract with problems).
+    #[test]
+    fn a_door_out_of_its_bounds_is_the_contracts_mistake() {
+        let mut no_cookie = door();
+        no_cookie.headers.push("cookie".to_string());
+        let mut upper = door();
+        upper.headers = vec!["X-Chat-Signature".to_string()];
+        let mut a_get_with_a_body = door();
+        a_get_with_a_body.greeting.method = "GET".to_string();
+        let mut nothing_says_greeting = door();
+        nothing_says_greeting.greeting.when.clear();
+        let mut gives_nothing_back = door();
+        gives_nothing_back.greeting.give_back = String::new();
+        for (what, bad) in [
+            ("a refused header", no_cookie),
+            ("a header in upper case", upper),
+            ("a body in a GET", a_get_with_a_body),
+            ("no field that says greeting", nothing_says_greeting),
+            ("nothing to give back", gives_nothing_back),
+        ] {
+            let problems = chat().called_in(bad).problems();
+            assert_eq!(problems.len(), 1, "{what}: {problems:?}");
+            assert!(
+                problems[0].starts_with("the channel's door is out of its bounds: "),
+                "{what}: {problems:?}"
+            );
+        }
+        // Meta's shape, a GET whose fields ride in the query and that carries a token, is within.
+        let meta = DoorDeclaration {
+            greeting: DoorGreeting {
+                method: "GET".to_string(),
+                place: GreetingIn::Query,
+                when: BTreeMap::from([("hub.mode".to_string(), "subscribe".to_string())]),
+                give_back: "hub.challenge".to_string(),
+                token: Some("hub.verify_token".to_string()),
+            },
+            headers: vec!["x-hub-signature-256".to_string()],
+        };
+        assert!(chat().called_in(meta).problems().is_empty());
     }
 
     #[test]
@@ -732,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_contract_with_no_fields_takes_a_config_without_its_key() {
-        let bare = Contract::new("echo", "echo").called_in();
+        let bare = Contract::new("echo", "echo").called_in(door());
         bare.check_config(&json!({"tenant_id": "tnt:1"}))
             .expect("bare config");
         assert!(bare.check_config(&json!(["not", "an", "object"])).is_err());

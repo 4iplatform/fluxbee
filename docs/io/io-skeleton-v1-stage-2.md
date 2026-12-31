@@ -329,9 +329,9 @@ with its state.
   so a boot and a `CONFIG_SET` do the same; its reason stays in `last_error`, and SY.vault's notice
   of the corrected key starts the channel.
 - A `CONFIG_SET` taken this way stops the instance of the config before it: the new one is in force.
-- `waiting_credential` is for a channel that dials out, which reports a connection, as io.imap; one
-  called in through SY.edge stays as before, `DEGRADED` with the reason in `last_error`. The health
-  is `DEGRADED` while it waits.
+- `waiting_credential` is the connection's state of a channel that waits for its credential. Every
+  channel reports a connection: since 0.1.241 one that is called in does too
+  ([v1](io-skeleton-v1.md) row 11). The health is `DEGRADED` while it waits.
 - Found while building: SY.vault's notice is matched against the config in force, so one that came
   while a `CONFIG_SET` was applied would be dropped, and the channel would wait for the 15-minute
   check. A notice that comes while a config is applied now counts, and is read after it.

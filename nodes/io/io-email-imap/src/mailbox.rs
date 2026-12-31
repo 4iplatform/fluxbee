@@ -616,7 +616,6 @@ mod tests {
         assert_eq!(contract.channel(), "email");
         assert_eq!(contract.key(), "email");
         assert!(contract.problems().is_empty(), "{:?}", contract.problems());
-        assert!(contract.reports_connection());
         let credentials: Vec<_> = contract
             .credentials()
             .iter()
