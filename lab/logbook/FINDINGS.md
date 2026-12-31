@@ -25,9 +25,12 @@ no change required
 
 ### IO (the skeleton, io.email.imap, the blob store, and what the next channel IOs take)
 
-- The Slack IO: stage 2 (a conversation by DM) is live in 0.1.234 (2026-12-29). Left, each its own talk:
-  stage 3 (channels and threads, Slack's stop button), files by Slack in and out, writing first by Slack
-  (docs/io/io-slack-v1.md §9).
+- The Slack IO's switch to a member, one app per workspace (docs/io/io-slack-v1.md §12.12, 2026-12-30):
+  stage 1, the edge's shared door, is live in 0.1.240 (2026-12-31) and gated on 8.x; stage 2 (Slack as a
+  member, checked live on one shared test app) is in setup with the operator; then the skeleton's part and
+  the node's switch (one release), an ED's authorization of the app, channels and threads (A-566).
+- A-570 🔵 How a channel's shared door gets asked: its three actions are outside SY.admin's catalog, and
+  the operator does not see Archi as the path (2026-12-31); to talk with the skeleton's part.
 - A-563 🔵 No line in an IO node's log says that an answer went to its medium (the skeleton's outbound
   writes no `info!`); a gate times its answers by the medium's own stamps (low, a log line).
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
@@ -48,8 +51,6 @@ no change required
 - A-107 🔵 A published page cannot be updated under the same link (pending by the operator's choice).
 - A-114 🟡 Writing first is live for the ED's mail; the WF side, and an `open` in each new channel
   IO, remain (an input for the next IOs).
-- A-364 🟡 The fan-out path (SY.admin's fan-out externalize, SY.edge's Meta verify) has no consumer
-  since io.wapp left: at the WhatsApp IO, reuse it with its default fixed, or remove it (low).
 - Inputs for the Slack IO talk, from items closed with io.slack: A-136 (the IO places each message
   itself, or one person's conversation splits) and A-148 (one Slack app per node or per workspace,
   Socket Mode acknowledged before the hand-off, token rotation).
@@ -1430,7 +1431,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-570 🔵 [SY.admin, Archi] pending, to talk (found 2026-12-31 building the shared door; read in the code) — The three channel actions are outside SY.admin's action catalog, so Archi cannot ask for a door
+### A-570 🔵 [SY.admin, the IO skeleton, Cloud] pending, to talk (found 2026-12-31 building the shared door; read in the code) — How a channel's shared door gets asked: its three actions are outside SY.admin's action catalog, and the operator does not see Archi as the path
 
 - **What:** `externalize`, `unexternalize` and `list_externalized` are HTTP routes of SY.admin
   (`POST /channels/externalize`, `POST /channels/unexternalize`, `GET /channels/externalized`) and mesh actions an
@@ -1447,7 +1448,23 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Proposed (mine, not agreed):** its own part, talked first, built with the release that asks for the first
   real door (the Slack node's switch). Stage 1 of the door (0.1.240) ships the mechanism, reachable at the admin
   API, which its gate uses.
-- **Status:** pending the talk.
+- **The operator, 2026-12-31 (with the order to install 0.1.240):** *"archi no veo porque deberia externalizar
+  nada.. eso no lo veo como camino, pero por ahi se me escapa algo."* So the catalog rows are NOT built, and
+  the proposal above is withdrawn.
+- **What stays true whoever asks:** a channel's door is asked once (asking again gives the same address), and
+  its address has to reach whoever configures the provider's app (Slack's request URL, Meta's callback URL),
+  with the greeting token when the channel declares one.
+- **Candidates to talk (mine, not agreed), with the skeleton's part (io-slack-v1 §12.12, stage 3):**
+  1. *The channel's IO node asks for its own channel's door when it starts*, as a node asks for its own
+     endpoint today (edge spec I8). The check would be "the asker's channel is the door's channel"; the first
+     node of a channel opens it, the next ones get the same address. In line with the operator's *"El io
+     tiene que resolver su problema"*. To see: who reads the address then (the node's status, its ED's
+     connection), and that the spec's "the operator alone" was chosen because a door belongs to no node.
+  2. *The connection's deploy asks through Cloud* (SY.cloud to SY.admin, as a deploy already asks for what an
+     ED needs), and the address goes back in the deploy's answer to Cloud's page, where the app is configured.
+- **Proven on 8.x (0.1.240's gate):** the three routes at the motherbee's admin API open, list and close a
+  door for a channel whose node declares one.
+- **Status:** pending the talk; no code.
 
 ### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
 
@@ -4759,7 +4776,7 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
 
 **Closed, gone with its node (the board's review, 2026-12-14):** io.wapp left in 0.1.178; the skeleton refuses any config key its contract does not declare, and io.email.imap reads every field it declares.
 
-### A-364 [General/admin] 🟡 waits for the WhatsApp IO (io.wapp left in 0.1.178) — low (found 2026-11-26 reading the code for the Digital Executive's stage 2; read in the code, not seen on 8.x) — a WhatsApp fan-out made without `inbound_family` silently drops every event
+### A-364 ✅ RESOLVED in 0.1.240 (2026-12-31) by the shared door [SY.admin, SY.edge] (found 2026-11-26 reading the code for the Digital Executive's stage 2; read in the code, not seen on 8.x) — a WhatsApp fan-out made without `inbound_family` silently drops every event
 
 - **What:** SY.admin's `externalize` defaults `inbound_family` to `"user"` (`src/bin/sy_admin.rs`,
   the externalize handler). io.wapp takes its webhooks only as `io.wapp.inbound.v1`
@@ -4778,6 +4795,8 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
 🔵 `externalize` with `fanout_family` defaults `inbound_family` to `user`, which io.wapp drops as a reply with no target: a WhatsApp fan-out made without it loses every event (low; SY.admin; found 2026-11-26 reading the code for the ED's stage 2).
 
 **The board's review, 2026-12-14:** io.wapp left in 0.1.178, so no shipped node drops a fan-out's events now; the `user` default in SY.admin is unchanged. The whole fan-out path has had no consumer since: SY.admin's externalize as a fan-out and `validate_fanout_family_glob`, SY.edge's Meta verify and fan-out delivery, the `edge_fanout_verify:` vault namespace. **For the WhatsApp IO:** reuse the path, with this default fixed, or remove it (no legacy before beta).
+
+**Closed, 2026-12-31 (0.1.240):** the fan-out became the shared door (edge spec §18). A door is asked by its channel's name and SY.admin reads the family from a running node's contract, so nobody types it and the `user` default is gone for a door (a node's own endpoint keeps it); the typed pattern, `validate_fanout_family_glob` and the `edge_fanout_verify:` namespace are gone, and a stored row of the old fan-out is dropped at the edge's start. Gated on 8.x with Slack's shape and Meta's (69 checks of 70, the one failed being the gate's own expectation). io.wapp declares its door when it comes back on the skeleton.
 
 ### A-363 [General/io.web] ✅ DONE IN 0.1.182 — low (the operator, 2026-11-25, in the Digital Executive talk; read in the code) — io.web and io.cloud are system nodes named as IO nodes: they should be SY.web and SY.cloud
 

@@ -935,7 +935,7 @@ without its mount (the orchestrator waits and says `blob_store_absent`); a NAS t
 what reads the blob wait (`hard`), the system disks go on. A new hive that keeps the blob needs that fstab line
 and `fluxbee` at 600 before it joins. What a node writes into `active` is root's (`640 0:0`); Syncthing still
 carries the ingress's and the egress's dist and `blob/public`. A check after anything that touches it: the two
-hives' `blob_store.dist` hashes equal, `standing_ed.py files`, `page_gate.py`.
+hives' `blob_store.dist` hashes equal, `standing_ed.py files`, `page_gate.py`, `cloud_ping.py` (Cloud's door, a read: `http=200 ok`).
 
 **The hive VMs' system disks are on the server's `local-lvm` (since 2026-12-29, FINDINGS B-30);
 large data stays on the NAS.** Moving a VM's disks off the NAS, the way it was done for VMs 100 to

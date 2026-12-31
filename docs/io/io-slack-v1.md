@@ -1845,16 +1845,17 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
 
 1. **The door in SY.edge and SY.admin** ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): the fan-out
    made general. Its own release, gated on 8.x with throwaway receivers that answer a contract (Slack's shape and
-   Meta's), and Cloud's door still answering. *2026-12-31: its code is done and tested (branch
-   `coa/shared-door-edge`; the spec's §18.11 says it as built); to install as 0.1.240 on the operator's word.*
+   Meta's), and Cloud's door still answering. *LIVE in 0.1.240 (2026-12-31 01:48Z) and gated on 8.x: 69
+   checks of 70, the one failed being the gate's own expectation (the spec's §18.9).*
 2. **Slack as a member, checked live** (in parallel with 1): one test app that two members authorize by hand,
    over its socket, so nothing of the edge is needed. The operator's part is the app and the two accounts; each
    thing a check writes in Slack is named and asked first.
 3. **The skeleton's part:** the door's data in the contract (with the types of `fluxbee_sdk::shared_door`), the
    call's exact bytes and headers for the channel, `connected` for a channel that is called in, and the
    runtime's version in the `CONFIG_GET` answer (the door's answer names it). Its details talked first.
-   **With it, the channel actions in SY.admin's catalog** (FINDINGS A-570), so that the operator asks for the
-   door through Archi: talked first.
+   **With it, how a channel's door gets asked** (FINDINGS A-570): the operator does not see Archi as the path
+   (*"archi no veo porque deberia externalizar nada.. eso no lo veo como camino"*, 2026-12-31), so the catalog
+   rows are not built; talked before any code.
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's

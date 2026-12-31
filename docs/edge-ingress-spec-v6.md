@@ -4,7 +4,8 @@
 
 **The shared door (agreed 2026-12-30):** one address for a channel's provider, handed to every node
 of that channel ([§18](#18-the-shared-door)). It takes the place of the fan-out built in July.
-Its part in SY.edge and SY.admin is built (§18.11); the IO side is not yet.
+Its part in SY.edge and SY.admin is live since 0.1.240 and gated on 8.x (§18.9, §18.11); the IO
+side is not yet.
 
 **What changed from v5 (the model was corrected against the code):**
 - The public URL **is an `ICH`** — the channel identity that already exists in `SY.identity`
@@ -560,7 +561,8 @@ Meta's (WhatsApp), the tested case that keeps what July built:
 
 ### 18.4 The operator's act (SY.admin)
 
-- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone (through Archi).
+- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone. By which route
+  it is asked is open (§18.11, FINDINGS A-570): the operator does not see Archi as the path.
   `channel` is the node family's middle name: `slack` for the nodes named `IO.slack.*`.
 - **What SY.admin does:**
   1. finds a running node of that channel and reads its contract (`CONFIG_GET`, as it already
@@ -659,8 +661,16 @@ Agreed in principle; its details are talked with the skeleton's part, before its
    body is 87,384 bytes in base64, under the router's frame limit of 128 KiB; a test says it
    with the whole message, and says that a byte more is refused at the door (413).
    Then, before Slack: a gate on 8.x with throwaway receivers that answer a contract in Slack's
-   shape and in Meta's, Cloud's door still answering.
-3. **Live on 8.x with Slack,** with the Slack node's part: the door asked through Archi, the
+   shape and in Meta's, Cloud's door still answering. **DONE on 8.x, 2026-12-31 (0.1.240), 69
+   checks of 70:** five receivers on ingress1, the motherbee and worker1; both shapes' greetings
+   and refusals from outside; each call reaching every node of its channel with its exact bytes
+   and the declared headers alone, on worker1 through the hub (the message's life 16, 15, 14); a
+   body of 65,536 bytes taken (a frame of 87,910 bytes) and one of 65,537 refused (413); the
+   address and the token kept when the door is asked again; both doors closed, their vault
+   entries gone, Cloud's door answering before and after. The one check that failed was the
+   gate's own expectation: a GET on a door whose greeting is a POST is refused by its method
+   (405, §18.5), not as `NOT_A_GREETING`.
+3. **Live on 8.x with Slack,** with the Slack node's part: the door asked (by which route: §18.11), the
    address given to the test app, Slack's greeting answered, an event reaching two nodes and kept
    by one.
 4. **To watch:** Slack turns an app's events off when more than 95% of its deliveries fail within
@@ -693,7 +703,9 @@ What the build made exact, beyond the text above. Each point is in the code and 
   of its old one. A door is closed by its channel's name (`EDGE_CLOSE_URL { channel }`).
 - **A greeting in the query is answered before the body is read.** A greeting in the body is
   looked for among the body's top-level text fields.
-- **A call that is no greeting and no POST** is refused with 400 `NOT_A_GREETING`. A greeting
+- **A method the door does not take** (any but its greeting's and `POST`) is refused with 405
+  `METHOD_NOT_ALLOWED`, before the body is read. **A call in the greeting's method that is no
+  greeting and no POST** is refused with 400 `NOT_A_GREETING`. A greeting
   with a wrong, missing or unread token is 403; one with no value to give back, or one over
   512 bytes, is 400 `BAD_GREETING`.
 - **A call handed inward** is one broadcast: the family as its type, the pattern as its target,
@@ -732,10 +744,11 @@ What the build made exact, beyond the text above. Each point is in the code and 
 
 **Owed**
 
-- **Through Archi.** The three channel actions (`externalize`, `unexternalize`,
+- **How a door gets asked.** The three channel actions (`externalize`, `unexternalize`,
   `list_externalized`) are not in SY.admin's action catalog, so a plan of Archi's cannot run
   them. The door is asked today at the motherbee's admin API (`POST /channels/externalize`,
-  `POST /channels/unexternalize`, `GET /channels/externalized`). Putting them in the catalog
-  gives Archi the operator's power over every channel's exposure: it is talked first, and is
-  built with the release that asks for the first real door.
+  `POST /channels/unexternalize`, `GET /channels/externalized`). The operator does not see
+  Archi as the path (2026-12-31), so the catalog rows are not built. To talk, with the
+  skeleton's part: the channel's IO node asks for its own channel's door, or the connection's
+  deploy asks through Cloud (FINDINGS A-570).
 - **The IO side** (§18.6), with the skeleton's part.

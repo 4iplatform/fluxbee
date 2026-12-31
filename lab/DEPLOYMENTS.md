@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.240** | 2026-12-30 | `024cc531` | motherbee + spokes; SY.edge, SY.admin and the SDK: the shared door (edge spec §18), stage 1 of io.slack's switch to a member | ✅ live 01:48Z (2026-12-31 UTC). The door's gate 69/70 (the one failed was the gate's own expectation), Cloud's door 200 before and after. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed | `pre-0-1-240` (VMs 100–103) or 0.1.239 |
 | **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
 | **0.1.238** | 2026-12-30 | `847095c1` | motherbee + spokes, A-568 shared dist directory retirement and stamp checks | ✅ live 21:13Z. NFS delivered all five trees and the four base runtimes. Cloud, mail 9/9, smoke 24/24, IO 6/6, attachments and public page passed | `pre-0-1-238` holds mixed 0.1.237 core / 0.1.236 worker runtimes. Shared store outside snapshots |
 | **0.1.237** | 2026-12-30 | `fb01f438` | motherbee + spokes (core), Cloud's optional node status on deployment reads and the ED's founding email | ⚠️ cores installed at 20:20Z, Cloud checks passed, verification blocked by shared runtime delivery. Worker1 still has 0.1.236 runtimes | `pre-0-1-237` on VMs 100–103, package 0.1.236. Shared storage outside snapshots |
@@ -249,6 +250,45 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.240 — the shared door in SY.edge and SY.admin
+
+- **Date** 2026-12-31, 01:40:56Z to 01:48:21Z (2026-12-30, 22:40 to 22:48 ART).
+  **Previous version** 0.1.239. **Build commit** `024cc531`. The branch
+  `coa/shared-door-edge` (four commits, GitHub CI green at `f6cb8bb3`) rebased unchanged
+  onto the notes' head; CI passed again on the integrated commit.
+- **Scope** Motherbee and three spokes. SY.edge: July's fan-out row becomes the shared
+  door, one address for a channel's provider handed as one broadcast to every node of that
+  channel, its greeting, headers and token declared as data (edge spec §18, as built in
+  §18.11); a stored row of the old fan-out is dropped at start. SY.admin: a door is asked,
+  listed and closed by its channel's name (`/channels/externalize`, `/channels/unexternalize`,
+  `/channels/externalized`), built from a running node's contract; its key and token live in
+  the vault under the reserved `edge_door_` prefix. The SDK: the door's declaration and its
+  bounds. No IO node asks for a door yet: nothing an ED does changes.
+- **Delivery** Build 14 min 35 s (the SDK changed, so everything compiled again), publish
+  8 s. `ops deploy 0.1.240 --snapshot pre-0-1-240 --drop pre-0-1-239` took 445 s: snapshots
+  280.5 s, apt on the motherbee 55.4 s, SY.admin on the version 39.2 s, spokes answering
+  9.1 s, the update call 17.2 s, hives on the target 31.1 s, health 4.0 s. Installation
+  update `upd-1798681643699` completed on the four hives (motherbee +4.2 s, ingress1 +21.3 s,
+  egress1 +25.6 s, worker1 +46.9 s). All four at 0.1.240, core ok, hash `185b40a985e2e062`.
+- **The door's gate** (`door_gate.py run`, 83.6 s, 69 checks of 70). Five throwaway receivers
+  on ingress1, the motherbee and worker1 answered a contract in Slack's shape, in Meta's and
+  with no door. Two test doors were opened on `SY.edge@ingress1`, greeted and called from
+  outside, asked again (the same address, the token kept), read in the vault, and closed
+  (their entries gone, 404 from outside). Each call reached every node of its channel with
+  its exact bytes and the declared headers alone, on worker1 through the hub. A body of
+  65,536 bytes was taken, one of 65,537 refused (413). Cloud's door answered 200 before and
+  after. The one failed check was the gate's own expectation (a GET on a door whose greeting
+  is a POST is refused by its method, 405, as §18.5 says). Everything was removed.
+- **Regression checks** Standing EDs 9/9 (the two mails sent during the install each
+  answered once), smoke 24/24, six IO connections including Slack, the shared store `shared`
+  with its five tree stamps equal on the motherbee and worker1, attachments 1/1, public
+  page 5/5. The public root answered 404, Archi 401. No panic in the release timeline. All
+  health counters zero after the gates.
+- **Rollback** `pre-0-1-240` on VMs 100 through 103 (0.1.239), or the previous package via
+  `apt install fluxbee=0.1.239` on the motherbee and the installation update. The snapshots
+  replaced `pre-0-1-239` and exclude shared storage. No door is open, so a rollback leaves
+  no row behind.
 
 ## 0.1.239 — tenant filtering before the node state checks
 
