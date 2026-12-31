@@ -17944,6 +17944,10 @@ fn admin_action_executor_available(action: &str) -> bool {
 fn admin_action_execution_preference(action: &str) -> &'static str {
     if admin_action_is_mesh_only(action) {
         "mesh_admin_rpc_from_producer"
+    } else if USAGE_LIMIT_ACTIONS.contains(&action) {
+        // SCMD examples are executable by Archi. Credit operations belong to
+        // Cloud and the operator, so describe only the operator HTTP route here.
+        "http_via_sy_admin"
     } else {
         "example_scmd"
     }
@@ -18697,7 +18701,7 @@ fn admin_action_request_contract(action: &str) -> serde_json::Value {
         "method": admin_action_primary_method(action),
         "path_patterns": path_patterns,
         "path_patterns_are_templates": true,
-        "execution_preference": "example_scmd",
+        "execution_preference": admin_action_execution_preference(action),
         "path_params": admin_action_path_params(action),
         "body": {
             "kind": if has_body { "json_object" } else { "none" },
@@ -20812,10 +20816,6 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "list_nodes" => "curl -X GET /hives/motherbee/nodes",
         "list_streams" => "curl -X GET /hives/worker-220/streams",
         "cognition_clear" => "curl -X POST /hives/worker1/cognition/clear",
-        "get_usage_limit" => "curl -X GET '/hives/motherbee/usage-limit?tenant_id=tnt:43d576a3-d712-4d91-9245-5d5463dd693e'",
-        "set_usage_limit" => r#"curl -X POST /hives/motherbee/usage-limit/set -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","limit_tokens":50000,"operation_id":"initial-1"}'"#,
-        "reset_usage" => r#"curl -X POST /hives/motherbee/usage-limit/reset -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","tokens":10000,"operation_id":"payment-2"}'"#,
-        "remove_usage_limit" => r#"curl -X POST /hives/motherbee/usage-limit/remove -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","operation_id":"remove-3"}'"#,
         "get_llm_usage" => {
             "curl -X GET '/hives/motherbee/usage?tenant_id=tnt:43d576a3-d712-4d91-9245-5d5463dd693e&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z&group_by=day'"
         }
@@ -33496,6 +33496,13 @@ mod tests {
             let doc = build_admin_action_doc(resolve_internal_action_spec(action).unwrap());
             assert_eq!(doc["read_only"], action == "get_usage_limit");
             assert_eq!(doc["executor_available"], false);
+            assert_eq!(doc["execution_preference"], "http_via_sy_admin");
+            let contract = &doc["request_contract"];
+            assert_eq!(
+                contract["execution_preference"],
+                doc["execution_preference"]
+            );
+            assert!(contract["example_scmd"].is_null());
             assert_eq!(mesh_access(action), Some(MeshAccess::Cloud));
             let mut params = if action == "get_usage_limit" {
                 json!({})
