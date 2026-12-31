@@ -1864,6 +1864,9 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    `connected` once its login passed, identity holds its channel and its channel's door is open; until
    the door is open, `connecting` with a `detail`, `DEGRADED`, asking again by itself; whether the
    provider calls is a datum (the door's last call), no state.
+   **And the declaration (*"si, (a)"*):** the door is declared in the channel's contract, in its code,
+   with the SDK's own types handed through the skeleton; `called_in` always carries its door (the
+   door-less form is removed); a declaration out of bounds stops the node at its start.
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
