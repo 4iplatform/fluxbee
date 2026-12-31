@@ -53772,12 +53772,25 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(args, expected);
 
-        // Every other action's HTTP body is its args.
+        // The balance read takes its only argument in the query (A-569).
+        // All remaining routes still describe the action args as the body.
         for spec in INTERNAL_ACTION_REGISTRY
             .iter()
             .filter(|spec| spec.action != "set_node_config")
         {
             let contract = admin_action_request_contract(spec.action);
+            if spec.action == "get_usage_limit" {
+                assert_eq!(contract["method"], "GET");
+                assert_eq!(names(&contract["query_params"]), ["tenant_id"]);
+                assert_eq!(contract["query_params"][0]["type"], "string");
+                assert_eq!(contract["body"]["kind"], "none");
+                assert_eq!(contract["body"]["required"], false);
+                assert!(contract["example_payload"].is_null());
+                assert!(contract["body"]["description"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("query string")));
+                continue;
+            }
             assert!(contract.get("query_params").is_none(), "{}", spec.action);
             assert!(
                 contract["body"].get("description").is_none(),
