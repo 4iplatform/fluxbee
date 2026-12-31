@@ -1430,6 +1430,25 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-570 🔵 [SY.admin, Archi] pending, to talk (found 2026-12-31 building the shared door; read in the code) — The three channel actions are outside SY.admin's action catalog, so Archi cannot ask for a door
+
+- **What:** `externalize`, `unexternalize` and `list_externalized` are HTTP routes of SY.admin
+  (`POST /channels/externalize`, `POST /channels/unexternalize`, `GET /channels/externalized`) and mesh actions an
+  IO node sends for its own channel, but they are no rows of the action registry (`INTERNAL_ACTION_REGISTRY`).
+  The code says it at `ADMIN_ROUTES_OUTSIDE_ACTION_REGISTRY`: adding them "would change dispatch and authz,
+  which is a separate decision". The executor's catalog is built from the registry, so a plan of Archi's cannot
+  run them.
+- **Why it matters now:** a channel's shared door is asked by the operator alone (edge spec §18.4), and the
+  operator's interface is Archi. Until this is done the door is asked at the motherbee's admin API.
+- **What it takes:** a registry row for each action (its `mesh_access`, the read-only and classification lists,
+  its description, path, example and request contract, the registry's version), Archi's translation of the GET,
+  and a chapter of Archi's handbook. It gives Archi the operator's power over every channel's exposure, an IO
+  node's own endpoint included: that is the decision.
+- **Proposed (mine, not agreed):** its own part, talked first, built with the release that asks for the first
+  real door (the Slack node's switch). Stage 1 of the door (0.1.240) ships the mechanism, reachable at the admin
+  API, which its gate uses.
+- **Status:** pending the talk.
+
 ### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
 
 - **Where it comes from:** Cloud's document "Billing: the mechanisms between Cloud and Fluxbee", passed by the

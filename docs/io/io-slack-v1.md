@@ -1845,12 +1845,16 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
 
 1. **The door in SY.edge and SY.admin** ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): the fan-out
    made general. Its own release, gated on 8.x with throwaway receivers that answer a contract (Slack's shape and
-   Meta's), and Cloud's door still answering.
+   Meta's), and Cloud's door still answering. *2026-12-31: its code is done and tested (branch
+   `coa/shared-door-edge`; the spec's §18.11 says it as built); to install as 0.1.240 on the operator's word.*
 2. **Slack as a member, checked live** (in parallel with 1): one test app that two members authorize by hand,
    over its socket, so nothing of the edge is needed. The operator's part is the app and the two accounts; each
    thing a check writes in Slack is named and asked first.
-3. **The skeleton's part:** the door's data in the contract, the call's exact bytes and headers for the channel,
-   `connected` for a channel that is called in. Its details talked first.
+3. **The skeleton's part:** the door's data in the contract (with the types of `fluxbee_sdk::shared_door`), the
+   call's exact bytes and headers for the channel, `connected` for a channel that is called in, and the
+   runtime's version in the `CONFIG_GET` answer (the door's answer names it). Its details talked first.
+   **With it, the channel actions in SY.admin's catalog** (FINDINGS A-570), so that the operator asks for the
+   door through Archi: talked first.
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
