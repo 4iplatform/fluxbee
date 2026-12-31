@@ -35,6 +35,9 @@ const UPLOAD: &str = "the upload of a file's bytes";
 /// Slack's answer for an email nobody of the workspace has, a deactivated account's included
 /// (`users.lookupByEmail`).
 const NOBODY: &str = "users_not_found";
+/// Slack's answer for a conversation the token's account is not in, a DM between two other
+/// members included (`conversations.info`; read live 2026-12-31, docs/io/io-slack-v1.md §12.14).
+const NOT_ITS: &str = "channel_not_found";
 
 /// Slack's errors that refuse a token. Only a person mends them (the app authorized again from the
 /// account, a new token), so the node waits for a new credential (docs/io/io-skeleton-v1.md row 5).
@@ -235,6 +238,14 @@ impl Web {
         let form = [("users", user)];
         let answer = self.call("conversations.open", token, &form).await?;
         opened(&answer)
+    }
+
+    /// Whether a conversation is one the account is in (`conversations.info`): what tells a DM of
+    /// the account's from one of another account of the workspace, whose events the channel's
+    /// door brings too.
+    pub async fn own(&self, token: &str, channel: &str) -> Result<bool, Trouble> {
+        let form = [("channel", channel)];
+        its(self.call("conversations.info", token, &form).await)
     }
 
     /// A page of the account's DMs (`users.conversations`, `types=im`).
@@ -574,6 +585,15 @@ fn dm(channel: &Value) -> Option<Dm> {
     })
 }
 
+/// `conversations.info`'s answer, read: the account is in the conversation, or it is not.
+fn its(answer: Result<Value, Trouble>) -> Result<bool, Trouble> {
+    match answer {
+        Ok(_) => Ok(true),
+        Err(trouble) if trouble.error() == Some(NOT_ITS) => Ok(false),
+        Err(trouble) => Err(trouble),
+    }
+}
+
 /// `conversations.open`'s answer, read: the conversation, as Slack names it.
 fn opened(answer: &Value) -> Result<String, Trouble> {
     answer["channel"]["id"]
@@ -814,6 +834,27 @@ mod tests {
                 "{none}"
             );
         }
+    }
+
+    #[test]
+    fn a_conversation_is_the_accounts_or_slack_says_it_is_not() {
+        let asked = |answer: Value| its(verdict("conversations.info", answer));
+        assert_eq!(
+            asked(json!({"ok": true, "channel": {"id": "D1", "is_im": true}})),
+            Ok(true)
+        );
+        // A DM between two other members of the workspace.
+        assert_eq!(
+            asked(json!({"ok": false, "error": "channel_not_found"})),
+            Ok(false)
+        );
+        // Anything else says nothing of whose it is.
+        let failed = asked(json!({"ok": false, "error": "internal_error"})).expect_err("an error");
+        assert!(failed.passes());
+        assert!(matches!(
+            asked(json!({"ok": false, "error": "token_revoked"})),
+            Err(Trouble::Refused(_))
+        ));
     }
 
     #[test]

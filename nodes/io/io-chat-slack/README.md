@@ -1,61 +1,87 @@
 # io-chat-slack: io.chat.slack
 
-An ED's own Slack app, reached by Socket Mode, on the IO skeleton. The design is
-[docs/io/io-slack-v1.md](../../../docs/io/io-slack-v1.md); the skeleton's spec is
-[docs/io/io-skeleton-v1.md](../../../docs/io/io-skeleton-v1.md).
+An ED as a member of a Slack workspace, behind the channel's shared door, on the IO skeleton. The
+design is [docs/io/io-slack-v1.md](../../../docs/io/io-slack-v1.md) (the switch to a member:
+§12.12 to §12.14); the skeleton's spec is
+[docs/io/io-skeleton-v1.md](../../../docs/io/io-skeleton-v1.md); the door is
+[docs/edge-ingress-spec-v6.md](../../../docs/edge-ingress-spec-v6.md) §18.
 
-**Stage 2** (io-slack-v1 §7, §9): the app connects, takes a person's messages in a DM with it, and
-writes the ED's answers there. The ED may write first in a DM (io-slack-v1 §10). Channels and threads
-come with stage 3: every other event is acknowledged at once and set aside.
+**Stage 4 of the switch** (io-slack-v1 §12.14): one Slack app serves a workspace, each ED of it is
+a member whose own Slack account authorized the app, and one node runs for each ED. The node takes
+the messages of the DMs of its account and writes the ED's answers there; the ED may write first
+in a DM (io-slack-v1 §10). Channels, group DMs, threads, edits and deletions come with stage 6:
+until then every such event is set aside and counted, and **the node is not complete**.
 
 ## Its contract
 
 - the channel `slack`, the type in identity of its ICH and of a Slack identifier; its config under
   `slack`;
 - no field to fill in;
-- one credential, `auth`, of resource type `slack`: `{bot_token, app_token}`, the app's Bot User
-  OAuth Token (`xoxb-`) and its app-level token with `connections:write` (`xapp-`);
-- it dials out, and its messages arrive in pieces;
+- one credential, `auth`, of resource type `slack`: `{user_token, signing_secret}`, both in the
+  vault entry of the ED's connection. `user_token` is the token Slack gives the ED's own Slack
+  account when it authorizes the workspace's app (`xoxp-`); `signing_secret` is the app's Signing
+  Secret, the same for every ED of the workspace;
+- it is called in: Slack calls the channel's shared door on SY.edge, which the skeleton asks for
+  at the node's start. Its door, declared in the node's code: Slack's greeting when the address is
+  saved in the app (`url_verification`, answered by SY.edge with its `challenge`), the two headers
+  a call's signature is checked with, and no token to compare;
+- its messages arrive in pieces;
 - it finds its people by one more type of identifier, `email` (io-skeleton-v1-stage-2 §4): a member
   of its workspace the node has no address of.
 
-Its package is `chat-slack` (packaging/solutions/chat-slack), of the family `chat`, with no address:
-the node learns it once connected.
+Its package is `chat-slack` 2 (packaging/solutions/chat-slack), of the family `chat`, with no
+address: the node learns it once logged in.
 
 ## What it does
 
-1. While it has no tokens, or Slack refused them, the skeleton's status carries what a person has to
-   do, in `extensions.connection.setup`: the app's definition with the ED's name (`manifest`) and
-   the steps (`steps`). Fluxbee Cloud makes the link from the definition and guides the person.
-2. It checks the two tokens' shape (swapped tokens are said so), then calls `auth.test` with the
-   bot's: who the app is in its workspace. Its address, `<team>/<bot user>`, is told to the
-   skeleton, which writes the app on the ED as one more ICH, its id made from that address, and
-   the address as the ED's own identifier of type `slack` (io-skeleton-v1 §4, row 10).
-3. It opens a Socket Mode connection (`apps.connections.open` with the app-level token), and
-   acknowledges every envelope at once on the connection it came by.
-4. When Slack warns it will close a connection (`disconnect`), it opens the next one; when the old one
-   closes, the next takes over (a renewal).
-5. An uninstall (`app_uninstalled`, or `tokens_revoked` naming its bot user) ends `listen` as a
-   refused login: the skeleton waits for a new credential, or the node's config given again. An app
-   deleted says nothing, so `auth.test` runs again every 15 minutes: `account_inactive` ends it the
-   same way.
-6. It pings every 30 s; a connection silent for 120 s is taken as lost, and `listen` starts again.
+1. **What a person or Fluxbee Cloud has to do** is in the skeleton's status while the vault entry
+   holds no credential or the node refused it, in `extensions.connection.setup`: the definition of
+   the workspace's app (`manifest`) and the steps (`steps`), the same for every ED of a workspace.
+   Making the app, its authorization by the ED's account and loading the credential are Fluxbee
+   Cloud's (docs/io-cloud-api.md); the door's address the app calls is in `cd_get`.
+2. **The login:** it checks the two fields' shape (a bot's token or an app-level token given as
+   `user_token` is said so, by its kind and never by its value), then calls `auth.test` with the
+   member's token: who the account is in its workspace, and which permissions the token holds
+   (`x-oauth-scopes`). A token short of the definition's permissions is refused, naming the ones
+   it lacks. A credential that lacks a field or is refused reads `auth_failed`, with why. Its
+   address, `<team>/<account>`, is told to the skeleton, which writes the account on the ED as one
+   more ICH, its id made from that address, and the address as the ED's own identifier of type
+   `slack` (io-skeleton-v1 §4, row 10).
+3. **Slack's calls:** SY.edge hands every call of the door to every node of the channel, so each
+   node checks each call: both headers present, the timestamp within five minutes of the hive's
+   clock, and the HMAC-SHA256 of `v0:<timestamp>:<body>` with the app's signing secret equal to
+   the signature, over the body's exact bytes. One that fails is dropped without a word: it is
+   another workspace's app's, or nobody's. The skeleton's status counts the calls that reached
+   the node and the ones that passed (`extensions.door.calls`).
+4. **Whose DM:** the app is the workspace's, so Slack's calls bring every node the messages of
+   every ED's DMs. A DM the node knows to be its account's is taken (Slack listed it, the node
+   took a message of it or opened it). One it never met is asked of Slack once with its own token
+   (`conversations.info`, which answers `channel_not_found` for a DM of two other members).
+   Another account's is noted in `slack.db`, and what the door brings of it is dropped from then
+   on with no call and no log line, counted (`events_of_other_accounts`).
+5. **A token that stops working** says nothing by the door (an authorization revoked, an account
+   deactivated), so `auth.test` runs again every 15 minutes: `token_revoked` or `account_inactive`
+   ends `listen` as a refused login, and the skeleton waits for a new credential, or the node's
+   config given again.
+6. **What the door did not bring** is read from the DMs themselves (item 13): at each start, each
+   hour, and when a message comes of a DM not read for ten minutes.
 
 ## A DM's messages
 
-7. **What it takes:** a person's message in a DM with the app. The app's own posts, Slackbot's, a
-   bot's, a deactivated account's, an edit and a deletion are left alone (the ED keeps what it
-   read).
+7. **What it takes:** a message someone wrote in a DM of its account. A program that writes there
+   with an account of its own is taken as anyone: the ED decides what to do with it. The node's
+   own posts, Slackbot's notices, a message that names no account (an old integration's), a
+   deactivated account's, an edit and a deletion are left alone (the ED keeps what it read).
 8. **Who wrote:** the first time it meets a user it asks Slack (`users.info`), and keeps the answer
    an hour in memory. The writer's address is `<team>/<user>`, with the name Slack shows. Their
    email goes as proven (`Writer::proven("email", …)`) only when Slack marks it confirmed and they
-   are a full member, no guest, of the app's own workspace; SY.identity then takes them as who a
+   are a full member, no guest, of the node's own workspace; SY.identity then takes them as who a
    mail from that address would be (io-slack-v1 §9).
 9. **Its text:** Slack's codes become words (`@Name`, `#channel`, a link's label and address), so
    no Slack id reaches the ED.
    **Its files** (io-slack-v1 §11) reach the ED as the message's attachments, as a mail's do. A
    file a person uploaded (Slack's `hosted` or `snippet`) is read from Slack's files host
-   (`files.slack.com`) with the bot's token, one at a time, no redirect followed: Slack answers a
+   (`files.slack.com`) with the member's token, one at a time, no redirect followed: Slack answers a
    file it does not give with a redirect to its sign-in page. What is not read is named in one
    line of the text, the text arriving all the same:
    - no file uploaded to the workspace (a link to a file kept elsewhere, a canvas or a post,
@@ -83,11 +109,20 @@ the node learns it once connected.
     node's own directory. Two instances of the channel, the one a new credential starts and the one
     before, share it, and each step on it is one transaction. A store that cannot be opened leaves
     the marks in memory, and the node reads DEGRADED (`store_unavailable`).
-13. **Reading what was missed:** once connected, each of the app's DMs is read from its mark
-    (`conversations.history`), 1.5 s apart, the oldest message first. A DM with no mark is read from
-    when the node last listened, less two minutes. A node made anew reads nothing older than its
-    first connection. The first message of a DM that comes by the socket has its DM read first, so
-    the order holds. One reading takes 1,000 messages at most, the newest.
+13. **Reading what the door did not bring** (io-slack-v1 §12.14 point 3), three ways:
+    - **at each start**, after a wait of the node's own of up to a minute, each DM Slack lists for
+      the account is read from its mark (`conversations.history`), 1.5 s apart, the oldest message
+      first;
+    - **each hour**, at the node's own minute, all of them are read again the same way;
+    - **a message that comes by the door** has its DM read from its mark first, when the DM was
+      not read in the last ten minutes: a message the door lost before it comes with it, in its
+      order.
+
+    The node's own number, of sixty, comes from its address in Slack: the same at every start, and
+    different between the nodes of a workspace, which share what Slack lets the app call. A DM
+    with no mark is read from when the node's last whole reading of its DMs began, less two
+    minutes; a node made anew, from its first login, and nothing older. One reading takes 1,000
+    messages at most, the newest.
 14. **A message Slack brings late,** at or before its DM's mark: taken when the node never met it and
     it is no older than 15 minutes; one it met is a repeat, and dropped.
 15. **The answer:** `chat.postMessage` with `markdown_text`, in the DM's main flow. A text longer
@@ -118,8 +153,8 @@ the node learns it once connected.
 17. **`find(known)`:** for a person the node has no address of, the skeleton hands their emails, as
     identity holds them. Each is asked of Slack in order (`users.lookupByEmail`); whom Slack gives
     is read as a writer is (item 8), and counts only when Slack answers for their email (confirmed,
-    a full member, of the app's own workspace) with the one asked, case aside. A bot's user or a
-    deactivated account is nobody. The first that passes is answered: their address, the name Slack
+    a full member, of the node's own workspace) with the one asked, case aside. A program's account
+    or a deactivated one is nobody. The first that passes is answered: their address, the name Slack
     shows, and that email as proven. The skeleton writes the address on the person by the writer's
     door, then opens.
 18. **What Slack refuses** is said in words, with no address: an email nobody has is "nobody"; a
@@ -132,13 +167,19 @@ the node learns it once connected.
 
 - Slack finds a member by the email of their profile alone; a guest is nobody for the node, since
   Slack does not answer for a guest's email.
-- The reading at a connection makes one call per DM: hundreds of DMs take minutes.
+- A reading of the account's DMs makes one call for each DM Slack lists, at each start and each
+  hour. Slack lists a DM for the members who joined the workspace too, with its own notice in it,
+  so the cost follows the workspace's size, not how many people write to the ED (FINDINGS A-573).
+- Channels, group DMs, threads, edits and deletions are set aside until stage 6.
+- A message of a DM the node never met, while Slack cannot be asked whose it is, waits and is
+  asked about again; when Slack answers and does not say, it is left to the next reading of the
+  account's DMs.
 - A person's edit or deletion of a message the ED already read is not told to the ED.
 - An app that is not internal to its workspace gets 15 messages a minute from Slack's history
   (io-slack-v1 §3): the reading is built for an internal app.
 - A node that crashes loses from memory what waited in a window; the reading from the mark brings
   it again.
-- A reply a person writes inside a thread of the DM is taken as it comes by the socket, and answered
+- A reply a person writes inside a thread of the DM is taken as it comes by the door, and answered
   in the DM's main flow. One that was missed is not read again: Slack's history of a conversation
   leaves a thread's replies out.
 - A message with no text of its own and no file (a message of another conversation shared alone) is
@@ -155,26 +196,29 @@ the node learns it once connected.
 
 ## Its status
 
-`extensions.channel`: `workspace` (its name), `connected_ms_ago`, `renewals`, `checked_ms_ago` (the
-last `auth.test` that went well), `events_set_aside` (whatever is no person's message in a DM),
+`extensions.channel`: `workspace` (its name), `checked_ms_ago` (the last `auth.test` that went
+well), `events_set_aside` (Slack's calls that are no message someone wrote in a DM),
+`events_of_other_accounts` (the messages of DMs of other accounts of the workspace, dropped),
 `conversations` (the DMs it keeps a mark of) and `read_again` (the messages a reading brought that
 no event had). No Slack id: the skeleton's `extensions.ich` names the node's channel by its ICH. A
-store that cannot be opened is its `last_error`, `store_unavailable`.
+store that cannot be opened is its `last_error`, `store_unavailable`. The door is the skeleton's to
+say, in `extensions.door`: whether it is open, the last refusal, and the calls that reached the
+node and passed its check.
 
 ## Its files
 
 | File | What it is |
 | --- | --- |
 | `src/app.rs` | the channel: the contract, `listen`'s loop, the status |
-| `src/dm.rs` | a DM's way through the node: the worker that takes each message, the windows' words, the reading of what was missed, the answer |
-| `src/event.rs` | what a message is: a person's in a DM, or one left alone |
+| `src/dm.rs` | a DM's way through the node: whose it is, the worker that takes each message, the windows' words, the readings of what the door did not bring, the answer |
+| `src/event.rs` | what a message is: one someone wrote in a DM, or one left alone |
 | `src/files.rs` | a message's files: which are read from Slack, their bounds, the line for one that is not |
 | `src/first.rs` | the ED writes first: the DM opened with a person, and a member found by their email |
 | `src/people.rs` | who a user is: their address, their name, and their email when Slack answers for it |
 | `src/text.rs` | a text in and out: Slack's codes as words, a long answer in parts |
 | `src/mark.rs` | a DM's progress: its mark, and what is owed beyond it |
-| `src/store.rs` | `slack.db`: each DM's progress, the messages met, up to when the node listened |
+| `src/store.rs` | `slack.db`: each DM's progress, the messages met, the DMs of other accounts, up to when its DMs were read |
 | `src/ts.rs` | a message's `ts`: its id and its time |
 | `src/web.rs` | the Web API calls, a file's bytes, and a refused token in words a person acts on |
-| `src/socket.rs` | Socket Mode's frames, the acknowledgement, the TLS |
-| `src/manifest.rs`, `src/manifest.json` | the app's definition and the steps |
+| `src/sign.rs` | a call's signature, checked with the app's signing secret |
+| `src/manifest.rs`, `src/manifest.json` | the definition of the workspace's app, its permissions as the login checks them, and the steps |

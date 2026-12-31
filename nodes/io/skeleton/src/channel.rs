@@ -31,8 +31,8 @@ pub trait Channel: Sized + Send + Sync + 'static {
     async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
 
     /// The node's own address in its channel (a room, a number, a mailbox) when the channel knows it
-    /// from its config. `None` when it learns it once connected, as a Slack app's bot learns its own
-    /// user: it tells it then with `Listen::address`. Outside the node its channel is named by its
+    /// from its config. `None` when it learns it once connected, as the node of an ED's Slack
+    /// account does: it tells it then with `Listen::address`. Outside the node its channel is named by its
     /// ICH, whose id the skeleton makes from the channel's type and this address; identity holds the
     /// address only as the own identifier of an ED the IO works for (row 10).
     fn address(&self) -> Option<String>;

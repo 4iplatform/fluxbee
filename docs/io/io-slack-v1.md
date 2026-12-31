@@ -9,7 +9,17 @@ the live checks, was done the same day (§3, "Checked live in stage 0"), and its
 (2026-12-18). The talk was taken up again on 2026-12-29, for stage 2: §9. **Stage 2 (a conversation by DM) is
 live in 0.1.234 (2026-12-29)**, its gate at §9's end. The DM is completed before stage 3: the ED writing first by
 Slack is §10 (live in 0.1.235, 2026-12-30), and files by Slack are §11 (**live in 0.1.236, 2026-12-30**). Stage 3
-(channels and threads) is §12: **in talk since 2026-12-30, nothing built**.
+(channels and threads) is §12: its talk, from 2026-12-30, changed the way in. **The ED is a member of its
+workspace, one app serves the workspace, and SY.edge's shared door hands Slack's calls to one node for each ED**
+(§12.7 to §12.12). The node's switch to it is built for 0.1.241 (§12.14); channels and threads are that build's
+stage 6, not built, and the node is not complete before it.
+
+> **Replaced (the operator's decisions of 2026-12-30 and 2026-12-31, built for 0.1.241):** §2's item 1 (the agent
+> app) and what follows from an app of each ED's own in the items after it: the bot's token and the app-level
+> token, Socket Mode, the bot's user as the ED's address in Slack, a program's message set aside. The ED's own
+> Slack account is its address; the credential is that account's token and the app's signing secret; Slack calls
+> the channel's shared door. §12.14 says the node as built, and its README item by item. §3's facts on agent apps
+> and §7's stages stay as the talk's record.
 
 > **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
 > line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
@@ -1980,12 +1990,12 @@ bot user, the four `message.*` user events and Socket Mode. Two member accounts 
 after it); group DMs (they need a third member); the same over HTTP through the edge's door instead of the socket (stage 4's
 gate); the app removed or its installer gone.
 
-### 12.14 Stage 4's design: the node as a member behind the shared door (agreed 2026-12-31, not built)
+### 12.14 Stage 4: the node as a member behind the shared door (agreed 2026-12-31, built for 0.1.241)
 
 Six points, each put with what was read in the code and OK'd by the operator (logbook 2026-12-31). It stands
 on the skeleton's part (`docs/io/io-skeleton-v1.md` row 11, `docs/edge-ingress-spec-v6.md` §18.12) and goes
-out with it in one release. Until that release §2 and the node's README describe what runs: an agent app
-for each ED, on Socket Mode.
+out with it in one release, 0.1.241. The six points are the design as agreed; "As built", after them, says
+where the code went beside a point or beyond it. The node's README says what runs, item by item.
 
 **The contract.** The channel is called in. Its door is declared in its code: the greeting Slack sends when
 the address is saved in the app (answered by the edge), the two headers a call is checked with
@@ -2029,8 +2039,9 @@ nowhere else.
 
 **4. The credential and the login.**
 
-- The vault entry's two fields: `user_token` (the member's, `xoxp-`) and `signing_secret`. A missing field
-  is `waiting_credential`; a wrong shape is said in words before Slack is asked.
+- The vault entry's two fields: `user_token` (the member's, `xoxp-`) and `signing_secret`. A wrong shape
+  is said in words before Slack is asked. A missing field was agreed as `waiting_credential`; as built it
+  reads `auth_failed` naming the field (below).
 - The login is `auth.test` as the member. It gives the workspace and the account, which is the node's
   address (`<workspace>/<account>`) and the ED's own in identity. No socket and no app-level token.
 - At the login the node reads the token's permissions and refuses a token short of them, naming the missing
@@ -2076,6 +2087,39 @@ nowhere else.
   (closing a door changes its address).
 - Not in it: group DMs and channels (stage 6), the authorization by itself (stage 5), the app removed from
   its workspace, Slack's own retries.
+
+**As built (0.1.241, the release's part 4).** Where the code went beside a point or beyond it:
+
+- **Point 1, whose DM.** A DM is the account's when Slack listed it in a reading of the account's DMs, when
+  the node's store keeps it (a message taken, a DM the ED opened), or when Slack says so to the one ask
+  (`conversations.info`). Another account's is kept in a table of the node's store, and in memory while the
+  store cannot be opened. A message of a DM never met, while Slack cannot be asked (unreachable, a wait, a
+  token refused), goes back to the worker after the wait; when Slack answers with any other error it is left
+  with a warning, and the next reading of the account's DMs takes it if the DM is one of them.
+- **Point 1, programs.** A program's message that names its account is taken as anyone's, Slack's
+  `bot_message` kind included. One that names no account (an old integration's) is left: there is nobody to
+  tell the ED of, or to answer. A deactivated account's is still left, and the ED's search of a member by
+  their email still finds no program's account.
+- **Point 2, the count.** The node counts no failed call of its own: the skeleton's status says how many
+  calls reached the node and how many passed its check.
+- **Point 3, the wait and the minute.** No random source: one number of sixty comes from the node's address
+  in Slack (a hash), the same at every start and different between the nodes of a workspace. It is the
+  seconds the node waits at a start and its minute of each hour. An hourly reading that would come within
+  ten minutes of the one before waits an hour more.
+- **Point 3, from where a DM with no mark is read.** "Up to when the node listened", noted every 30 seconds
+  while the socket was up, is gone: behind a door a node that runs is not a node that hears. The node keeps
+  when its last whole reading of its DMs began, written once each DM of that reading was read with none
+  waiting to be read again, and reads a DM with no mark from there, less two minutes for the clocks. A node
+  made anew notes its first login as that time at once, so a restart before its first whole reading loses
+  nothing written since.
+- **Point 4, a credential that lacks a field** reads `auth_failed`, naming the field: `waiting_credential`
+  is the skeleton's word for a vault key with no value at all. And an `auth.test` answer that says nothing
+  of the token's permissions refuses nothing: a warning in the log, and a missing permission is then said by
+  the first call that needs it.
+- **Point 4, nothing migrated.** The store's shape changed: the file a node kept as a bot is emptied at its
+  first start as a member.
+- **The status** (`extensions.channel`): `workspace`, `checked_ms_ago`, `events_set_aside`,
+  `events_of_other_accounts`, `conversations`, `read_again`. No Slack id.
 
 **Checked live, read-only (2026-12-31 17:19Z, as two test members):** a member asked for a DM of another
 account gets `channel_not_found` from `conversations.info` and from `conversations.history` (seven of seven),

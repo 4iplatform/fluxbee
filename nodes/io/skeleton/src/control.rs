@@ -576,7 +576,7 @@ impl<C: Channel> Control<C> {
 
     /// Stops `listen` once the instance's task in identity (`in_identity`) ends, which it does
     /// only when identity refuses the node's channel (FINDINGS A-512): a channel given by mistake
-    /// to two EDs (one Slack app's keys), or to two IOs, is left to the ILK that holds it. As a
+    /// to two EDs (one Slack account's token), or to two IOs, is left to the ILK that holds it. As a
     /// refused login (A-441), it is not started again until a new instance: a new credential, or
     /// the node's config given again.
     fn stop_when_refused(

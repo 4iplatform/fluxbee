@@ -1417,10 +1417,11 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 |---|---|---|---|
 | `plain-ed` | `executive` | `7` | the ED: its names, its system mailbox's name and its personality (below). From 0.1.224 in place of `6`: an order of an older version answers `SOURCE_NOT_FOUND` |
 | `email-imap` | `connection` | `2` | from 0.1.189: a customer's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
-| `chat-slack` | `connection` | `1` | from 0.1.219: an ED's own Slack app, by Socket Mode, one `io.chat.slack` per app. Its first stage: it connects and says so in its status, and neither delivers nor sends a message yet. Not to offer yet: a release will say when |
+| `chat-slack` | `connection` | `2` | from 0.1.241, in place of `1`: an ED as a member of a Slack workspace, with a Slack account of its own. One Slack app serves the workspace, every ED of it authorizes that app, and one `io.chat.slack` runs for each ED ("A Slack connection", below). It takes the messages of the account's DMs and writes the ED's answers; channels and threads are not in yet. Not to offer yet: a release will say when. An order of version `1` answers `SOURCE_NOT_FOUND` |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
-connection package: the email's first, and Slack's at its first stage from 0.1.219. The others of
+connection package: the email's first, and Slack's from 0.1.219 (from 0.1.241 the ED is a member
+of its workspace). The others of
 0.1.168–0.1.179 (io.wapp, io.api) are still being written again.
 
 `plain-ed` 7's blanks:
@@ -1625,8 +1626,8 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
   `IO.imap.<short_id>.<local part>_<domain>@<hive>`: in lowercase, each character a node name does
   not take turned into `-`. The same address twice, or two addresses that give one node name
   (`ventas+ed@` and `ventas-ed@` of one domain), answer `ADDRESS_TAKEN`; an address whose node name
-  passes 128 bytes answers `BLANK_INVALID`. A Slack app (`chat-slack`) carries no address in its
-  order: one per ED, its node `IO.slack.<short_id>@<hive>`.
+  passes 128 bytes answers `BLANK_INVALID`. A Slack connection (`chat-slack`) carries no address in
+  its order: one per ED, its node `IO.slack.<short_id>@<hive>`.
 - **One credential key per connection:** SY.deploy gives a key to its connection's IO alone (the
   assignment replaces who uses it). From 0.1.172 an order whose blanks name a key another
   deployment of your tenant holds, or one key twice, answers `CREDENTIAL_IN_USE` before anything
@@ -1789,6 +1790,53 @@ for that door by itself each time it starts; you open nothing.
 - The address's last part is the door's key, unguessable on purpose: handle the address as you
   handle a credential, and keep it out of logs. The hive keeps it in no record of the deployment.
 - `cd_list` and `cd_tree` show the status's `extensions.door` and no address.
+
+**A Slack connection** (`chat-slack` 2, from 0.1.241). The ED is a member of the customer's Slack
+workspace, with a Slack account of its own, and people write to it as to anyone there. One Slack
+app serves the workspace: every ED of it authorizes the same app. The hive builds no page for
+Slack: making the app, the authorization and its return are yours.
+
+- **Its credential:** `{"user_token": "xoxp-…", "signing_secret": "…"}` with
+  `resource_type: "slack"`, under a key of its own, which you `put_token` before the order or after
+  it, as a mailbox's password.
+  - `user_token`: the token Slack gives the ED's own Slack account when it authorizes the app.
+  - `signing_secret`: the app's Signing Secret, the same for every ED of the workspace.
+  - The app's client secret stays with you: the hive never asks for it.
+- **Its order:** `cd_deploy` of `{"id": "chat-slack", "version": "2"}` into the ED's grouping, with
+  the blank `credential_key` and no address. Its steps carry its node's role, `member`
+  (`run_node:member`, `check_connection:member`, …).
+- **What you do, in this order:**
+  1. Send the order. The IO starts, asks for the channel's door by itself and waits for its
+     credential (`waiting_credential`).
+  2. Read `cd_get`: the door's `public_url` (above) and, in the node's status,
+     `extensions.connection.setup`: `manifest`, the app's definition (its name, its user
+     permissions, its four `message.*` user events), and `steps`, the same in words.
+  3. Once in a workspace, make the Slack app from that definition, with `public_url` as its
+     events' Request URL and a redirect URL of your own. Slack greets the address when it is saved
+     and the installation answers it, so the door must be open (`door.open: true`). An app the
+     workspace has for its EDs is used as it is: every Slack connection of an installation shows
+     the same address.
+  4. Have the ED's own Slack account authorize the app, with the definition's user permissions;
+     take Slack's return on your page, trade its code, and check that the account that authorized
+     is the ED's.
+  5. `put_token` the two fields on the connection's key. The IO logs in by itself.
+- **Its states** are a connection's (the table above), with Slack's meaning:
+
+| state | what | how it heals |
+|---|---|---|
+| `connected` | Slack took the token, the identity registry holds the ED's Slack account as its channel, and the channel's door is open | |
+| `waiting_credential` | the key holds no value yet | `put_token` on that key |
+| `auth_failed` | `detail` says which, in words: a field is missing; `user_token` is no member's token (a bot's or an app-level one is said by its kind); the token lacks permissions of the definition, which it names; or Slack refused the token (the authorization was revoked, the account deactivated) | have the account authorize the app again with the definition's permissions, and `put_token` the new value on the same key |
+| `connecting` | the login passed and the door is not open yet: the status's `extensions.door.last_refusal` says why | itself: the IO asks for its door again |
+| `unreachable` | Slack did not answer | itself |
+
+- **A revoked authorization shows within 15 minutes:** Slack tells the app nothing of it, so the IO
+  asks Slack who it is every 15 minutes, and then reads `auth_failed`.
+- **Calls that come and none that passes** (`extensions.door.calls`: `reached` grows, `passed`
+  stays): the `signing_secret` is not the app's, or the hive's clock is more than five minutes off.
+- **What it does today:** the DMs of the ED's account. It takes a person's messages and files,
+  writes the ED's answers, and the ED may write first to a member of the workspace. Channels, group
+  DMs and threads are not in yet.
 
 **Removing one:** `cd_remove` with the connection's `deployment_id`. Its IO is retired, its identity
 kept, marked; its channel ends, and the address it wrote on the ED goes with it: the mailbox is free
@@ -2166,8 +2214,8 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   `set_ed_settings` (from 0.1.184), and the rest of a deployment's blanks with `cd_upgrade` (from
   0.1.186). A connection keeps its address and its ED: remove it, and add another.
 - **The other channel IOs:** from 0.1.189 the email's ships again (io.email.imap, `email-imap` 2),
-  and from 0.1.219 Slack's first stage (io.chat.slack, `chat-slack` 1: it connects, no messages
-  yet); io.wapp and io.api are still being written again on the IO skeleton, each to come with
+  and Slack's (io.chat.slack; from 0.1.241 `chat-slack` 2, the ED as a member of its workspace,
+  by DM); io.wapp and io.api are still being written again on the IO skeleton, each to come with
   its own connection package. `provision_node` with one of their old runtimes (io.imap among them)
   answers `RUNTIME_NOT_AVAILABLE` from 0.1.180 (FINDINGS A-413; `RUNTIME_NOT_PRESENT` in 0.1.179):
   do not retry it, the runtime is not there. Every Fluxbee release says when a channel IO ships.
@@ -2620,6 +2668,20 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.241
+
+- **A connection whose channel is called in shows its door** (§5.9, "An ED's connections"): the
+  node's status says `extensions.door`, and `cd_get` alone shows the address you give the
+  channel's provider, in the node's `door`.
+- **`chat-slack` 2 takes `chat-slack` 1's place:** the ED is a member of a Slack workspace, one
+  Slack app serves the workspace, and the connection's credential is
+  `{user_token, signing_secret}` ("A Slack connection"). Version `1` (an app of each ED's own,
+  `{bot_token, app_token}`) is gone with its Socket Mode: remove a connection of it and order the
+  new one. Making the app and the ED's authorization of it are yours; the hive gives the app's
+  definition and the door's address.
+- **Every connection says its own state:** an IO that is called in says `connected` once its login
+  passed, the registry holds its channel and its door is open.
+
 ### 0.1.239
 
 - `list_nodes` keeps the same request and response. Each hive now checks systemd and
@@ -2773,7 +2835,8 @@ Every ED is born with a mailbox of its own on Fluxbee's mail server
   `IO.imap.ed4qm7k2xa.ventas-ed_acme.com@worker1`). The same address again, or one that gives the
   node name another of the ED's mailboxes holds, answers `ADDRESS_TAKEN`; an address whose node
   name passes 128 bytes, `BLANK_INVALID`. A removed mailbox added again takes back its own node.
-  A Slack app stays one per ED (`IO.slack.<short_id>@<hive>`), its order carrying no address.
+  A Slack connection stays one per ED (`IO.slack.<short_id>@<hive>`), its order carrying no
+  address.
 - **`cd_remove` of an ED deletes its mailbox** with its mail; its key stays in your tenant's vault,
   which `put_token` and `delete_token` refuse (an `ed_mailbox:` key is the hive's).
 - **The EDs born before have no mailbox:** the operator removes them and they are made again.

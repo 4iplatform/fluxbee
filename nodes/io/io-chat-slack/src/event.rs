@@ -1,6 +1,7 @@
-//! What a message of Slack's is to the node (docs/io/io-slack-v1.md §9, part 3): a person's message
-//! in a DM of the node's account, or one the node leaves alone. The same reading serves an event
-//! that came by the channel's door and a message read again from a DM's history.
+//! What a message of Slack's is to the node (docs/io/io-slack-v1.md §9, part 3): a message someone
+//! wrote in a DM, or one the node leaves alone. The same reading serves an event that came by the
+//! channel's door and a message read again from a DM's history. Whose DM it is, the node's account
+//! or another's of the workspace, is told later (`dm`).
 
 use io_skeleton::serde_json::Value;
 
@@ -9,7 +10,7 @@ use crate::ts::Ts;
 /// Slackbot's user, in every workspace: it writes an account Slack's own notices, in a DM.
 pub const SLACKBOT: &str = "USLACKBOT";
 
-/// A person's message in a DM, before the node knows who the person is.
+/// A message someone wrote in a DM, before the node knows who they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
     /// The DM, as Slack names it.
@@ -69,15 +70,18 @@ pub fn event(event: &Value, own_user: &str) -> Read {
     }
 }
 
-/// A message of the DM `channel`, as an event or a history gives it: a person's, or why it is not.
-/// A bot is told later, by its user (a person who writes through an app carries a `bot_id` too).
+/// A message of the DM `channel`, as an event or a history gives it: one someone wrote, or why it
+/// is not. A program's message that names its account is anyone's (§12.14 point 1: no medium's
+/// category cuts what reaches the ED); one that names no account, as an old integration's, has
+/// nobody to tell or to answer, and is left. Slackbot's notices alone are set aside by their
+/// writer.
 pub fn message(message: &Value, channel: &str, own_user: &str) -> Read {
     match message["subtype"].as_str() {
-        // A person's: plain, with a file, a thread's reply also sent to the conversation, `/me`.
-        None | Some("file_share" | "thread_broadcast" | "me_message") => {}
+        // Written by someone: plain, with a file, a thread's reply also sent to the conversation,
+        // `/me`, a program's.
+        None | Some("file_share" | "thread_broadcast" | "me_message" | "bot_message") => {}
         Some("message_changed") => return Read::Not("an edit"),
         Some("message_deleted") => return Read::Not("a deletion"),
-        Some("bot_message") => return Read::Not("a bot's"),
         Some(_) => return Read::Not("no message of a person's"),
     }
     if message["hidden"].as_bool() == Some(true) {
@@ -166,13 +170,14 @@ mod tests {
         assert_eq!(piece.ts.as_str(), "1700000000.000100");
         assert_eq!(piece.text, "hola");
         assert!(piece.files.is_empty());
-        // Written inside a thread of the DM, also sent to the DM or not, or through an app: the
-        // same conversation, a person.
+        // Written inside a thread of the DM, also sent to the DM or not, through an app, or by a
+        // program that names its account: the same conversation, someone's.
         for extra in [
             json!({"thread_ts": "1699999999.000100"}),
             json!({"thread_ts": "1699999999.000100", "subtype": "thread_broadcast"}),
             json!({"subtype": "me_message"}),
             json!({"bot_id": "B1", "app_id": "A1"}),
+            json!({"subtype": "bot_message", "bot_id": "B1"}),
         ] {
             assert!(matches!(event(&dm(extra), BOT), Read::Piece(_)));
         }
@@ -240,7 +245,11 @@ mod tests {
             (json!({"channel": ""}), "it names no conversation"),
             (json!({"subtype": "message_changed"}), "an edit"),
             (json!({"subtype": "message_deleted"}), "a deletion"),
-            (json!({"subtype": "bot_message"}), "a bot's"),
+            // A program's that names no account: nobody to tell or to answer.
+            (
+                json!({"subtype": "bot_message", "user": null, "bot_id": "B1"}),
+                "it names no writer",
+            ),
             (
                 json!({"subtype": "channel_join"}),
                 "no message of a person's",

@@ -152,8 +152,8 @@ through. Its sections:
   - `family`: a token, `email` (more with more IOs);
   - `address`: exactly `{"$blank": "<blank>[.<field>]"}`, the blank that holds the connection's
     address, a blank that is not optional; for the family email a blank of type `email`, whole.
-    Left out by a connection whose channel learns its address once connected, as a Slack app's bot
-    (never an email): its catalog sheet says `address: null`, so Cloud asks for none;
+    Left out by a connection whose channel learns its address once connected, as an ED's Slack
+    account (never an email): its catalog sheet says `address: null`, so Cloud asks for none;
   - `credential`: `{kind: password | token | oauth, resource_type, fields?, provider?, scopes?}`,
     what Cloud asks for and the vault key's `resource_type` it writes it under: a password and a
     token name their value's `fields` (`[{name, description}]`, each name once), an oauth its
@@ -353,10 +353,11 @@ own address).
 ### The connections
 
 Each channel IO on the IO skeleton brings its own connection package, which the .deb ships with it
-(docs/io/io-skeleton-v1.md). Two ship now: the mailbox, below, and since 0.1.219 `chat-slack`
-version 1, an ED's own Slack app (docs/io/io-slack-v1.md §7), a `connection` of the family `chat`
-whose channel learns its address once connected and whose IO, `io.chat.slack`, connects and takes
-or sends no message yet.
+(docs/io/io-skeleton-v1.md). Two ship now: the mailbox, below, and `chat-slack` (version 2 from
+0.1.241): an ED as a member of a Slack workspace (docs/io/io-slack-v1.md §12.14), a `connection`
+of the family `chat` whose channel learns its address once logged in, whose credential is
+`{user_token, signing_secret}`, and whose IO, `io.chat.slack`, is called in at the channel's shared
+door (`cd_get` shows it, above) and works the DMs of the ED's account.
 
 **The mailbox (`email-imap` version 2, docs/io/io-email-imap-v1.md §3).** A `connection` of the
 family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.

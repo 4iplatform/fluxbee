@@ -1,6 +1,8 @@
-//! A DM's way through the node (docs/io/io-slack-v1.md §9, part 3). A person's message comes by
-//! the channel's door, or is read from its DM's history when the node was not there to hear it.
-//! The node asks Slack who wrote it, turns Slack's codes into words, reads its files (§11), and
+//! A DM's way through the node (docs/io/io-slack-v1.md §9, part 3). A message comes by the
+//! channel's door, or is read from its DM's history when the door did not bring it. The door
+//! brings every node of the channel every call (§12.14), so the node first tells whose the DM is:
+//! its account's, or another account's of the workspace, whose messages it drops. Then the node
+//! asks Slack who wrote it, turns Slack's codes into words, reads its files (§11), and
 //! hands it to the skeleton, where it waits in its writer's window. Once the skeleton took it, it
 //! gets the `eyes` reaction. The word
 //! of its window moves the DM's mark: the last message at or before which everything reached the
@@ -11,7 +13,10 @@
 //! or finds the member by their email (`first`), and the ED's message goes as an answer does.
 //!
 //! One worker takes every message, one at a time, so a DM's messages keep their order: `intake`.
-//! `words` reads the windows' words, and `sweep` asks, once connected, for a reading of each DM.
+//! `words` reads the windows' words. What the door did not bring is caught up three ways (§12.14
+//! point 3): `sweep` asks for a reading of each of the account's DMs after a wait at the run's
+//! start, and again each hour at the node's own minute; and a message that comes by the door has
+//! its DM read from its mark when the last reading of it is ten minutes old.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -48,8 +53,19 @@ const SWEEP_TRIES: u32 = 5;
 /// The messages one reading of a DM takes at most, the newest; and the pages it asks for at most.
 const READ_MAX: usize = 1000;
 const READ_PAGES_MAX: usize = 20;
-/// A DM with no mark is read from when the node last listened, less this margin.
-const HEARD_MARGIN_S: u64 = 120;
+/// A DM with no mark is read from when the node's last whole reading of its DMs began, less this
+/// margin for the hive's clock and Slack's.
+const WHOLE_MARGIN_S: u64 = 120;
+/// A DM read from its mark longer ago than this is read again when a message of it comes by the
+/// door: the door may have lost one before it.
+const READ_AGAIN_AFTER: Duration = Duration::from_secs(600);
+/// A node's own number is one of this many: the seconds it waits at a run's start before it reads
+/// its DMs, and its minute of each hour for reading them again. The nodes of a workspace share
+/// what Slack lets its app call, so they do not all read at once.
+const OWN_OF: u64 = 60;
+const HOUR_S: u64 = 3600;
+/// The hourly reading that would come sooner than this after the last one waits an hour more.
+const SWEEP_GAP_S: u64 = 600;
 /// A message owed for longer than this that its DM no longer holds was deleted there.
 const STALE_OWED_S: u64 = 600;
 /// A message that comes by the door at or before its DM's mark, and that the node never met, is
@@ -76,10 +92,15 @@ pub struct Dms {
     /// Who the node is in its workspace, as the last run of `listen` learned it: what a DM the ED
     /// opens is checked against.
     me: Mutex<Option<Whoami>>,
-    /// The DMs read from their mark since this instance began to listen.
-    read: Mutex<HashSet<String>>,
+    /// The DMs read from their mark in this run of `listen`, each with when it last was.
+    read: Mutex<HashMap<String, Instant>>,
+    /// The DMs this instance knows to be the account's: Slack listed them, said so, or the node
+    /// opened them or keeps them.
+    own: Mutex<HashSet<String>>,
     /// The messages a reading brought that no event had brought.
     read_again: AtomicU64,
+    /// The messages the door brought of DMs of other accounts of the workspace: dropped.
+    others: AtomicU64,
     /// The messages whose files Slack did not give for the moment, each with how many readings
     /// found it so.
     file_tries: Mutex<HashMap<String, u32>>,
@@ -93,6 +114,9 @@ pub enum Job {
     Missed(String),
     /// A DM to read again from its mark after a wait: something of it was not taken for the moment.
     Again(String, Duration),
+    /// Each of the account's DMs was asked to be read, in a reading of them all that began at
+    /// this second.
+    Whole(u64),
 }
 
 /// One run of `listen`, as its tasks share it.
@@ -100,9 +124,32 @@ pub struct Run {
     io: Listen,
     me: Whoami,
     queue: UnboundedSender<Job>,
-    /// Up to when the node listened before this run, less a margin: a DM with no mark is read from
-    /// there. None on a node that never listened: nothing older than its first connection is read.
-    heard_until: Option<Ts>,
+    /// A DM with no mark is read from here: when the node's last whole reading of its DMs began,
+    /// and before its first one its first login, less a margin. Nothing older is read.
+    whole_until: Ts,
+}
+
+/// Whose a DM is.
+#[derive(Debug, PartialEq, Eq)]
+enum Whose {
+    /// The node's account's.
+    Own,
+    /// Another account's of the workspace.
+    Other,
+    /// Slack could not be asked for the moment: asked again after this wait.
+    Later(Duration),
+    /// Slack answered, and does not say.
+    Unsaid,
+}
+
+/// How a reading of all the account's DMs went.
+enum Swept {
+    /// Each was asked to be read.
+    Whole,
+    /// Slack did not list them.
+    Not,
+    /// The run's worker is gone.
+    Gone,
 }
 
 /// The line of a DM's reading that went through messages no event of the door had just brought:
@@ -145,6 +192,10 @@ impl Agenda {
         self.waits.iter().any(|(_, held)| held == channel)
     }
 
+    fn is_empty(&self) -> bool {
+        self.waits.is_empty()
+    }
+
     /// The next DM whose wait is over. With none it never answers.
     async fn due(&mut self) -> String {
         let next = (0..self.waits.len()).min_by_key(|index| self.waits[*index].0);
@@ -165,31 +216,29 @@ impl Dms {
             store: Store::open(dir),
             people: People::default(),
             me: Mutex::new(None),
-            read: Mutex::new(HashSet::new()),
+            read: Mutex::new(HashMap::new()),
+            own: Mutex::new(HashSet::new()),
             read_again: AtomicU64::new(0),
+            others: AtomicU64::new(0),
             file_tries: Mutex::new(HashMap::new()),
         }
     }
 
-    /// A run of `listen` begins: who the node is, and where its tasks leave their work. Asked
-    /// before the run listens, so it says up to when the node listened before it.
+    /// A run of `listen` begins, its login passed: who the node is, and where its tasks leave
+    /// their work. A node made anew notes its first login here: nothing older is read.
     pub fn run(&self, io: Listen, me: Whoami, queue: UnboundedSender<Job>) -> Arc<Run> {
         *self.me.lock().unwrap_or_else(PoisonError::into_inner) = Some(me.clone());
-        let heard_until = self
-            .store
-            .heard_until()
-            .map(|at| Ts::at_second(at.secs().saturating_sub(HEARD_MARGIN_S)));
+        let whole_until = self.store.whole_until().unwrap_or_else(|| {
+            let first = Ts::at_second(now());
+            self.store.whole(&first);
+            first
+        });
         Arc::new(Run {
             io,
             me,
             queue,
-            heard_until,
+            whole_until: Ts::at_second(whole_until.secs().saturating_sub(WHOLE_MARGIN_S)),
         })
-    }
-
-    /// The node listens now: said once its login passed, and at each beat after.
-    pub fn heard(&self) {
-        self.store.heard(&Ts::at_second(now()));
     }
 
     /// What the status says of the DMs, and the store's trouble when it has one.
@@ -198,6 +247,10 @@ impl Dms {
         data.insert(
             "read_again".to_string(),
             json!(self.read_again.load(Ordering::Relaxed)),
+        );
+        data.insert(
+            "events_of_other_accounts".to_string(),
+            json!(self.others.load(Ordering::Relaxed)),
         );
         (!self.store.available()).then(|| ChannelProblem {
             code: "store_unavailable".to_string(),
@@ -223,8 +276,15 @@ impl Dms {
             match job {
                 Job::Event(piece) => self.event(&run, &piece, &mut agenda).await,
                 Job::Missed(channel) => {
-                    if !agenda.holds(&channel) && !self.was_read(&channel) {
+                    if !agenda.holds(&channel) && !self.was_read(&channel, Instant::now()) {
                         self.read_dm(&run, &channel, None, &mut agenda).await;
+                    }
+                }
+                // Every job of that reading came before this one. With a DM still waiting to be
+                // read again, the next whole reading says it.
+                Job::Whole(began) => {
+                    if agenda.is_empty() {
+                        self.store.whole(&Ts::at_second(began));
                     }
                 }
                 Job::Again(channel, after) if after.is_zero() => {
@@ -243,10 +303,31 @@ impl Dms {
         }
     }
 
-    /// Once logged in: asks for a reading of each of the account's DMs, at a pace, so what came
-    /// while the node was not there is taken. One the worker already read in this run is not read
-    /// twice.
+    /// For as long as its run goes on, asks for a reading of each of the account's DMs, so what
+    /// the door did not bring is taken (§12.14 point 3): once after a wait of the node's own at
+    /// the run's start, then each hour at the node's own minute.
     pub async fn sweep(self: Arc<Self>, run: Arc<Run>) {
+        let own = spread(&run.me.address(), OWN_OF);
+        tokio::time::sleep(Duration::from_secs(own)).await;
+        loop {
+            let began = now();
+            match self.sweep_once(&run).await {
+                Swept::Whole => {
+                    if run.queue.send(Job::Whole(began)).is_err() {
+                        return;
+                    }
+                }
+                Swept::Not => {}
+                Swept::Gone => return,
+            }
+            tokio::time::sleep(until_minute(now(), own)).await;
+        }
+    }
+
+    /// One reading of all the account's DMs: each that Slack lists is the account's, and is asked
+    /// to be read at a pace, one call each. One the worker read in the last ten minutes is not
+    /// read twice.
+    async fn sweep_once(&self, run: &Run) -> Swept {
         self.store
             .forget_eyes(&Ts::at_second(now().saturating_sub(MET_KEPT_S)));
         let mut cursor: Option<String> = None;
@@ -261,24 +342,25 @@ impl Dms {
                 }
                 Err(trouble) => {
                     tracing::warn!(error = %trouble.why(),
-                        "the account's DMs could not be listed: each is read from its mark when \
-                         its person writes again");
-                    return;
+                        "the account's DMs could not be listed: they are asked for again within \
+                         the hour, and each is read from its mark when its person writes");
+                    return Swept::Not;
                 }
             };
             tries = 0;
             for dm in dms {
+                self.own_set().insert(dm.channel.clone());
                 if dm.closed || dm.user == SLACKBOT {
                     continue;
                 }
                 if run.queue.send(Job::Missed(dm.channel)).is_err() {
-                    return;
+                    return Swept::Gone;
                 }
                 tokio::time::sleep(SWEEP_PACE).await;
             }
             match next {
                 Some(next) => cursor = Some(next),
-                None => return,
+                None => return Swept::Whole,
             }
         }
     }
@@ -394,6 +476,7 @@ impl Dms {
         let own_team = self.own_team()?;
         let user = first::user_of(address, &own_team)?;
         let channel = first::open(&self.web, &self.token, user).await?;
+        self.own_set().insert(channel.clone());
         self.store.dm(&channel, &format!("{own_team}/{user}"));
         Ok(Opening {
             conversation: Conversation::pair(),
@@ -431,8 +514,24 @@ impl Dms {
         if agenda.holds(channel) {
             return;
         }
-        // What its DM holds since its mark goes first; this message may be among it.
-        if !self.was_read(channel) && !self.read_dm(run, channel, Some(&piece.ts), agenda).await {
+        match self.whose(channel).await {
+            Whose::Own => {}
+            // Another node's of the channel: dropped without a word, and counted.
+            Whose::Other => {
+                self.others.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Whose::Later(wait) => {
+                again(run, piece, wait);
+                return;
+            }
+            Whose::Unsaid => return,
+        }
+        // What its DM holds since its mark goes first, when its last reading is old; this message
+        // may be among it.
+        if !self.was_read(channel, Instant::now())
+            && !self.read_dm(run, channel, Some(&piece.ts), agenda).await
+        {
             return;
         }
         let (settled, owed) = self.known(channel, &piece.ts);
@@ -445,6 +544,48 @@ impl Dms {
         }
         if let Taken::Later(wait) = self.take(run, piece).await {
             agenda.add(channel, wait);
+        }
+    }
+
+    /// Whose a DM is: the account's, or another account's of the workspace. One this instance
+    /// knows, the file keeps or the file noted as another's is told with no call; one never met is
+    /// asked of Slack once with the member's token, and another account's is noted for good.
+    async fn whose(&self, channel: &str) -> Whose {
+        if self.is_own(channel) {
+            return Whose::Own;
+        }
+        if self.store.holds(channel) {
+            self.own_set().insert(channel.to_string());
+            return Whose::Own;
+        }
+        if self.store.is_other(channel) {
+            return Whose::Other;
+        }
+        match self.web.own(&self.token, channel).await {
+            Ok(true) => {
+                self.own_set().insert(channel.to_string());
+                Whose::Own
+            }
+            Ok(false) => {
+                tracing::debug!(
+                    "a DM of another account of the workspace is noted: what the door brings of \
+                     it is dropped"
+                );
+                self.store.other(channel);
+                Whose::Other
+            }
+            // For the moment, or a token a person mends: the node's own check stops the run then.
+            Err(trouble) if trouble.passes() || matches!(trouble, Trouble::Refused(_)) => {
+                tracing::warn!(error = %trouble.why(),
+                    "whose a DM is could not be asked of Slack: its message is taken up again later");
+                Whose::Later(wait_of(&trouble))
+            }
+            Err(trouble) => {
+                tracing::warn!(error = %trouble.why(),
+                    "Slack does not say whose a DM is: its message is left, and the next reading \
+                     of the account's DMs takes it if the DM is one of them");
+                Whose::Unsaid
+            }
         }
     }
 
@@ -462,16 +603,12 @@ impl Dms {
             (dm.mark().cloned(), dm.owed().next().cloned())
         });
         let before_owed = first_owed.map(|ts| Ts::at_second(ts.secs().saturating_sub(1)));
-        let from = mark.or_else(|| match (run.heard_until.clone(), before_owed) {
-            (Some(heard), Some(owed)) => Some(heard.min(owed)),
-            (heard, owed) => heard.or(owed),
+        // Nothing was taken from a DM with no mark: it is read from the node's last whole reading
+        // of its DMs, or from before the first message it owes.
+        let from = mark.unwrap_or_else(|| match before_owed {
+            Some(owed) => run.whole_until.clone().min(owed),
+            None => run.whole_until.clone(),
         });
-        let Some(from) = from else {
-            // Nothing was taken from it, and the node never listened before: nothing older than
-            // its first connection is read.
-            self.read_set().insert(channel.to_string());
-            return true;
-        };
         let (messages, whole) = match self.history(channel, &from).await {
             Ok(read) => read,
             Err(trouble) if trouble.passes() => {
@@ -483,7 +620,7 @@ impl Dms {
             Err(trouble) => {
                 tracing::warn!(error = %trouble.why(),
                     "Slack does not give a DM's messages: what the door brings is taken alone");
-                self.read_set().insert(channel.to_string());
+                self.read_at(channel, Instant::now());
                 return true;
             }
         };
@@ -549,7 +686,7 @@ impl Dms {
             }
         }
         caught_line(caught);
-        self.read_set().insert(channel.to_string());
+        self.read_at(channel, Instant::now());
         true
     }
 
@@ -598,10 +735,7 @@ impl Dms {
                 return Taken::Later(wait_of(&trouble));
             }
         };
-        if person.program {
-            self.pass(channel, ts, "a bot's");
-            return Taken::Done;
-        }
+        // A program that writes in the DM is taken as anyone (§12.14 point 1): the ED decides.
         if person.gone {
             self.pass(channel, ts, "a deactivated account's");
             return Taken::Done;
@@ -799,12 +933,29 @@ impl Dms {
         late
     }
 
-    fn was_read(&self, channel: &str) -> bool {
-        self.read_set().contains(channel)
+    /// Whether a DM was read from its mark in this run, and not longer ago than ten minutes at
+    /// `now`.
+    fn was_read(&self, channel: &str, now: Instant) -> bool {
+        self.read_set()
+            .get(channel)
+            .is_some_and(|at| now.saturating_duration_since(*at) < READ_AGAIN_AFTER)
     }
 
-    fn read_set(&self) -> MutexGuard<'_, HashSet<String>> {
+    /// A DM was read from its mark at `at`.
+    fn read_at(&self, channel: &str, at: Instant) {
+        self.read_set().insert(channel.to_string(), at);
+    }
+
+    fn read_set(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_own(&self, channel: &str) -> bool {
+        self.own_set().contains(channel)
+    }
+
+    fn own_set(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn file_tries(&self) -> MutexGuard<'_, HashMap<String, u32>> {
@@ -812,6 +963,40 @@ impl Dms {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A message whose DM Slack could not be asked about comes back to the worker after a wait. With
+/// the run over nothing takes it: the next run reads what the account's DMs hold.
+fn again(run: &Run, piece: &Piece, wait: Duration) {
+    let (queue, piece) = (run.queue.clone(), piece.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        if queue.send(Job::Event(piece)).is_err() {
+            tracing::debug!("the worker is gone: its next run reads the account's DMs");
+        }
+    });
+}
+
+/// A node's own number among `among`, by its address in Slack: the same at every start, and
+/// different between the nodes of a workspace as far as a hash tells them apart (FNV-1a).
+fn spread(address: &str, among: u64) -> u64 {
+    let hash = address
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    hash % among
+}
+
+/// The wait from `now_s`, a second since 1970, until the clock's minute is next `minute`. One that
+/// would come within ten minutes is the next hour's: the reading before it has just been done.
+fn until_minute(now_s: u64, minute: u64) -> Duration {
+    let wait = (minute * 60 + HOUR_S - now_s % HOUR_S) % HOUR_S;
+    Duration::from_secs(if wait < SWEEP_GAP_S {
+        wait + HOUR_S
+    } else {
+        wait
+    })
 }
 
 /// How long to wait before the same call is made again.
@@ -1039,9 +1224,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dm_the_node_knows_is_told_whose_it_is_with_no_call_to_slack() {
+        let Some(dms) = dms("dm-whose", Some("T0123")) else {
+            return;
+        };
+        // The token here is none of Slack's: each of these is told before Slack would be asked.
+        dms.store.dm("D1", "T0123/U1");
+        assert!(!dms.is_own("D1"));
+        assert_eq!(dms.whose("D1").await, Whose::Own, "the file keeps it");
+        assert!(dms.is_own("D1"), "and this instance knows it from then on");
+        dms.own_set().insert("D2".to_string());
+        assert_eq!(dms.whose("D2").await, Whose::Own, "Slack listed it");
+        dms.store.other("D8");
+        assert_eq!(dms.whose("D8").await, Whose::Other);
+        assert_eq!(dms.whose("D8").await, Whose::Other);
+        assert!(!dms.is_own("D8"));
+    }
+
+    #[tokio::test]
+    async fn a_dm_is_read_again_once_its_last_reading_is_ten_minutes_old() {
+        let Some(dms) = dms("dm-read-again", Some("T0123")) else {
+            return;
+        };
+        let read = Instant::now();
+        assert!(!dms.was_read("D1", read), "never read in this run");
+        dms.read_at("D1", read);
+        assert!(dms.was_read("D1", read));
+        assert!(dms.was_read("D1", read + Duration::from_secs(599)));
+        // Ten minutes on, a message of it that comes by the door has it read from its mark.
+        assert!(!dms.was_read("D1", read + READ_AGAIN_AFTER));
+        assert!(!dms.was_read("D2", read), "each DM has its own time");
+        // Read again, it is fresh from then.
+        dms.read_at("D1", read + READ_AGAIN_AFTER);
+        assert!(dms.was_read("D1", read + READ_AGAIN_AFTER + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_nodes_own_number_is_the_same_at_every_start_and_differs_between_nodes() {
+        // FNV-1a of each address, of sixty.
+        for (address, own) in [
+            ("T0123/U0AAA", 58),
+            ("T0123/U0BBB", 53),
+            ("T0123/U0CCC", 56),
+            ("T0123/U0DDD", 55),
+            ("T9999/U0AAA", 2),
+            ("", 17),
+        ] {
+            assert_eq!(spread(address, OWN_OF), own, "{address}");
+            assert_eq!(spread(address, OWN_OF), own, "the same when asked again");
+        }
+    }
+
+    #[test]
+    fn the_hourly_reading_waits_for_the_nodes_own_minute() {
+        // 2026-01-01T00:00:00Z, the top of an hour.
+        let top = 1_767_225_600;
+        let wait = |after_s: u64, minute: u64| until_minute(top + after_s, minute).as_secs();
+        assert_eq!(wait(0, 30), 30 * 60);
+        assert_eq!(
+            wait(31 * 60, 30),
+            59 * 60,
+            "past its minute: the next hour's"
+        );
+        assert_eq!(wait(30 * 60, 30), 3600, "at its minute: the next hour's");
+        // Its minute within ten minutes of now: the reading before it was just done.
+        assert_eq!(wait(29 * 60, 30), 60 + 3600);
+        assert_eq!(wait(20 * 60, 30), 600, "ten minutes away is far enough");
+        assert_eq!(wait(20 * 60 - 1, 30), 601);
+        // A minute at the top of the hour, across it.
+        assert_eq!(wait(59 * 60 + 59, 0), 1 + 3600);
+        assert_eq!(wait(50 * 60, 0), 600);
+        for minute in 0..OWN_OF {
+            let secs = wait(1234, minute);
+            assert!(
+                (SWEEP_GAP_S..SWEEP_GAP_S + HOUR_S).contains(&secs),
+                "{minute}"
+            );
+            assert_eq!((top + 1234 + secs) % HOUR_S, minute * 60, "{minute}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_dm_waits_once_in_the_agenda_at_its_earliest_time() {
         let mut agenda = Agenda::default();
-        assert!(!agenda.holds("D1"));
+        assert!(!agenda.holds("D1") && agenda.is_empty());
         agenda.add("D1", Duration::from_secs(300));
         agenda.add("D2", Duration::from_secs(600));
         agenda.add("D1", Duration::ZERO);

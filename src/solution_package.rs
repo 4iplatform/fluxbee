@@ -24,7 +24,7 @@
 //!   limits}`, which SY.deploy writes as the document of its door's ILK, the limits filled
 //!   (`capability_document`; docs/digital-executive-v1-layer-3.md §14, step 4);
 //! - a connection's `family` (`email`, ...), its `address` (the blank that holds it, or none when
-//!   its channel learns it once connected, as a Slack app's bot; an email's always), its
+//!   its channel learns it once connected, as an ED's Slack account; an email's always), its
 //!   `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its IO's
 //!   status says its connection's state, which SY.deploy waits for);
 //! - `nodes`: each with its role, its kind (`AI`, `IO` or `WF`), its middle name part, its
@@ -500,8 +500,8 @@ pub struct CredentialSpec {
 pub struct ConnectionSpec {
     pub family: String,
     /// The `$blank` path of the address: a blank's name, or a field of it
-    /// (`mailbox.address`). `None` when the channel learns it once connected, as a Slack app's bot
-    /// learns its own user: the order then holds no address, and identity keeps it one ED's when
+    /// (`mailbox.address`). `None` when the channel learns it once connected, as the node of an
+    /// ED's Slack account does: the order then holds no address, and identity keeps it one ED's when
     /// the IO registers it (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512). An email's is always
     /// named.
     pub address: Option<String>,
@@ -665,8 +665,8 @@ impl Package {
 
     /// The role of the node an address names (FINDINGS A-516): an executive's system mailbox's IO,
     /// or a connection's IO, its one node, when its order carries its address. `None` for every
-    /// other package, and for a connection whose channel learns its address once connected (a
-    /// Slack app), whose IO keeps the name its short id gives.
+    /// other package, and for a connection whose channel learns its address once connected (an
+    /// ED's Slack account), whose IO keeps the name its short id gives.
     pub fn addressed_role(&self) -> Option<&str> {
         if let Some(mailbox) = &self.mailbox {
             return Some(mailbox.node.as_str());
@@ -2562,8 +2562,8 @@ pub mod tests {
     /// generic connection's checks read it.
     pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/2.json");
 
-    /// An ED's own Slack app, as the .deb ships it (docs/io/io-slack-v1.md): a connection whose
-    /// channel learns its address once connected.
+    /// An ED as a member of a Slack workspace, as the .deb ships it (docs/io/io-slack-v1.md): a
+    /// connection whose channel learns its address once connected.
     pub const CHAT_SLACK: &str = include_str!("../packaging/solutions/chat-slack/2.json");
 
     pub fn plain_ed() -> ParsedPackage {

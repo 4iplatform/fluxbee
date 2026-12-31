@@ -5,12 +5,14 @@
 //! token with `auth.test`, which says who the account is in its workspace and which permissions
 //! the token holds, and refuses one short of the definition's. Slack calls the door on SY.edge,
 //! which hands every call to every node of the channel: the node takes the ones the app's signing
-//! secret signed (`sign`) and drops the rest without a word. A person's message in a DM with the
-//! account is taken (`dm`), and the ED's answer goes in that DM; any other event is set aside and
-//! counted in the status: channels and threads come with stage 6. The ED writes first in a DM the
-//! node opens, to a person by their address in Slack or, with none, to the member Slack answers
-//! for by their email (§10, `first`). An authorization revoked and an account deactivated say
-//! nothing by the door, so `auth.test` runs again every 15 minutes.
+//! secret signed (`sign`) and drops the rest without a word. A message in a DM of the account is
+//! taken (`dm`), a program's as anyone's, and the ED's answer goes in that DM; one in a DM of
+//! another account of the workspace is another node's, dropped and counted; any other event is
+//! set aside and counted in the status: channels and threads come with stage 6. What the door did
+//! not bring is read from the DMs themselves, at the node's start and each hour (`dm`). The ED
+//! writes first in a DM the node opens, to a person by their address in Slack or, with none, to
+//! the member Slack answers for by their email (§10, `first`). An authorization revoked and an
+//! account deactivated say nothing by the door, so `auth.test` runs again every 15 minutes.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -39,8 +41,6 @@ use crate::web::{self, Trouble, Web, Whoami};
 /// How often `auth.test` runs again: an authorization revoked and an account deactivated send
 /// nothing by the door, and the token then answers `token_revoked` or `account_inactive`.
 const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
-/// How often the node notes that it listens, for what it reads when it starts again.
-const BEAT_EVERY: Duration = Duration::from_secs(30);
 
 /// The names of the tasks a run of `listen` keeps beside the door's calls.
 const INTAKE: &str = "the worker that takes the messages";
@@ -66,7 +66,7 @@ struct State {
     workspace: Option<String>,
     /// The last `auth.test` that went well: the login's, then one every 15 minutes.
     checked_at: Option<Instant>,
-    /// Calls of Slack's set aside: whatever is no person's message in a DM with the account.
+    /// Calls of Slack's set aside: whatever is no message someone wrote in a DM.
     events: u64,
 }
 
@@ -83,7 +83,6 @@ enum Event {
     Checked(Login),
     /// One of the run's tasks ended.
     Ended(Result<&'static str, JoinError>),
-    Beat,
     Check,
 }
 
@@ -169,8 +168,7 @@ impl Channel for Slack {
         // channel and the channel's door is open.
         io.connection(Connection::Connected);
         tracing::info!(workspace = %me.team, "logged in to Slack as a member of its workspace");
-        self.dms.heard();
-        // Once in a run: what came while the node was not there is read.
+        // For the run's life: what the door did not bring is read, at its start and each hour.
         let (dms, shared) = (Arc::clone(&self.dms), Arc::clone(&run));
         tasks.spawn(async move {
             dms.sweep(shared).await;
@@ -178,8 +176,6 @@ impl Channel for Slack {
         });
         let mut checking: Pending<Login> = None;
         let start = tokio::time::Instant::now();
-        let mut beat = tokio::time::interval_at(start + BEAT_EVERY, BEAT_EVERY);
-        beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut check = tokio::time::interval_at(start + CHECK_EVERY, CHECK_EVERY);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -187,7 +183,6 @@ impl Channel for Slack {
                 call = io.request() => Event::Call(call),
                 checked = finish(&mut checking) => Event::Checked(checked),
                 Some(ended) = tasks.join_next() => Event::Ended(ended),
-                _ = beat.tick() => Event::Beat,
                 _ = check.tick() => Event::Check,
             };
             match event {
@@ -204,9 +199,8 @@ impl Channel for Slack {
                             "auth.test did not answer: the node goes on, and it is asked again later"),
                     }
                 }
-                // The reading of the DMs ends when each was asked for; the two others go on for
-                // as long as the run does, so one that ended failed: listen starts again.
-                Event::Ended(Ok(SWEEP)) => {}
+                // Each goes on for as long as the run does, so one that ended failed: listen
+                // starts again.
                 Event::Ended(ended) => {
                     let why = match ended {
                         Ok(task) => format!("{task} ended"),
@@ -215,7 +209,6 @@ impl Channel for Slack {
                     io.connection(Connection::Unreachable(why.clone()));
                     bail!(why);
                 }
-                Event::Beat => self.dms.heard(),
                 Event::Check => {
                     if checking.is_none() {
                         let web = self.web.clone();
@@ -261,8 +254,8 @@ impl Channel for Slack {
 impl Slack {
     /// A call of the door. One the app's signing secret did not sign is dropped without a word:
     /// every node of the channel gets every call, another workspace's app's too. Slack's is
-    /// counted as passed; a person's message in a DM with the account goes to the worker that
-    /// takes the messages, and anything else is set aside.
+    /// counted as passed; a message someone wrote in a DM goes to the worker that takes the
+    /// messages, which tells whose the DM is, and anything else is set aside.
     fn call(
         &self,
         io: &Listen,
@@ -307,8 +300,8 @@ fn door() -> DoorDeclaration {
     }
 }
 
-/// What a call of Slack's brings: a person's message in a DM with the account, or why it is none
-/// the node takes. `own_user` is the node's own account.
+/// What a call of Slack's brings: a message someone wrote in a DM, or why it is none the node
+/// takes. `own_user` is the node's own account.
 fn brings(body: &[u8], own_user: &str) -> Read {
     let Ok(body) = serde_json::from_slice::<Value>(body) else {
         return Read::Not("its body is no JSON");
@@ -509,6 +502,7 @@ mod tests {
         assert_eq!(status.problem, None, "its store opened in its directory");
         let status = status.data;
         assert_eq!(status["events_set_aside"], 0);
+        assert_eq!(status["events_of_other_accounts"], 0);
         assert_eq!(status["conversations"], 0);
         assert_eq!(status["read_again"], 0);
         assert!(status["checked_ms_ago"].is_null());

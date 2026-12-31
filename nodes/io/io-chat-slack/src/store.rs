@@ -1,13 +1,14 @@
 //! What the node must find again after a restart (docs/io/io-slack-v1.md §2 item 11, §9), in a
 //! SQLite file of its own directory, as io.email.imap keeps its index: each DM with its writer and
 //! its progress (its mark, and the messages owed or done beyond it), the messages the skeleton
-//! took, each with the window it went in and whether it still carries the `eyes` reaction, and up
-//! to when the node was listening. It goes with the node; a node made anew starts with none, and
-//! reads nothing older than its first connection. Two instances of the channel, the one a new
-//! credential starts and the one before, share it: a DM's progress is read, changed and kept in
-//! one step.
+//! took, each with the window it went in and whether it still carries the `eyes` reaction, the
+//! DMs it knows to be another account's of its workspace (§12.14: the channel's door brings every
+//! node every call), and up to when every DM of the account was read. It goes with the node; a
+//! node made anew starts with none, and reads nothing older than its first login. Two instances
+//! of the channel, the one a new credential starts and the one before, share it: a DM's progress
+//! is read, changed and kept in one step.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use crate::ts::Ts;
 /// The file, in the node's own directory.
 const FILE: &str = "slack.db";
 /// The shape of its tables. A file of another shape is emptied: no data is carried over.
-const SHAPE: i64 = 1;
+const SHAPE: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dms (
     channel TEXT PRIMARY KEY,
@@ -47,6 +48,9 @@ CREATE TABLE IF NOT EXISTS eyes (
     off     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (channel, ts)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS others (
+    channel TEXT PRIMARY KEY
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS node (
     name  TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -56,13 +60,14 @@ const DROP_ALL: &str = "
 DROP TABLE IF EXISTS dms;
 DROP TABLE IF EXISTS pending;
 DROP TABLE IF EXISTS eyes;
+DROP TABLE IF EXISTS others;
 DROP TABLE IF EXISTS node;
 ";
-/// The name, in `node`, of the time up to which the node was listening.
-const HEARD_UNTIL: &str = "heard_until";
+/// The name, in `node`, of the time up to which every DM of the account was read.
+const WHOLE_UNTIL: &str = "whole_until";
 
 /// The node's store. One that cannot be opened is said once, and the node goes on with what it has
-/// in memory: after a restart it reads nothing older than its connection.
+/// in memory: after a restart it reads nothing older than its login.
 pub struct Store {
     state: Mutex<State>,
 }
@@ -74,6 +79,8 @@ struct State {
     memory: HashMap<String, Progress>,
     /// Each writer's DM, as met by this instance: found here when the file cannot say.
     writers: HashMap<String, String>,
+    /// The DMs of other accounts this instance noted or read from the file.
+    others: HashSet<String>,
 }
 
 impl Store {
@@ -92,6 +99,7 @@ impl Store {
                 conn,
                 memory: HashMap::new(),
                 writers: HashMap::new(),
+                others: HashSet::new(),
             }),
         }
     }
@@ -132,6 +140,55 @@ impl Store {
                 params![channel, writer],
             )
         });
+    }
+
+    /// Whether the file keeps a DM: the node took a message of it or opened it, so it is the
+    /// account's.
+    pub fn holds(&self, channel: &str) -> bool {
+        self.read("a DM", |conn| {
+            conn.query_row(
+                "SELECT 1 FROM dms WHERE channel = ?1",
+                params![channel],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .flatten()
+        .is_some()
+    }
+
+    /// A DM of another account of the workspace: noted, so what the door brings of it is dropped
+    /// with no call to Slack.
+    pub fn other(&self, channel: &str) {
+        self.lock().others.insert(channel.to_string());
+        self.write("another account's DM", |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO others (channel) VALUES (?1)",
+                params![channel],
+            )
+        });
+    }
+
+    /// Whether a DM was noted as another account's, by this instance or one before it.
+    pub fn is_other(&self, channel: &str) -> bool {
+        if self.lock().others.contains(channel) {
+            return true;
+        }
+        let kept = self
+            .read("another account's DM", |conn| {
+                conn.query_row(
+                    "SELECT 1 FROM others WHERE channel = ?1",
+                    params![channel],
+                    |_| Ok(()),
+                )
+                .optional()
+            })
+            .flatten()
+            .is_some();
+        if kept {
+            self.lock().others.insert(channel.to_string());
+        }
+        kept
     }
 
     /// The DM of a writer, by their address in the channel.
@@ -182,12 +239,13 @@ impl Store {
         }
     }
 
-    /// Up to when the node was listening, as last written.
-    pub fn heard_until(&self) -> Option<Ts> {
-        self.read("up to when it listened", |conn| {
+    /// Up to when every DM of the account was read, as last written: when the node's last whole
+    /// reading of them began, and before the first one its first login.
+    pub fn whole_until(&self) -> Option<Ts> {
+        self.read("up to when its DMs were read", |conn| {
             conn.query_row(
                 "SELECT value FROM node WHERE name = ?1",
-                params![HEARD_UNTIL],
+                params![WHOLE_UNTIL],
                 |row| row.get::<_, String>(0),
             )
             .optional()
@@ -196,13 +254,13 @@ impl Store {
         .and_then(|value| Ts::read(&value))
     }
 
-    /// The node listens now.
-    pub fn heard(&self, now: &Ts) {
-        self.write("up to when it listened", |conn| {
+    /// Every DM of the account was read up to `at`.
+    pub fn whole(&self, at: &Ts) {
+        self.write("up to when its DMs were read", |conn| {
             conn.execute(
                 "INSERT INTO node (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-                params![HEARD_UNTIL, now.as_str()],
+                params![WHOLE_UNTIL, at.as_str()],
             )
         });
     }
@@ -508,20 +566,66 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn up_to_when_it_listened_is_kept() {
-        let dir = dir("heard");
+    fn up_to_when_its_dms_were_read_is_kept() {
+        let dir = dir("whole");
         let store = Store::open(&dir);
         assert_eq!(
-            store.heard_until(),
+            store.whole_until(),
             None,
-            "a node made anew listened to nothing"
+            "a node made anew read nothing yet"
         );
-        store.heard(&Ts::at_second(1_700_000_000));
-        store.heard(&Ts::at_second(1_700_000_030));
+        store.whole(&Ts::at_second(1_700_000_000));
+        store.whole(&Ts::at_second(1_700_003_600));
         assert_eq!(
-            Store::open(&dir).heard_until(),
-            Some(Ts::at_second(1_700_000_030))
+            Store::open(&dir).whole_until(),
+            Some(Ts::at_second(1_700_003_600))
         );
+    }
+
+    #[test]
+    fn a_dm_of_another_account_stays_noted_and_one_the_node_took_is_held() {
+        let dir = dir("others");
+        {
+            let store = Store::open(&dir);
+            assert!(!store.holds("D1") && !store.is_other("D1"));
+            store.dm("D1", "T1/U1");
+            store.know("D2");
+            store.other("D8");
+            store.other("D8");
+            assert!(store.holds("D1") && store.holds("D2"));
+            assert!(store.is_other("D8"));
+            assert!(!store.is_other("D1") && !store.holds("D8"));
+        }
+        // After a restart the file says both, and a DM never met is neither.
+        let store = Store::open(&dir);
+        assert!(store.holds("D1") && store.holds("D2"));
+        assert!(store.is_other("D8"));
+        assert!(!store.holds("D9") && !store.is_other("D9"));
+        assert_eq!(
+            store.count(),
+            2,
+            "another account's DM is none of the node's"
+        );
+    }
+
+    #[test]
+    fn a_file_of_another_shape_is_emptied() {
+        let dir = dir("shape");
+        {
+            let store = Store::open(&dir);
+            store.dm("D1", "T1/U1");
+            store.other("D8");
+            store.whole(&Ts::at_second(1_700_000_000));
+        }
+        // As the file of the node's account before: another shape's.
+        let conn = Connection::open(dir.join(FILE)).unwrap();
+        conn.pragma_update(None, "user_version", SHAPE - 1).unwrap();
+        drop(conn);
+        let store = Store::open(&dir);
+        assert!(store.available());
+        assert_eq!(store.count(), 0);
+        assert!(!store.is_other("D8"));
+        assert_eq!(store.whole_until(), None);
     }
 
     #[test]
@@ -599,10 +703,13 @@ pub(crate) mod tests {
         store.dm("D1", "T1/U1");
         store.progress("D1", |dm| dm.settle(&ts("1700000000.000100")));
         store.eyes("D1", &ts("1700000000.000100"));
-        assert_eq!(store.heard_until(), None);
+        store.other("D8");
+        assert_eq!(store.whole_until(), None);
+        assert!(!store.holds("D1"), "the file says nothing");
         assert!(!store.met("D1", &ts("1700000000.000100")));
         assert_eq!(store.count(), 0);
         // What it has in memory still serves this instance.
+        assert!(store.is_other("D8"));
         assert_eq!(store.channel_of("T1/U1").as_deref(), Some("D1"));
         assert_eq!(mark(&store, "D1"), Some(ts("1700000000.000100")));
     }

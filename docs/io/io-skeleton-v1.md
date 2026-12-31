@@ -136,9 +136,9 @@ pub trait Channel: Sized + Send + Sync + 'static {
     /// `dir` is the node's own directory (row 3).
     async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
     /// The node's own address in its channel (a room, a number, a mailbox) when the channel knows it
-    /// from its config. `None` when it learns it once connected, as a Slack app's bot learns its own
-    /// user: it tells it then with `Listen::address`. The node's channel in identity is named by its
-    /// ICH and holds no address (row 10).
+    /// from its config. `None` when it learns it once connected, as the node of an ED's Slack
+    /// account does: it tells it then with `Listen::address`. The node's channel in identity is
+    /// named by its ICH and holds no address (row 10).
     fn address(&self) -> Option<String>;
     /// What a person has to do for the channel to connect, while its credential is missing or
     /// refused (row 5): config fields only, no credential, no I/O. By default: nothing to ask.
@@ -774,7 +774,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
     - The login proves a mailbox on the server the order names, not that the address is the
       customer's own: a whole proof would be a code the system sends to it. Not built.
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
-    once connected, as a Slack app's bot does, when it tells it (`Listen::address`). Until it has
+    once connected, as the node of an ED's Slack account does, when it tells it
+    (`Listen::address`). Until it has
     one nothing is taken (`no_address`) and nothing is sent; the status reads `DEGRADED` with
     `no_address` (since the Slack IO's stage 1).
   - **The channel's id** (`ich_id`, `ich:<uuid>`) comes from the channel's type and the node's

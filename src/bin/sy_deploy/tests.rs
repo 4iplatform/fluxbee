@@ -2151,7 +2151,7 @@ async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_
     let _ = std::fs::remove_dir_all(store.root());
 }
 
-/// A chat connection whose channel learns its address once connected, as a Slack app's bot:
+/// A chat connection whose channel learns its address once connected, as an ED's Slack account:
 /// email-imap made into one (`chat-learned`), with no address.
 fn learned_value() -> Value {
     let mut value = email_imap_value();
