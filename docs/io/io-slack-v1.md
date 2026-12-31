@@ -1925,6 +1925,8 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    authorized again), written again in stage 5; package `chat-slack` 2 takes 1's place (title "Slack, as
    a member of the workspace", fields `user_token` and `signing_secret`, the node's role `member`); a
    connection package's `reports_connection` stays as it is (FINDINGS A-572).
+   Point 6, the gate (*"si, vamos con el gate con dos ED"*): two EDs with a Slack account each, a scripted
+   person, live with Slack. **Stage 4's design is whole: §12.14.**
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
@@ -1970,3 +1972,103 @@ bot user, the four `message.*` user events and Socket Mode. Two member accounts 
 **Not tried, said as it is:** whether an event both saw still comes once B is revoked (no line was written
 after it); group DMs (they need a third member); the same over HTTP through the edge's door instead of the socket (stage 4's
 gate); the app removed or its installer gone.
+
+### 12.14 Stage 4's design: the node as a member behind the shared door (agreed 2026-12-31, not built)
+
+Six points, each put with what was read in the code and OK'd by the operator (logbook 2026-12-31). It stands
+on the skeleton's part (`docs/io/io-skeleton-v1.md` row 11, `docs/edge-ingress-spec-v6.md` §18.12) and goes
+out with it in one release. Until that release §2 and the node's README describe what runs: an agent app
+for each ED, on Socket Mode.
+
+**The contract.** The channel is called in. Its door is declared in its code: the greeting Slack sends when
+the address is saved in the app (answered by the edge), the two headers a call is checked with
+(`x-slack-signature`, `x-slack-request-timestamp`), no token. The skeleton asks for the door; the node never
+holds its address.
+
+**1. Which events a node keeps.** Every node of the channel gets every call of every workspace's app.
+
+- A DM's message is the node's when the DM is its account's. The node knows its DMs from Slack's list; one it
+  never saw is asked of Slack once, with its own token; one that is another account's is remembered and
+  dropped with no call and no log line, counted in the status.
+- The envelope's authorization is not read: it names one of the accounts that see the event, and not a fixed
+  one (§12.13).
+- Its own posts are dropped by its account's user.
+- A program's message in its DM is delivered as anyone's: the two places that set a program aside go
+  (§12.5's rule: an IO never decides the flow). Slackbot's DM alone stays aside: Slack's own notices to the
+  account never reach the ED.
+- Everything else (channels, group DMs, edits, deletions) is set aside and counted until stage 6. The node
+  is not done before stage 6 (the operator's scope rule, §12.12).
+
+**2. The signature.** The node checks every call: both headers present, the timestamp within five minutes
+of the hive's clock, the HMAC-SHA256 of `v0:<timestamp>:<body>` with the app's signing secret equal to
+`v0=<hex>`, compared in constant time, over the body's exact bytes. A call that fails is dropped and counted,
+with no log line each: with two workspaces behind one door it is the common case. The status counts the calls
+that reached the node and those that passed, so "they come and none passes" shows a wrong secret or a clock
+off. The signing secret is the app's, one for a workspace; in this stage it is a second field of each ED's
+own vault entry, beside its token, loaded by hand. Its one home is stage 5's talk. It lives in SY.vault and
+nowhere else.
+
+**3. Catching up, with no socket.** A call can be lost past the edge with nobody told (FINDINGS A-571).
+
+- At each start the node sweeps as it does today (its account's DMs listed, each read from its mark), after
+  a wait at random, so the nodes of a workspace do not start together.
+- While it runs, an event of a DM whose last reading is older than ten minutes makes the node read that DM
+  from its mark: what was lost in a conversation that goes on comes in with the next message, in order.
+- A whole sweep every hour, each node at a minute of its own: it finds the lone message lost in a quiet DM,
+  which may wait up to an hour.
+- The cost is one history read for each DM each hour, against the app's one allowance in its workspace
+  (§12.9). At some 2,000 DMs it would be two thirds of it and the way would have to change (the edge
+  numbering a door's calls, A-571: not designed).
+
+**4. The credential and the login.**
+
+- The vault entry's two fields: `user_token` (the member's, `xoxp-`) and `signing_secret`. A missing field
+  is `waiting_credential`; a wrong shape is said in words before Slack is asked.
+- The login is `auth.test` as the member. It gives the workspace and the account, which is the node's
+  address (`<workspace>/<account>`) and the ED's own in identity. No socket and no app-level token.
+- At the login the node reads the token's permissions and refuses a token short of them, naming the missing
+  ones, before it tells its address. The list is the definition's own.
+- The check every 15 minutes stays: a revocation or a deactivated account sends nothing by the door.
+- A refused login waits for a new credential.
+- An ED that had a bot gets another address: its connection is removed and deployed again, nothing migrated.
+
+**5. What goes, the definition, the setup, the package.**
+
+- Out of the node: the socket's client and its connection loop, the call that opens it, the app-level token,
+  the libraries only the socket uses, the agent app's definition with its five steps, the reading of "the app
+  is gone" from events.
+- The definition is ONE app's for a workspace: a fixed name ("Digital Executives") and no ED's name; no bot
+  user, no agent view, no App Home; Socket Mode off; the 16 user scopes of §12.13, those of channels and
+  group DMs asked from the start so nobody authorizes twice when stage 6 comes; the four `message.*` user
+  events over HTTP; no Request URL in the node's text (whoever makes the app puts the address `cd_get`
+  shows) and no redirect URL (stage 5's).
+- The setup the status says while the credential is missing or refused: the definition and four steps, this
+  stage's way by hand. The app is made once in a workspace, with the connection's address as its events'
+  Request URL, and an app the workspace has is used as it is; the ED's own Slack account authorizes it and
+  its user token is given as `user_token`; the app's Signing Secret is given as `signing_secret`; a token
+  revoked or an account deactivated is authorized again. Stage 5 writes the steps again.
+- The package: `chat-slack` 2 takes 1's place (the title "Slack, as a member of the workspace", the fields
+  `user_token` and `signing_secret`, the node's role `member`).
+- A connection package's `reports_connection` stays as it is for now (FINDINGS A-572).
+- SY.deploy's check of a connection needs no change.
+
+**6. The gate, live with Slack.**
+
+- Two EDs of tenant pruebas with a Slack account each (Laura Gate on "Slack Test 2", Tania Acuerdo on
+  "Slack Test 3"); the person who writes is "Slack Test", scripted. The test app is switched by the
+  operator's hand from Socket Mode to the door's address, after the release is installed.
+- Proven live: the door asked at a node's start, its address in `cd_get`, Slack accepting it; a DM to each
+  ED (both nodes get the call and check it, one takes it, the other drops it); the ED as a member (Markdown,
+  the reaction, a file each way, a long message, writing first); a false signature and an old call; a token
+  short of permissions; a message written while the node is stopped; one hourly sweep seen to run, with its
+  cost; a revocation seen within 15 minutes; 20 throwaway nodes of a test channel asking for a door at once,
+  timed; each leg's time.
+- Proven in CI alone, with the clock injected: a DM read again past ten minutes, and a lost message taken by
+  it or by the hourly sweep. Nothing loses one call on purpose for a running node without disturbing 8.x
+  (closing a door changes its address).
+- Not in it: group DMs and channels (stage 6), the authorization by itself (stage 5), the app removed from
+  its workspace, Slack's own retries.
+
+**Not checked live yet, said as it is:** that Slack answers "no such conversation" to a member's token asked
+for a DM of another account (a read-only check before the node's code); a file uploaded as a member; Slack's
+verification of the door's address; events over HTTP through the door.
