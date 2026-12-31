@@ -43161,7 +43161,7 @@ mod tests {
         for (product, value) in [
             ("tls", "{cert, key}"),
             ("imap", "{password}"),
-            ("slack", "{bot_token, app_token}"),
+            ("slack", "{user_token, signing_secret}"),
         ] {
             assert!(notes.contains(product), "{product}");
             assert!(notes.contains(value), "{value}");
