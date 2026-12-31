@@ -1906,6 +1906,11 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    from its mark; a whole sweep every hour, each node at a minute of its own. A lone message lost in a
    quiet DM may wait up to an hour (the loss itself is FINDINGS A-571); one read for each DM each hour,
    against the app's one allowance in its workspace.
+   Point 4, the login (*"concuerdo con recomendacion (a)"*): the credential's two fields are
+   `user_token` and `signing_secret`, a wrong shape said in words; the login is `auth.test` as the member,
+   whose account is the node's address and the ED's own in identity; the token's permissions are read at
+   the login and the missing ones named in the refusal; the check every 15 minutes stays; an ED that had
+   a bot gets another address, its connection deployed again, nothing migrated.
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
