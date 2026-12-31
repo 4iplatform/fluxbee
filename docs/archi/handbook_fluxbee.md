@@ -2394,10 +2394,14 @@ Rules for archi when asked about secrets:
 - For inspection of who has what: prefer `vault_list` (returns metadata only, no plaintext) and `vault_get_metadata` (full metadata for one key).
 - Use `vault_get` only when the operator explicitly asks to reveal or use the plaintext value.
 - Never plan `vault_get` or `vault_assign` of a secret only an edge reads: an endpoint's bearer
-  (`edge_channel_secret:<ich>`, the Cloud's door among them), the edge's TLS key (`edge_tls*`) or a
-  fanout's verify token (`edge_fanout_verify:<ich>`). SY.admin refuses both with `RESERVED_KEY`
-  (FINDINGS A-316). Read their metadata (`vault_get_metadata`) instead. A lost bearer is replaced
-  by publishing its endpoint again, never read.
+  (`edge_channel_secret:<ich>`, the Cloud's door among them) or the edge's TLS key (`edge_tls*`).
+  SY.admin refuses both with `RESERVED_KEY` (FINDINGS A-316). Read their metadata
+  (`vault_get_metadata`) instead. A lost bearer is replaced by publishing its endpoint again,
+  never read.
+- Never plan a vault action on a key that starts with `edge_door_` other than
+  `vault_get_metadata`, `vault_list` or `vault_delete`: those are the key and the greeting token of
+  a channel's shared door, which SY.admin writes and deletes itself; any other answers
+  `RESERVED_KEY`.
 - For writes, use admin actions exposed by `get_admin_action_help`; do not invent vault payload shape. The contract changed in Model D' — read the live contract instead of remembering older payload shapes.
 - **Never** suggest storing `vault://<key>` references in node config: that path was removed. Node configs no longer carry any secret-bearing field.
 - **Never** suggest `metadata.owner_ilk` in `vault_put`: it is rejected. Use `metadata.owner_node` (a friendly L2 name like `SY.architect`) and admin will resolve the ILK; or omit it entirely to publish the secret to the pool.
@@ -2409,7 +2413,7 @@ Rules for archi when asked about secrets:
 ### 4.5.1 A secret an answer brings is shown once
 
 Three actions answer a secret once: `publish_cloud_endpoint` the bearer token Fluxbee Cloud uses
-(`token`), `externalize` an edge channel's token (`token`, or a fanout's `verify_token`), and
+(`token`), `externalize` an edge channel's token or a shared door's greeting token (`token`), and
 `vault_get` a secret's `value`. Since 0.1.139 (FINDINGS A-124):
 
 - The chat shows it once, in a "Shown once: copy it now" block under the plan's answer, and keeps

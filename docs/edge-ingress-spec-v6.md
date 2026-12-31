@@ -2,9 +2,9 @@
 
 **Status:** design-complete for alpha, grounded in code. Supersedes `edge-ingress-spec-v5.md`.
 
-**Agreed 2026-12-30, not built:** the shared door, one address for a channel's provider, handed to
-every node of that channel ([§18](#18-the-shared-door-agreed-2026-12-30-not-built)). It makes general
-the fan-out the code holds today.
+**The shared door (agreed 2026-12-30):** one address for a channel's provider, handed to every node
+of that channel ([§18](#18-the-shared-door)). It takes the place of the fan-out built in July.
+Its part in SY.edge and SY.admin is built (§18.11); the IO side is not yet.
 
 **What changed from v5 (the model was corrected against the code):**
 - The public URL **is an `ICH`** — the channel identity that already exists in `SY.identity`
@@ -57,7 +57,7 @@ the normal admin command plane, with **no inbound path into the mesh control pla
   never grows; new capabilities are absorbed by IO nodes.
 - *(2026-12-30) The fan-out built in July put one provider's words in the edge's code (Meta's
   greeting, Meta's signature header). The shared door (§18) takes them out: a provider's
-  particulars are data its IO node declares, and the edge reads them. Agreed, not built.*
+  particulars are data its IO node declares, and the edge reads them (built: §18.11).*
 - **I8 — Externalize is self-service by the owning IO node.** The node that owns a channel `ICH`
   requests its own exposure, directly to `SY.admin`, gated by `IO.`-prefix + `requester ==
   owner_l2_name`. One-to-one. A node can only externalize a channel it owns; it can never repoint
@@ -470,11 +470,13 @@ edge `config` subsystem (thread B) if not needed for the first proof.
 
 ---
 
-## 18. The shared door (agreed 2026-12-30, not built)
+## 18. The shared door
 
 Decided with the operator on 2026-12-30, in the talk on io.chat.slack
-([io-slack-v1](io/io-slack-v1.md) §12.10 and §12.11). Nothing of this section is built: the code
-today holds the July fan-out, described as it is in [SY.edge](nodes/sy-edge.md).
+([io-slack-v1](io/io-slack-v1.md) §12.10 and §12.11). §18.1 to §18.10 are the text as agreed.
+The part of SY.edge and SY.admin is built, and §18.11 says how, with what the build made exact.
+The IO side (§18.6) is not built: no IO node declares a door yet. The code as it is: the pages of
+[SY.edge](nodes/sy-edge.md) and [SY.admin](nodes/sy-admin.md).
 
 ### 18.1 What it is
 
@@ -652,10 +654,12 @@ Agreed in principle; its details are talked with the skeleton's part, before its
    a hop. A call of 60,054 bytes rode as a frame of 80,578 bytes, under the limit. The greeting
    was answered, a wrong token refused (403), and the closed door answered 404. Everything was
    removed (the row, its token, the receivers).
-2. **The edge and SY.admin, in tests:** Slack's shape and Meta's shape as cases; the greeting's
-   refusals; the headers handed in; a body at the cap. By arithmetic a 64 KiB body is 87,384
-   bytes in base64, under the router's frame limit of 128 KiB; a test says it with the whole
-   message.
+2. **The edge and SY.admin, in tests: DONE (§18.11).** Slack's shape and Meta's shape as cases;
+   the greeting's refusals; the headers handed in; a body at the cap. By arithmetic a 64 KiB
+   body is 87,384 bytes in base64, under the router's frame limit of 128 KiB; a test says it
+   with the whole message, and says that a byte more is refused at the door (413).
+   Then, before Slack: a gate on 8.x with throwaway receivers that answer a contract in Slack's
+   shape and in Meta's, Cloud's door still answering.
 3. **Live on 8.x with Slack,** with the Slack node's part: the door asked through Archi, the
    address given to the test app, Slack's greeting answered, an event reaching two nodes and kept
    by one.
@@ -676,3 +680,62 @@ Put to the operator with this section, and OK'd by them on 2026-12-30 (*"OK a to
 - a door's call carries no `meta.ich`;
 - the row is built from ONE running node, and the answer names it and its version;
 - the crossing tried first on the code as it is (§18.9, stage 1).
+
+### 18.11 As built: the part of SY.edge and SY.admin
+
+What the build made exact, beyond the text above. Each point is in the code and in its tests.
+
+**The row and the edge**
+
+- **The row names no pattern.** It names its channel, and the edge derives `IO.<channel>.*@*`
+  from it. A door's row has no owner.
+- **One door for a channel on an edge.** Opening a channel's door under a new key takes the place
+  of its old one. A door is closed by its channel's name (`EDGE_CLOSE_URL { channel }`).
+- **A greeting in the query is answered before the body is read.** A greeting in the body is
+  looked for among the body's top-level text fields.
+- **A call that is no greeting and no POST** is refused with 400 `NOT_A_GREETING`. A greeting
+  with a wrong, missing or unread token is 403; one with no value to give back, or one over
+  512 bytes, is 400 `BAD_GREETING`.
+- **A call handed inward** is one broadcast: the family as its type, the pattern as its target,
+  `meta.context` with the method, the path after the key, the query and the declared headers
+  that came, and the payload `{"raw_body_base64"}`. No `meta.ich`. The edge answers 200 with
+  an empty body, or 503 `DOOR_SEND_FAILED` when its router did not take the message.
+- **The edge's logs name a door by its channel** (`door:slack`), never by its key.
+- **A stored row of the July fan-out is dropped when the edge starts,** with a warning. Stored
+  data is not migrated: the operator asks for the door.
+- **The bounds** of what a contract may declare (§18.3) live in `fluxbee_sdk::shared_door`, one
+  text for the edge, SY.admin and the skeleton.
+
+**SY.admin**
+
+- **The ask** holds `channel` and `edge_node` and nothing else. `edge_node` is `SY.edge@<hive>`,
+  the hive in lower case.
+- **The node asked.** Of the channel's running nodes (`IO.<channel>.*`, any hive), SY.admin asks
+  at most three, in name order, and the first that answers decides: its contract is the row,
+  or the refusal. No node running: 409 `NO_NODE_RUNNING`. No door declared: 409
+  `NO_DOOR_DECLARED`. None answers: 504 `NO_NODE_ANSWERED`.
+- **The answer** names the node the row was built from. Its `runtime_version` stays null until
+  the skeleton says it in its `CONFIG_GET` answer (the skeleton's part).
+- **Two entries in SY.vault,** named by the channel and the edge's hive:
+  `edge_door_key:<channel>:<hive>` (SY.admin's) and `edge_door_token:<channel>:<hive>` (the
+  edge's). The admin API neither reads nor writes them: metadata, the list and the delete
+  alone. Cloud's relay refuses them as it refuses every infrastructure key.
+- **The greeting's token is shown only in the answer that minted it.** SY.admin cannot read it
+  back. Asking again keeps the token and says so (`token_kept`). A token that was lost: close
+  the door and ask for it again, which gives a new address and a new token.
+- **A token minted for a door the edge then refused** is deleted in the same call.
+- **Closing** asks the edge first. With the edge's yes, the key and the token are deleted. With
+  no answer or a refusal, nothing is deleted.
+- **The address** is in the operator's answer and in `list_externalized`. It is in no log, no
+  trace and no message.
+- **The family's default `user`** goes for a door alone: a node's own endpoint keeps it.
+
+**Owed**
+
+- **Through Archi.** The three channel actions (`externalize`, `unexternalize`,
+  `list_externalized`) are not in SY.admin's action catalog, so a plan of Archi's cannot run
+  them. The door is asked today at the motherbee's admin API (`POST /channels/externalize`,
+  `POST /channels/unexternalize`, `GET /channels/externalized`). Putting them in the catalog
+  gives Archi the operator's power over every channel's exposure: it is talked first, and is
+  built with the release that asks for the first real door.
+- **The IO side** (§18.6), with the skeleton's part.

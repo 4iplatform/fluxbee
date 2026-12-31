@@ -69,8 +69,8 @@ the secret cannot be read it starts AWAITING and re-reads on its own (see TLS be
    from `publications_path` (`load_public_registry`, which drops expired or invalid rows and
    converts a file that still holds capability keys, see State on disk), and the web hosts from
    `web_routes_path` (`WebRouteTable::load`).
-5. Fetches channel secrets from the vault for rows that carry only a `secret_ref` or
-   `verify_token_ref` (`resolve_secrets`). A channel whose secret the vault did not give (the
+5. Fetches channel secrets from the vault for rows that carry only a `secret_ref`, and a shared
+   door's greeting token by its `token_ref` (`resolve_secrets`). A channel whose secret the vault did not give (the
    vault not reachable yet, as when the ingress restarts before the motherbee answers) refuses
    every request, 401, until it resolves: the edge asks again every 30 s (FINDINGS A-353).
 6. If a public listener is configured (ingress role, or `SY_EDGE_HTTP_LISTEN`): resolves the TLS
@@ -184,7 +184,7 @@ The door's headers (`with_security_headers` in `Door::handle`; io-web-v2 §13.7,
   `Permissions-Policy` with every feature off (`PERMISSIONS_POLICY`: camera, microphone,
   geolocation, payment, USB and the rest, each `=()`), and
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (`OWN_CSP`). That covers
-  the `/e/` relay, the fanout `hub.challenge` echo, axum's own 404 and 400, `/healthz`, every
+  the `/e/` relay, a shared door's greeting, axum's own 404 and 400, `/healthz`, every
   `/public` answer, an unknown host's 404, a refused host's 400, and the proxy's own errors on a
   web host (its 502, 503, 429, 405, 400 and 408). A published artifact's `200`, `206` and `304`
   (`OwnContentPolicy`) are content, not Fluxbee's own pages: they keep the content policy the
@@ -211,18 +211,20 @@ The door's headers (`with_security_headers` in `Door::handle`; io-web-v2 §13.7,
 1. **Capacity.** One permit per request from a semaphore of `MAX_INFLIGHT` (default 1024). None
    free: `503 SERVICE_UNAVAILABLE`.
 2. **Lookup.** The `ich` must be in the endpoint table: else `404 NOT_FOUND`.
-3. **Fanout handshake.** For a fanout row, a `GET` with `hub.mode=subscribe` is answered here:
-   `200` with `hub.challenge` as text if `hub.verify_token` matches (constant-time), else `403`.
-4. **Methods.** If the row lists `methods`, any other method gets `405 METHOD_NOT_ALLOWED`.
+3. **A door's greeting in the query.** For a shared door whose greeting is read from the query
+   ([A shared door](#a-shared-door)), a call with the greeting's method whose query holds the
+   greeting's fields is answered here, before any body is read (`door_greeting_response`).
+4. **Methods.** If the row lists `methods`, any other method gets `405 METHOD_NOT_ALLOWED`. A
+   door's methods are its greeting's and `POST`, whatever its row says.
 5. **Auth.** See the next section. Failure: `401 UNAUTHORIZED`.
 6. **Body.** Read up to `HTTP_ENVELOPE_INLINE_LIMIT_BYTES` (64 KiB); larger:
    `413 BODY_TOO_LARGE`. A body that comes slower than the door's pace, or is not whole within
    `INLINE_BODY_TIMEOUT` (30 s; a chunked body that keeps just above the pace would otherwise hold
    an `/e/` slot for minutes): `408 BODY_TIMEOUT`, and the connection ends. A non-UTF-8 body is
    base64-encoded.
-7. **Fanout delivery.** For a fanout row the request is broadcast with `meta.target` set to the
-   row's `fanout_family` glob and payload `{raw_body_base64, signature}` (the
-   `x-hub-signature-256` header), and the caller gets `200` at once.
+7. **A door's call.** For a shared door: a greeting read from the body is answered here; a call
+   that is no greeting and no `POST` gets `400 NOT_A_GREETING`; any other call is handed inward
+   as one broadcast and the caller gets `200` at once ([A shared door](#a-shared-door)).
 8. **Forward.** Otherwise one unicast message to `owner_l2_name`:
    - `meta.msg_type` = the row's `inbound_family`, `meta.ich` = the channel,
      `meta.src_ilk` = the edge's own ILK;
@@ -277,8 +279,41 @@ Where the token comes from (`handle_externalize` in `src/bin/sy_admin.rs`): SY.a
 (`mint_entry_token`, two UUIDv4 in hex) unless the caller sent `secret`, stores it in SY.vault as
 `edge_channel_secret:<ich>` with `owner_node` = the edge, and sends the edge only the
 `secret_ref`. The edge reads the value back with its own ILK (`resolve_secrets`). The caller gets
-the token in the `externalize` reply (`token`). A fanout row is `public` at the door; its verify
-token is stored as `edge_fanout_verify:<ich>` and fetched the same way.
+the token in the `externalize` reply (`token`). A shared door is `public` at the door: each node
+behind it checks its provider's signature. Its greeting token, when its contract names one, is
+stored as `edge_door_token:<channel>:<edge hive>`, owned by the edge, and fetched the same way.
+
+### A shared door
+
+One public address a provider calls for a whole channel, handed to every IO node of that channel
+(design: [edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18; since 0.1.240 it takes the place
+of the fan-out row). Nothing in the edge names a provider: what a provider needs comes in the row,
+from the contract of the channel's node (`fluxbee_sdk::shared_door`).
+
+- **The row** (`SharedDoor`): `ich` is the address's unguessable key, no ICH of identity;
+  `owner_l2_name` is empty and `auth_mode` is `public`; `inbound_family` is the family of a call;
+  `shared_door` holds the `channel` (`slack` for the nodes named `IO.slack.*`), the `greeting`
+  (`method`, `in`: `query` or `body`, `when`: the fields that say "this is the greeting",
+  `give_back`: the field whose value is the answer, `token`: the field that carries the door's
+  token, when the provider sends one), the `headers` handed inward and the token's `token_ref`.
+  The pattern a call is handed to is derived, `IO.<channel>.*@*` (`SharedDoor::pattern`).
+- **One door per channel.** A door opened under a new key takes the place of its channel's old
+  one (`insert_row`). `EDGE_CLOSE_URL` takes `{ich}` or `{channel}`.
+- **The greeting** (`is_door_greeting`, `door_greeting_response`): a call with the greeting's
+  method whose fields (the query's, or the top-level strings of a JSON body,
+  `json_top_level_strings`) hold every `when` value. With a token declared, the call's token is
+  compared in constant time: wrong, missing, or not read from the vault yet, `403 FORBIDDEN`. Then
+  `200 text/plain` with the value of the `give_back` field; none, or one over 512 bytes
+  (`DOOR_GIVE_BACK_MAX_BYTES`): `400 BAD_GREETING`.
+- **A call** (`invoke`, step 7): one broadcast, `meta.target` the pattern, `meta.msg_type` the
+  row's `inbound_family`, `meta.context` `{method, path, query, headers}` where `headers` holds
+  only the headers the row names that came, payload `{raw_body_base64}`, the body's exact bytes.
+  It carries no `meta.ich`: the key is the secret part of the address. The caller gets `200` with
+  an empty body at once, or `503 DOOR_SEND_FAILED` when the router did not take the message. The
+  edge waits for no node and holds no secret of a provider's app.
+- **Logs** name a door `door:<channel>` (`row_label`), never its key.
+- **A stored row with no owner and no door** (a fan-out row of before 0.1.240) is dropped when
+  the table is read at boot (`rows_to_registry`).
 
 ### `/public/<key>`: published blobs
 
@@ -486,8 +521,8 @@ resolution.
 | Message | From | What happens |
 | --- | --- | --- |
 | `EDGE_OPEN_URL` | `SY.admin@motherbee` | Validate the row and upsert it by `ich`, persist the table, fetch its secret, reply `{status, ich, url}` (`apply_open_url`) |
-| `EDGE_CLOSE_URL` | `SY.admin@motherbee` | Remove the row (absent is `ok`, `closed: false`), persist (`apply_close_url`) |
-| `EDGE_LIST_URLS` | `SY.admin@motherbee` | Return the rows without secret values (`apply_list_urls`) |
+| `EDGE_CLOSE_URL` | `SY.admin@motherbee` | Remove the row named by `ich`, or a channel's shared door named by `channel` (absent is `ok`, `closed: false`), persist (`apply_close_url`) |
+| `EDGE_LIST_URLS` | `SY.admin@motherbee` | Return the rows without secret values, a door's with its `shared_door` (channel, pattern, headers, greeting method, whether it has a token) (`apply_list_urls`) |
 | `EDGE_PUBLISH_BLOB` | `SY.admin@motherbee` | Validate, wait for the file, add the public row (`apply_publish_blob`) |
 | `EDGE_UNPUBLISH_BLOB` | `SY.admin@motherbee` | Remove the public row by `publication_id` (`apply_unpublish_blob`) |
 | `EDGE_TLS_STATUS` | `SY.admin@motherbee` | What the listener serves: mode, state, the leaf (`tls_status_answer`; shape in the TLS section) |
@@ -512,12 +547,15 @@ SY.vault's broadcast out of the DMZ (A-78, [SY.vault](sy-vault.md)).
 Row checks on open (`validate_endpoint_row_for_open`): `ich` not empty; `inbound_family` not
 empty and not `system`; a unicast row's `owner_l2_name` must be a fully-qualified `IO.*` node or
 SY.cloud, Fluxbee Cloud's door, and no other SY node (`is_row_owner`), and, for `shared-secret`, it
-needs a `secret` or `secret_ref`; a fanout row needs an `IO.*` glob with `@` and a `verify_token`
-or `verify_token_ref`.
+needs a `secret` or `secret_ref`; a shared door has no owner and `auth_mode` `public`, a channel
+name, a greeting and headers within the SDK's bounds (`fluxbee_sdk::shared_door`: at most 4 `when`
+fields and 8 headers, names of at most 64 characters, never `authorization`, `cookie` or `host`)
+and, when its greeting names a token, a `token` or a `token_ref` (`validate_shared_door`).
 
 Who may open what is decided in SY.admin before the edge is asked: an `IO.*` node only for a
 channel it owns (`authorize_channel_command`), the operator for any channel (SY.cloud's door with
-`publish_cloud_endpoint`), and fanout rows only by the operator. See [SY.admin](sy-admin.md).
+`publish_cloud_endpoint`), and a channel's shared door only by the operator. See
+[SY.admin](sy-admin.md).
 
 ## Web hosts
 
@@ -774,7 +812,7 @@ is answered as `restart_required` and not applied. `CONFIG_GET` returns the curr
 ## State on disk
 
 - `endpoints_path`: the channel table, rewritten after each open or close through a `.json.tmp`
-  file and a rename (`persist_registry`). It keeps `secret_ref` and `verify_token_ref`, never the
+  file and a rename (`persist_registry`). It keeps `secret_ref` and a door's `token_ref`, never the
   secret values (`registry_to_persisted_rows`). Read at boot so the edge starts with its routes.
 - `publications_path`: the public artifact table, written to a `.json.tmp` with mode 0640,
   synced, then renamed (`persist_public_registry`, `write_state_file`). Each row holds

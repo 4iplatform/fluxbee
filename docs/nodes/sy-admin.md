@@ -391,11 +391,27 @@ Other checks:
   `node_control_config_get`/`node_control_config_set` on `SY.admin@motherbee`, which reads and
   sets the executor catalog. Over the mesh only Archi asks for those two and for
   `send_node_message`.
-- Fanout `externalize` (with `fanout_family`) is operator-only (`handle_externalize`).
+- **A channel's shared door** (`externalize {channel, edge_node}`, `unexternalize {channel,
+  edge_node}`; `src/bin/sy_admin/doors.rs`, [edge-ingress-spec-v6](../edge-ingress-spec-v6.md)
+  §18.4) is the operator's alone: a node that asks gets `403 UNAUTHORIZED`. It takes those two
+  fields and no other. SY.admin finds the channel's running nodes in the inventory (`IO.<channel>.*`,
+  `active`), reads the contract of the first that answers `CONFIG_GET` (at most three asked) and
+  the door it declares (`fluxbee_sdk::shared_door::declared_in`), reads or mints the door's key
+  (`edge_door_key:<channel>:<edge hive>`, its own vault entry, so a door asked for again keeps its
+  address, an edge reinstalled included), mints the greeting token when the contract names one and
+  the door has none (`edge_door_token:<channel>:<edge hive>`, the edge's entry), builds the row
+  and opens it (`EDGE_OPEN_URL`). It answers `url` (`/e/<key>`) and `public_url`, the `family`,
+  `pattern`, `headers` and `greeting`, `built_from` (the node and the version it says it runs)
+  and `token`: the greeting token when it was minted in this call, shown once, else `null` with
+  `token_kept` true. A lost token is replaced by closing the door and asking for it again (a new
+  address). Refusals: `409 NO_NODE_RUNNING`, `409 NO_DOOR_DECLARED`, `504 NO_NODE_ANSWERED`,
+  `503 INVENTORY_UNAVAILABLE` or `VAULT_UNAVAILABLE`, `502 EDGE_REFUSED` or `EDGE_UNREACHABLE`
+  (a token minted for an open the edge did not take is deleted). Closing asks the edge to close
+  the door by its channel, then deletes both vault entries; an edge that does not answer keeps
+  them. No log line holds the key or the token.
 - **The secrets only their node reads are never read back** (FINDINGS A-316, since 0.1.139): an
   externalized endpoint's bearer (`edge_channel_secret:<ich>`, the Cloud's door among them), the
-  edge's TLS key (`edge_tls*`) and a fanout's verify token (`edge_fanout_verify:<ich>`), each owned
-  by its edge, and SY.web's key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
+  edge's TLS key (`edge_tls*`), each owned by its edge, and SY.web's key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
   owned by SY.web's system ILK; [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.6), which
   signs its links and sessions. `vault_get` and `vault_assign` of one answer `403 RESERVED_KEY` before anything
   reaches SY.vault (`refuse_node_secret_read_back`, `NODE_ONLY_VAULT_KEY_PREFIXES`), whoever asks:
@@ -441,7 +457,7 @@ it:
 - `delete_ilk` and `restore_ilk` must carry `ilk_type: "human"`.
 - `vault_put` may not set `metadata.ilk`, `owner_ilk` or `owner_l2`; `owner_node` must be an
   `IO.*` node; `vault_put`, `vault_assign` and `vault_delete` may not touch the reserved keys
-  (`edge_channel_secret:`, `edge_tls`, `ssh:`, `edge_fanout_verify:`, `acme_account`,
+  (`edge_channel_secret:`, `edge_tls`, `ssh:`, `edge_door_`, `acme_account`,
   `web_exposure_key:` since 0.1.145; `is_cloud_reserved_vault_key`, over the SDK's
   `CLOUD_RESERVED_VAULT_KEY_PREFIXES`).
 - `run_node`, `start_node`, `kill_node` and `get_node_status` act only on `IO.*` nodes;
@@ -1846,7 +1862,7 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
      again may pass), and of an installation update its `id`, `state`, `held`,
      `stale_target` and `superseded_by`, never its hives: Archi reads an update whose answer was
      cut again; `executor_result_essentials`), and a step that answers a secret its secret whole,
-     its `token`, `verify_token` or vault-shaped `value` (`executor_answer_secrets`, since 0.1.139's
+     its `token` or vault-shaped `value` (`executor_answer_secrets`, since 0.1.139's
      integration review: the operator gets it in this answer only, and Archi shows it once). Its
      run id, time and summary line go. If the answer still does not fit, each step keeps only its
      last event (`collapse_executor_events`).

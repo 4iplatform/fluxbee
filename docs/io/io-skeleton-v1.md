@@ -810,13 +810,16 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 
 - **The family:** the contract names its message family, `io.<name>.inbound.v1`. SY.edge sends each
   call to the node as a message of that family, on the requests lane, and `listen` takes it.
-- **A shared webhook (fan-out):** the operator creates the row through SY.admin's `externalize`,
-  naming this family. The edge answers the HTTP call itself.
-  *Agreed 2026-12-30, not built:* the fan-out becomes the edge's shared door
-  ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18). The contract also declares the door's
-  data (the provider's greeting and the headers handed in), the call gives its channel the body's
-  exact bytes and those headers, and a node called in says `connected` once its login passed and
-  identity holds its channel. Its details are talked before its code.
+- **A shared door (one address for every node of a channel):** the operator asks SY.admin for
+  the channel's door (`externalize { channel, edge_node }`), and SY.admin builds the row from a
+  running node's contract. The edge answers the provider's greeting itself.
+  *Agreed 2026-12-30:* the fan-out became the edge's shared door
+  ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): the edge's and SY.admin's part is
+  built (§18.11), the skeleton's is not. The contract also declares the door's data (the
+  provider's greeting and the headers handed in, with the types of `fluxbee_sdk::shared_door`),
+  the call gives its channel the body's exact bytes and those headers, and a node called in says
+  `connected` once its login passed and identity holds its channel. Its details are talked
+  before its code.
 - **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and keeps
   it published. `request.reply(body)` answers the call with HTTP 200 and that body; a node cannot
   choose the status. It is built with the first node that needs it.

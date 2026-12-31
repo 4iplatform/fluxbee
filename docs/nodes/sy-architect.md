@@ -467,7 +467,7 @@ that answered ok with versions left read as a full success.
 
 Since 0.1.139 (FINDINGS A-124, the operator's call of 2026-11-12: show it once, keep it masked).
 `publish_cloud_endpoint` answers the Cloud's bearer once (its `token`), `externalize` an edge
-channel's (`token`, or a fanout's `verify_token`) and `vault_get` a secret's `value`. Through Archi
+channel's or a shared door's (`token`) and `vault_get` a secret's `value`. Through Archi
 such an answer comes back in a step's `result_preview` (`src/bin/sy_architect/shown_once.rs`):
 
 - **The chat gets it once.** The answer the chat gets (`handle_chat_message`, `POST

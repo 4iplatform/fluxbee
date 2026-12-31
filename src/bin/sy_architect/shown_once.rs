@@ -2,7 +2,7 @@
 //! of 2026-11-12: *"Mostrar una vez, no guardar"*).
 //!
 //! `publish_cloud_endpoint` answers the Cloud's bearer once (its `token`), `externalize` an edge
-//! channel's (`token`, or a fanout's `verify_token`) and `vault_get` a secret's `value`. Through
+//! channel's or a shared door's (`token`) and `vault_get` a secret's `value`. Through
 //! Archi such an answer comes back in a step's `result_preview` (every plan runs in SY.admin's
 //! executor), and Archi kept each chat answer whole in its `messages` table, and a pipeline run's
 //! report in its `pipeline_runs` table: the token stayed in Archi's history, in every snapshot of

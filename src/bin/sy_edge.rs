@@ -2018,6 +2018,13 @@ fn rows_to_registry(rows: Vec<EndpointRow>) -> HashMap<String, EndpointEntry> {
     let mut registry = HashMap::with_capacity(rows.len());
     for row in rows {
         let (ich, entry) = row_to_entry(row);
+        // A row with no owner and no door hands a call to nobody: a fan-out row stored before the
+        // shared door (docs/edge-ingress-spec-v6.md §18), which is not converted. It is dropped,
+        // and gone from the file at the next write: the channel's door is asked for again.
+        if entry.owner_l2_name.is_empty() && entry.shared_door.is_none() {
+            tracing::warn!(ich = %ich, "sy-edge dropped a stored row with no owner and no door (a fan-out row of before the shared door): ask for its channel's door again");
+            continue;
+        }
         registry.insert(ich, entry);
     }
     registry
@@ -7081,6 +7088,35 @@ mod tests {
         assert!(validate_endpoint_row_for_open(&back[0]).is_ok());
     }
 
+    /// A fan-out row stored before the shared door has no owner and no door: it is dropped when
+    /// the table is read, and the rows beside it stay.
+    #[test]
+    fn a_stored_fan_out_row_of_before_the_door_is_dropped() {
+        let stored = json!({ "endpoints": [
+            {
+                "ich": "wapp-webhook",
+                "owner_l2_name": "",
+                "inbound_family": "io.wapp.inbound.v1",
+                "auth_mode": "public",
+                "fanout_family": "IO.wapp.*@worker1",
+                "verify_token_ref": "edge_fanout_verify:wapp-webhook",
+                "methods": ["GET", "POST"],
+            },
+            {
+                "ich": "ich:one-owner",
+                "owner_l2_name": "IO.api.sales@worker1",
+                "inbound_family": "user",
+                "auth_mode": "public",
+            },
+            meta_door_row("door-key"),
+        ]});
+        let file: EndpointsFile = serde_json::from_value(stored).expect("the stored table");
+        let registry = rows_to_registry(file.endpoints);
+        let mut kept: Vec<&str> = registry.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, vec!["door-key", "ich:one-owner"]);
+    }
+
     #[test]
     fn a_greeting_in_a_body_is_read_from_its_top_level_strings() {
         let fields = json_top_level_strings(
@@ -10162,6 +10198,63 @@ mod tests {
                 .await
                 .is_none(),
             "one call, one broadcast"
+        );
+    }
+
+    /// §18.9: a call whose body is the whole inline cap rides inward in one frame, and a byte more
+    /// is refused at the door with nothing handed on.
+    #[tokio::test]
+    async fn a_door_s_call_at_the_body_cap_fits_one_frame() {
+        let (dispatcher, mut router) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "SY.edge@ingress1",
+            build_sy_edge_rpc_profile().expect("profile"),
+        );
+        let state = door_state(&dispatcher, std::env::temp_dir(), Duration::from_secs(5));
+        open_test_door(&state, slack_door_row("ich:slack"), None);
+        let door = real_door(&state);
+
+        let head = "{\"type\":\"event_callback\",\"pad\":\"";
+        let tail = "\"}";
+        let whole =
+            |size: usize| format!("{head}{}{tail}", "x".repeat(size - head.len() - tail.len()));
+
+        let body = whole(HTTP_ENVELOPE_INLINE_LIMIT_BYTES);
+        assert_eq!(body.len(), HTTP_ENVELOPE_INLINE_LIMIT_BYTES);
+        let answer = exchange(
+            &door,
+            &door_post(
+                "/e/ich:slack",
+                "x-slack-signature: v0=abc\r\nx-slack-request-timestamp: 1767052800\r\n",
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, 200);
+        let handed = router
+            .next_outgoing_within(Duration::from_secs(5))
+            .await
+            .expect("the call reaches the mesh");
+        assert_eq!(
+            handed.payload,
+            json!({ "raw_body_base64": base64_encode(body.as_bytes()) })
+        );
+        // What a router adds to a broadcast on its way to a local node is far under a kibibyte.
+        let frame = serde_json::to_vec(&handed).expect("frame");
+        assert!(
+            frame.len() + 1024 <= fluxbee_sdk::socket::connection::MAX_FRAME_SIZE,
+            "{} bytes",
+            frame.len()
+        );
+
+        let over = whole(HTTP_ENVELOPE_INLINE_LIMIT_BYTES + 1);
+        let refused = exchange(&door, &door_post("/e/ich:slack", "", &over)).await;
+        assert_eq!(refused.status, 413);
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(50))
+                .await
+                .is_none(),
+            "a body over the cap is handed to nobody"
         );
     }
 

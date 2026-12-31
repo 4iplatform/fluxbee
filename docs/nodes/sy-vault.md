@@ -291,20 +291,28 @@ is measured serialized against the frame less the router's 1 KiB reserve (`max`)
 ### Reserved keys
 
 `CLOUD_RESERVED_VAULT_KEY_PREFIXES` in `crates/fluxbee_sdk/src/vault.rs`: `edge_channel_secret:`,
-`edge_tls`, `ssh:`, `edge_fanout_verify:`, `acme_account`, `web_exposure_key:` (prefix match,
+`edge_tls`, `ssh:`, `edge_door_`, `acme_account`, `web_exposure_key:` (prefix match,
 case-insensitive, `is_cloud_reserved_vault_key`). These are not vault rules: SY.vault checks none
 of them. SY.admin enforces them in its admin API (`src/bin/sy_admin.rs`):
 
 - The SY.cloud relay may not put, assign or delete any of these keys
-  (`enforce_cloud_relay_content`). SY.admin itself stores `edge_channel_secret:<ich>` and the
-  fanout verify token, owned by the edge node.
+  (`enforce_cloud_relay_content`). SY.admin itself stores `edge_channel_secret:<ich>`, owned by
+  the edge node, and a shared door's two entries.
+- `edge_door_key:<channel>:<edge hive>` and `edge_door_token:<channel>:<edge hive>` are a channel's
+  shared door ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): its key, owned by SY.admin,
+  and its greeting token, owned by the edge. They are named by the channel and never by the key,
+  since VAULT_SECRET_CHANGED names a key to every node (FINDINGS A-567). `externalize` writes
+  them and `unexternalize` deletes them; no admin-API caller, the operator included, may read the
+  value of one, put, assign, rotate or roll one back: `403 RESERVED_KEY` before anything reaches
+  SY.vault (`doors::refuse_door_secret_access`). Their metadata stays readable, and the operator
+  still deletes one a removed edge left behind.
 - `acme_account*` holds SY.admin's ACME accounts, owned by SY.admin, one per directory URL:
   `acme_account:<16 hex of SHA-256(directory_url)>`
   ([acme-edge-certificates-v1.md](../acme-edge-certificates-v1.md) §3). No admin-API caller, the
   operator included, may put, rotate, roll back, delete, assign or read the value of one: each is
   refused with `403 RESERVED_KEY` before anything reaches SY.vault. Only SY.admin's own ACME client
   writes and reads them.
-- `edge_channel_secret:*`, `edge_tls*` and `edge_fanout_verify:*` are each owned by an edge, which
+- `edge_channel_secret:*` and `edge_tls*` are each owned by an edge, which
   alone reads them. No admin-API caller, the operator included, reads the value of one
   (`vault_get`) or assigns one to a node (`vault_assign`): each is refused with
   `403 RESERVED_KEY` before anything reaches SY.vault (`refuse_node_secret_read_back`, FINDINGS
