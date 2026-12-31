@@ -8111,6 +8111,20 @@ fn ai_engine_error_payload(err: &AiEngineError) -> Value {
     }
 }
 
+/// A direct sender gets one neutral text. Keep the reason in the operator log
+/// and the programmatic answer, away from the tenant's external correspondents.
+const AI_ACCESS_TEXT: &str =
+    "This assistant is temporarily unavailable. Please contact the administrator.";
+
+fn usage_error_code(err: &fluxbee_ai_sdk::errors::AiSdkError) -> Option<&'static str> {
+    use fluxbee_ai_sdk::errors::AiSdkError;
+    match err {
+        AiSdkError::UsageLimitReached => Some("usage_limit_reached"),
+        AiSdkError::UsageUnavailable => Some("usage_unavailable"),
+        _ => None,
+    }
+}
+
 /// The reply to a message whose AI run failed, and which one it is, for the log (FINDINGS A-184).
 /// When the provider gave no answer (`is_provider_failure`), a message with no contract gets
 /// `PROVIDER_FAILURE_TEXT` as the agent's text, so it reaches the person on any path a text answer
@@ -8123,6 +8137,13 @@ fn ai_chat_failure_reply(
     contract: Option<&MessageContract>,
     tool_ran: bool,
 ) -> (Value, &'static str) {
+    if contract.is_none() {
+        if let Some(code) = usage_error_code(err) {
+            if let Ok(payload) = build_text_response(AI_ACCESS_TEXT) {
+                return (payload, code);
+            }
+        }
+    }
     if err.is_provider_failure() && contract.is_none() {
         match build_text_response(PROVIDER_FAILURE_TEXT) {
             Ok(payload) => return (payload, "provider_failure_text"),
@@ -8155,6 +8176,12 @@ fn ai_chat_failure_payload(err: &fluxbee_ai_sdk::errors::AiSdkError, tool_ran: b
 }
 
 fn ai_runtime_error_payload(err: &fluxbee_ai_sdk::errors::AiSdkError) -> Value {
+    if let Some(code) = usage_error_code(err) {
+        return json!({
+            "type":"error", "code":code, "message":err.to_string(),
+            "reply":AI_ACCESS_TEXT, "retryable":false
+        });
+    }
     let mut payload = match err {
         fluxbee_ai_sdk::errors::AiSdkError::Http(http_err)
             if http_err.is_timeout() || http_err.is_connect() =>
@@ -9414,6 +9441,27 @@ mod tests {
     /// - a response envelope's sender gets the error payload with that `reply` too.
     ///
     /// A failure that is not the provider's is the error payload, with no `reply`.
+    #[test]
+    fn spending_refusals_are_not_retried_or_explained_to_a_contact() {
+        use fluxbee_ai_sdk::errors::AiSdkError;
+        for (err, code) in [
+            (AiSdkError::UsageLimitReached, "usage_limit_reached"),
+            (AiSdkError::UsageUnavailable, "usage_unavailable"),
+        ] {
+            let (text, reason) = ai_chat_failure_reply(&err, None, false);
+            assert_eq!(reason, code);
+            assert_eq!(text["type"], "text");
+            assert_eq!(text["content"], AI_ACCESS_TEXT);
+            for tool_ran in [false, true] {
+                let (reply, _) = ai_chat_failure_reply(&err, Some(&sales_contract()), tool_ran);
+                assert_eq!(reply["type"], "error");
+                assert_eq!(reply["code"], code);
+                assert_eq!(reply["retryable"], false);
+                assert_eq!(reply["reply"], AI_ACCESS_TEXT);
+            }
+        }
+    }
+
     #[test]
     fn a_provider_failure_reaches_the_person_as_the_fixed_text() {
         let failures = [

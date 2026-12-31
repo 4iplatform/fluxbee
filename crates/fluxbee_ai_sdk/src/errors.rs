@@ -20,6 +20,12 @@ pub enum AiSdkError {
     Http(#[from] reqwest::Error),
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// Storage has stopped this tenant. No provider was contacted for this attempt.
+    #[error("AI usage limit reached")]
+    UsageLimitReached,
+    /// Identity could not confirm a current decision from Storage.
+    #[error("AI access could not be verified")]
+    UsageUnavailable,
     /// The provider answered the call with an error status, after its retries (FINDINGS A-184).
     #[error("{0}")]
     Provider(ProviderError),
@@ -204,6 +210,8 @@ impl AiSdkError {
             AiSdkError::Payload(_) => false,
             AiSdkError::Json(_) => false,
             AiSdkError::Protocol(_) => false,
+            // A previous tool in the same turn may already have run.
+            AiSdkError::UsageLimitReached | AiSdkError::UsageUnavailable => false,
             // The SDK already asked again whatever status warrants it.
             AiSdkError::Provider(_) => false,
             AiSdkError::Refused { .. } => false,

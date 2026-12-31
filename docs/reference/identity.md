@@ -885,6 +885,10 @@ get secrets and start (§3.4). LLM usage is recorded per tenant (`llm_usage`, `d
 - `settings.max_ilks` is copied into the SHM tenant entry (`tenant_entry_from_record`). Nothing in
   SY.identity enforces it.
 
+A-569 (pending release) adds a transient [AI permission](../tenant-ai-credit-v1.md#4-publishing-access)
+from Storage. A tenant's status and editable settings are independent of this permission.
+The primary and its replicas publish it through the tenant flags and header of the local SHM.
+
 ### 3.3 The root tenant
 
 - Fixed id `tnt:00000000-0000-0000-0000-000000000001`, name `fluxbee`

@@ -395,7 +395,7 @@ impl OpenAiResponsesClient {
     async fn send(&self, body: &Value, model: &str, kind: UsageKind) -> Result<Value> {
         let auth = format!("Bearer {}", self.api_key);
         for attempt in 0..PROVIDER_MAX_ATTEMPTS {
-            let mut call = self.account.begin(AiProvider::OpenAi, model, kind);
+            let mut call = self.account.begin(AiProvider::OpenAi, model, kind)?;
             let response = match self
                 .http
                 .post(&self.base_url)
@@ -1239,7 +1239,7 @@ impl AnthropicMessagesClient {
             .unwrap_or_default()
             .to_string();
         for attempt in 0..PROVIDER_MAX_ATTEMPTS {
-            let mut call = self.account.begin(AiProvider::Anthropic, &model, kind);
+            let mut call = self.account.begin(AiProvider::Anthropic, &model, kind)?;
             let response = match self
                 .http
                 .post(&self.base_url)
@@ -2346,7 +2346,10 @@ mod tests {
     }
 
     fn test_account() -> AiAccount {
-        AiAccount::root(crate::usage::UsageRecorder::disabled(), "SY.test@motherbee")
+        AiAccount::root(
+            crate::usage::UsageRecorder::disabled(),
+            "SY.admin@motherbee",
+        )
     }
 
     fn spawn_single_response_server(
@@ -2926,6 +2929,44 @@ mod tests {
             .expect("generate should succeed");
         assert_eq!(response.content, "{\"tags\":[\"billing\"]}");
         handle.join().expect("server thread");
+    }
+
+    #[tokio::test]
+    async fn both_providers_stop_before_http_and_leave_no_abandoned_record() {
+        use fluxbee_sdk::usage_limit::AiAccess;
+        for access in [AiAccess::Blocked, AiAccess::Unavailable] {
+            let (mut recorder, mut records) = crate::usage::UsageRecorder::for_test();
+            recorder.access_for_test = Some(access);
+            let account = AiAccount::charge(
+                recorder,
+                "AI.sales@worker1",
+                Some("tnt:example".into()),
+                fluxbee_sdk::TenantSource::Node,
+            );
+            // An invalid URL makes attempting HTTP fail with a different error.
+            let openai =
+                OpenAiResponsesClient::new("unused", account.clone()).with_base_url("invalid");
+            let anthropic =
+                AnthropicMessagesClient::new("unused", account).with_base_url("invalid");
+            for result in [
+                openai
+                    .send(&json!({}), "model", UsageKind::FunctionTurn)
+                    .await,
+                anthropic
+                    .send(&json!({"model":"model"}), UsageKind::Generate)
+                    .await,
+            ] {
+                let err = result.unwrap_err();
+                assert!(!err.is_recoverable());
+                assert!(!err.is_provider_failure());
+                assert!(matches!(
+                    (access, err),
+                    (AiAccess::Blocked, AiSdkError::UsageLimitReached)
+                        | (AiAccess::Unavailable, AiSdkError::UsageUnavailable)
+                ));
+            }
+            assert!(records.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

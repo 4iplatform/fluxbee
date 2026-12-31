@@ -324,6 +324,11 @@ file since ([cognition-hands-v1](../cognition-hands-v1.md) §11; `docs/reference
 
 ### 6.3 `llm_usage`: LLM usage (0.1.79)
 
+**A-569, pending release.** The historical attribution below remains intact. The separate
+[tenant credit](../tenant-ai-credit-v1.md) debits only non-system calls while limited.
+Storage adds `usage_limits`, `usage_limit_operations` and `usage_access_revision`. The
+ledger and its statement-level guarantees are described in the design's §3.
+
 One row per call to a model (`USAGE_SCHEMA_SQL`). The AI SDK produces them
 (`crates/fluxbee_ai_sdk/src/usage.rs`, one for each 2xx response, and `abandoned` if the call was
 cut off before), and the nodes send them through `storage.usage`.

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::SecondsFormat;
+use fluxbee_sdk::identity::{find_ilk_by_id_from_hive_id, tenant_ai_access_in_hive_id};
 use fluxbee_sdk::stream::SUBJECT_STORAGE_USAGE;
+use fluxbee_sdk::usage_limit::AiAccess;
 use fluxbee_sdk::{
     RouterDispatcher, TenantSource, UsageKind, UsageOutcome, UsageRecord, UsageWork,
     DEFAULT_ROOT_TENANT_ID, USAGE_FIELD_MAX_CHARS, USAGE_RAW_MAX_BYTES,
@@ -15,6 +17,7 @@ use fluxbee_sdk::{
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::errors::{AiSdkError, Result};
 use crate::llm::AiProvider;
 
 /// Records waiting for the recorder's task; past it a record is dropped and counted.
@@ -35,6 +38,8 @@ pub struct UsageRecorderStats {
 /// included.
 #[derive(Clone)]
 pub struct UsageRecorder {
+    #[cfg(test)]
+    pub(crate) access_for_test: Option<AiAccess>,
     tx: Option<mpsc::Sender<UsageRecord>>,
     stats: Arc<UsageRecorderStats>,
 }
@@ -76,6 +81,8 @@ impl UsageRecorder {
             }
         });
         Self {
+            #[cfg(test)]
+            access_for_test: None,
             tx: Some(tx),
             stats,
         }
@@ -84,6 +91,8 @@ impl UsageRecorder {
     /// Records go nowhere: unit tests, and tools that run without a router.
     pub fn disabled() -> Self {
         Self {
+            #[cfg(test)]
+            access_for_test: None,
             tx: None,
             stats: Arc::new(UsageRecorderStats::default()),
         }
@@ -118,6 +127,7 @@ impl UsageRecorder {
         let (tx, rx) = mpsc::channel(USAGE_RECORDER_QUEUE);
         (
             Self {
+                access_for_test: Some(AiAccess::Unlimited),
                 tx: Some(tx),
                 stats: Arc::new(UsageRecorderStats::default()),
             },
@@ -206,6 +216,50 @@ impl AiAccount {
         self
     }
 
+    /// Check the tenant of the work even when a system node bears the cost.
+    /// A failed lookup must never promote an ordinary caller to a platform account.
+    fn access(&self) -> AiAccess {
+        #[cfg(test)]
+        if let Some(access) = self.recorder.access_for_test {
+            return access;
+        }
+        let Some((name, hive)) = self.node_name.rsplit_once('@') else {
+            return AiAccess::Unavailable;
+        };
+        if self.tenant_source == TenantSource::Root
+            && self.tenant_id == DEFAULT_ROOT_TENANT_ID
+            && matches!(name, "SY.admin" | "SY.architect")
+            && hive == "motherbee"
+        {
+            return AiAccess::Unlimited;
+        }
+        let subject = match self.tenant_source {
+            TenantSource::Root | TenantSource::FallbackRoot => return AiAccess::Unavailable,
+            TenantSource::Node => self.node_ilk.as_deref(),
+            TenantSource::Agent | TenantSource::Writer | TenantSource::Case => {
+                self.counterpart_ilk.as_deref()
+            }
+        };
+        let Some(ilk_id) = subject else {
+            return AiAccess::Unavailable;
+        };
+        let Ok(Some(ilk)) = find_ilk_by_id_from_hive_id(hive, ilk_id) else {
+            return AiAccess::Unavailable;
+        };
+        // Use the same attribution as Storage. A stale or mismatched identity is
+        // unavailable until resolved, even if the claimed tenant has no limit.
+        if ilk.tenant_id != self.tenant_id
+            || (self.tenant_source == TenantSource::Node
+                && ilk.handler_node.as_deref() != Some(&self.node_name))
+        {
+            return AiAccess::Unavailable;
+        }
+        tenant_ai_access_in_hive_id(hive, &ilk.tenant_id)
+            .ok()
+            .flatten()
+            .unwrap_or(AiAccess::Unavailable)
+    }
+
     /// A call is about to go out: until the guard hears how it ended, dropping it records
     /// `abandoned`.
     pub(crate) fn begin(
@@ -213,14 +267,21 @@ impl AiAccount {
         provider: AiProvider,
         model: &str,
         kind: UsageKind,
-    ) -> CallGuard<'_> {
-        CallGuard {
+    ) -> Result<CallGuard<'_>> {
+        // Each HTTP attempt, including a retry or a later tool turn, needs a
+        // fresh decision. A refusal must not create an abandoned usage record.
+        match self.access() {
+            AiAccess::Blocked => return Err(AiSdkError::UsageLimitReached),
+            AiAccess::Unavailable => return Err(AiSdkError::UsageUnavailable),
+            AiAccess::Allowed | AiAccess::Unlimited => {}
+        }
+        Ok(CallGuard {
             account: self,
             provider,
             model: model.to_string(),
             kind,
             armed: true,
-        }
+        })
     }
 
     fn record(
@@ -542,6 +603,7 @@ mod tests {
                 "claude-sonnet-5-5",
                 UsageKind::FunctionTurn,
             )
+            .unwrap()
             .answered(Some(&body));
         let record = rx.try_recv().expect("one record");
         assert!(rx.try_recv().is_err(), "exactly one record");
@@ -565,7 +627,9 @@ mod tests {
         let (recorder, mut rx) = UsageRecorder::for_test();
         let account = account(recorder);
         {
-            let _outstanding = account.begin(AiProvider::OpenAi, "gpt-5.5", UsageKind::Generate);
+            let _outstanding = account
+                .begin(AiProvider::OpenAi, "gpt-5.5", UsageKind::Generate)
+                .unwrap();
         }
         let record = rx.try_recv().expect("an abandoned record");
         assert_eq!(record.outcome, UsageOutcome::Abandoned);
@@ -574,9 +638,11 @@ mod tests {
 
         account
             .begin(AiProvider::OpenAi, "gpt-5.5", UsageKind::Generate)
+            .unwrap()
             .failed();
         account
             .begin(AiProvider::OpenAi, "gpt-5.5", UsageKind::Generate)
+            .unwrap()
             .answered(None);
         let record = rx.try_recv().expect("an unreadable record");
         assert_eq!(record.outcome, UsageOutcome::Unreadable);
@@ -601,9 +667,31 @@ mod tests {
     }
 
     #[test]
+    fn only_platform_work_can_use_a_root_account() {
+        let root = |name| AiAccount::root(UsageRecorder::disabled(), name).access();
+        assert_eq!(root("SY.admin@motherbee"), AiAccess::Unlimited);
+        assert_eq!(root("SY.architect@motherbee"), AiAccess::Unlimited);
+        for name in [
+            "SY.cognition@motherbee",
+            "AI.sales@worker1",
+            "SY.admin@worker1",
+        ] {
+            assert_eq!(root(name), AiAccess::Unavailable);
+        }
+        let fallback = AiAccount::charge(
+            UsageRecorder::disabled(),
+            "AI.sales@worker1",
+            None,
+            TenantSource::Node,
+        );
+        assert_eq!(fallback.access(), AiAccess::Unavailable);
+    }
+
+    #[test]
     fn a_full_queue_counts_its_drops() {
         let (tx, _rx) = mpsc::channel(1);
         let recorder = UsageRecorder {
+            access_for_test: Some(AiAccess::Allowed),
             tx: Some(tx),
             stats: Arc::new(UsageRecorderStats::default()),
         };
@@ -611,6 +699,7 @@ mod tests {
         for _ in 0..3 {
             account
                 .begin(AiProvider::OpenAi, "gpt-5.5", UsageKind::Generate)
+                .unwrap()
                 .answered(Some(
                     &json!({"usage": {"input_tokens": 1, "output_tokens": 1}}),
                 ));

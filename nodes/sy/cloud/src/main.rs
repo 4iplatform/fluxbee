@@ -1330,6 +1330,18 @@ fn translate_cloud_op(
             };
             Ok((action, request))
         }
+        // The service names the tenant once, in the envelope. The validated fields travel
+        // flat to Admin, which checks them again before sending the operation to Storage.
+        "get_usage_limit" | "set_usage_limit" | "reset_usage" | "remove_usage_limit" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            let action = admin_action_for_cloud_op(op)
+                .ok_or_else(|| cloud_error("unknown usage limit operation"))?;
+            fluxbee_sdk::usage_limit::UsageLimitRequest::parse(action, &tenant_id, params)
+                .map_err(|detail| cloud_error(&detail))?;
+            let mut admin_params = params.clone();
+            admin_params["tenant_id"] = json!(tenant_id);
+            Ok((action, admin_params))
+        }
         // The claimed tenant's LLM usage, one record per model call (docs/router-stream-v1.md
         // §7.6). Only the question's own fields: anything else is refused, never dropped in
         // silence. SY.admin checks the values, SY.storage the cursors.
@@ -2545,6 +2557,10 @@ mod tests {
             let op_params = match *op {
                 "update_tenant" => json!({"name": "acme"}),
                 "get_usage" => json!({"since": "2026-10-01T00:00:00Z"}),
+                "get_usage_limit" => json!({}),
+                "set_usage_limit" => json!({"limit_tokens": 0, "operation_id": "initial"}),
+                "reset_usage" => json!({"tokens": 250, "operation_id": "paid-1"}),
+                "remove_usage_limit" => json!({"operation_id": "remove-1"}),
                 "set_ed_settings" => json!({
                     "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
                     "settings": {"timezone": "Europe/Madrid"},
@@ -3637,6 +3653,66 @@ mod tests {
             &json!({})
         )
         .is_err());
+    }
+
+    #[test]
+    fn usage_limit_ops_take_only_the_claimed_tenant_and_their_own_fields() {
+        for (op, params) in [
+            ("get_usage_limit", json!({})),
+            (
+                "set_usage_limit",
+                json!({"limit_tokens": 0, "operation_id": "set:1"}),
+            ),
+            (
+                "reset_usage",
+                json!({"tokens": 17, "operation_id": "paid.2"}),
+            ),
+            ("remove_usage_limit", json!({"operation_id": "remove-3"})),
+        ] {
+            let mut expected = params.clone();
+            expected["tenant_id"] = json!(TEST_TENANT);
+            assert_eq!(
+                translate_cloud_op(op, Some(TEST_TENANT), &params).unwrap(),
+                (op, expected)
+            );
+            for tenant in [None, Some("bad"), Some(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID)] {
+                assert!(translate_cloud_op(op, tenant, &params).is_err(), "{op}");
+            }
+            for field in [
+                "op",
+                "tenant_id",
+                "all_tenants",
+                "from",
+                "to",
+                "used_tokens",
+            ] {
+                let mut extra = params.clone();
+                extra[field] = Value::Null;
+                assert!(
+                    translate_cloud_op(op, Some(TEST_TENANT), &extra).is_err(),
+                    "{op} {field}"
+                );
+            }
+        }
+        for (op, params) in [
+            ("get_usage_limit", json!({"operation_id": "extra"})),
+            (
+                "set_usage_limit",
+                json!({"limit_tokens": -1, "operation_id": "bad"}),
+            ),
+            ("reset_usage", json!({"tokens": 0, "operation_id": "zero"})),
+            (
+                "reset_usage",
+                json!({"tokens": 1.25, "operation_id": "fractional"}),
+            ),
+            ("reset_usage", json!({"tokens": 100})),
+            ("remove_usage_limit", json!({"operation_id": ""})),
+        ] {
+            assert!(
+                translate_cloud_op(op, Some(TEST_TENANT), &params).is_err(),
+                "{op}: {params}"
+            );
+        }
     }
 
     /// A-70 stage 3: the claimed tenant's LLM usage through SY.admin's get_llm_usage, with the

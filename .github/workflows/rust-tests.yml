@@ -108,3 +108,13 @@ jobs:
             cargo test --workspace --locked --bin sy_identity -- --ignored --exact \
             tests::the_database_gives_back_the_store_written_to_it | tee "$RUNNER_TEMP/db-test.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/db-test.log"
+
+      # Use the runner's Postgres started above. The ledger test uses temporary tables.
+      - name: Database test (SY.storage)
+        if: matrix.workspace == '.'
+        run: |
+          set -o pipefail
+          FLUXBEE_STORAGE_TEST_PG="host=/var/run/postgresql user=$(id -un) dbname=postgres" \
+            cargo test --workspace --locked --bin sy_storage -- --ignored --exact \
+            usage_limits::tests::ledger_on_postgres | tee "$RUNNER_TEMP/storage-db-test.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/storage-db-test.log"

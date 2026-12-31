@@ -52,6 +52,7 @@ use fluxbee_sdk::protocol::{
     MSG_IO_WEB_EXPOSURES, MSG_NODE_STATUS_GET, MSG_NODE_STATUS_GET_RESPONSE, MSG_TTL_EXCEEDED,
     MSG_UNREACHABLE, MSG_VAULT_SECRET_CHANGED, SCOPE_GLOBAL, SYSTEM_KIND,
 };
+use fluxbee_sdk::usage_limit::{UsageLimitRequest, MSG_USAGE_LIMIT, MSG_USAGE_LIMIT_RESPONSE};
 use fluxbee_sdk::{
     build_node_config_response_message, classify_admin_action, classify_system_message,
     derive_action_outcome, try_handle_default_node_status, NodeConfig, OperationalRouteProfile,
@@ -2653,6 +2654,11 @@ fn validate_executor_plan(plan: &AdminExecutorPlan) -> Result<(), String> {
         }
         let spec = resolve_internal_action_spec(action)
             .map_err(|detail| format!("{step_label}.action {detail}: '{action}'"))?;
+        if USAGE_LIMIT_ACTIONS.contains(&action) {
+            return Err(format!(
+                "{step_label}.action '{action}' cannot run through the admin executor"
+            ));
+        }
         if !admin_action_executor_available(action) {
             return Err(format!(
                 "{step_label}.action '{action}' is mesh-only and cannot run through the admin executor"
@@ -5004,6 +5010,14 @@ async fn handle_internal_admin_command(
         }
     };
 
+    // A copy preserves the original sender, not the destination it chose. Never act
+    // on a tap copy or broadcast as a direct order about a tenant's spending.
+    if USAGE_LIMIT_ACTIONS.contains(&action)
+        && (msg.meta.via_tap || !matches!(msg.routing.dst, Destination::Unicast(_)))
+    {
+        return Ok(());
+    }
+
     // No global command_lock here: each command runs in its own task (run_internal_admin_loop),
     // as each HTTP request does. Holding a shared lock across an external `.await` deadlocks when
     // the forwarded command causes the target node (e.g. architect) to call back to admin with a
@@ -5665,6 +5679,30 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
     InternalActionSpec {
         action: "get_llm_usage",
         route: InternalActionRoute::LlmUsage,
+        requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "get_usage_limit",
+        route: InternalActionRoute::Command("get_usage_limit"),
+        requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "set_usage_limit",
+        route: InternalActionRoute::Command("set_usage_limit"),
+        requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "reset_usage",
+        route: InternalActionRoute::Command("reset_usage"),
+        requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "remove_usage_limit",
+        route: InternalActionRoute::Command("remove_usage_limit"),
         requires_target: true,
         allow_legacy_hive_id: false,
     },
@@ -6483,7 +6521,8 @@ enum MeshAccess {
     /// `CLOUD_EXPOSED_ACTIONS`: the exposures' writes (docs/io-web-v2-stage-2-1.md §5.1) and those
     /// of a legal entity and of a person's data (`CLOUD_IDENTITY_WRITES`,
     /// docs/digital-executive-v1-layer-3.md §9). Not Archi, nobody else on the mesh, and the
-    /// handlers refuse the HTTP API and the executor too.
+    /// identity and exposure handlers refuse the HTTP API and the executor too. The tenant
+    /// token limit also admits the operator on the HTTP API, never the executor.
     Cloud,
     /// SY.deploy's alone, `SY.deploy@motherbee`, for a step of its deployments in its row
     /// (`DEPLOY_STEP_ACTIONS`) that no one else takes: a capability's door's document
@@ -6529,6 +6568,7 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // An exposure opened to the internet, and its way in: Fluxbee Cloud's alone
         // (docs/io-web-v2-stage-2-1.md §5.1, Q3).
         action if exposures::EXPOSURE_CLOUD_ACTIONS.contains(&action) => MeshAccess::Cloud,
+        action if USAGE_LIMIT_ACTIONS.contains(&action) => MeshAccess::Cloud,
         // A tenant's legal entity and a person's own data: Fluxbee Cloud writes them, the operator
         // and Archi only read the legal entity (docs/digital-executive-v1-layer-3.md §9).
         action if CLOUD_IDENTITY_WRITES.contains(&action) => MeshAccess::Cloud,
@@ -12164,6 +12204,9 @@ fn enforce_cloud_relay_content(
         "list_hives" => {
             only_fields(Some(params), &[])?;
         }
+        action if USAGE_LIMIT_ACTIONS.contains(&action) => {
+            usage_limit_request(action, params)?;
+        }
         // The claimed tenant's LLM usage (docs/router-stream-v1.md §7.6), never every tenant's:
         // the root tenant's spending (Archi, the admin's executor) stays with the operator.
         "get_llm_usage" => {
@@ -12742,6 +12785,107 @@ async fn handle_storage_metrics_http(ctx: &AdminContext) -> (u16, String) {
                 .error
                 .unwrap_or_else(|| "SY.storage did not return its metrics".to_string()),
         ),
+    }
+}
+
+// A-569. The same names at the Cloud door, Admin and Storage. Only the operator on
+// the HTTP API and the Cloud door on the mesh can read or change the balance.
+const USAGE_LIMIT_ACTIONS: [&str; 4] = [
+    "get_usage_limit",
+    "set_usage_limit",
+    "reset_usage",
+    "remove_usage_limit",
+];
+
+/// Admin takes flat fields. The action, never a field in the request, supplies Storage's op.
+fn usage_limit_request(
+    action: &str,
+    params: &serde_json::Value,
+) -> Result<UsageLimitRequest, String> {
+    let mut fields = params.as_object().ok_or("expected an object")?.clone();
+    let tenant = fields.remove("tenant_id").ok_or("missing tenant_id")?;
+    let tenant_id = tenant.as_str().ok_or("expected a string tenant_id")?;
+    UsageLimitRequest::parse(action, tenant_id, &serde_json::Value::Object(fields))
+}
+
+async fn handle_usage_limit(
+    client: &RouterDispatcher,
+    action: &str,
+    params: &serde_json::Value,
+    hive: Option<&str>,
+    origin: AdminOrigin<'_>,
+) -> Result<(u16, String), AdminError> {
+    match origin {
+        AdminOrigin::Http => {}
+        AdminOrigin::Mesh(caller) if is_cloud_door_node(caller) => {}
+        _ => {
+            return Ok(admin_error_response(
+                action,
+                "UNAUTHORIZED",
+                "only the Cloud door and the operator's HTTP API may manage token limits",
+            ))
+        }
+    }
+    if hive != Some(PRIMARY_HIVE_ID) {
+        return Ok(admin_invalid_request_response(
+            action,
+            "usage limits live on motherbee",
+        ));
+    }
+    let request = match usage_limit_request(action, params) {
+        Ok(request) => request,
+        Err(detail) => return Ok(admin_invalid_request_response(action, &detail)),
+    };
+    // Keep the full reply to verify Storage's router-stamped name as well as the RPC trace.
+    let target = format!("SY.storage@{PRIMARY_HIVE_ID}");
+    let answer = client
+        .send_system_rpc(fluxbee_sdk::SystemRpcRequest {
+            target: &target,
+            request_msg: MSG_USAGE_LIMIT,
+            response_msg: MSG_USAGE_LIMIT_RESPONSE,
+            payload: serde_json::to_value(&request)?,
+            timeout: admin_action_timeout(action),
+        })
+        .await;
+    let response = match answer {
+        Ok(msg)
+            if !msg.meta.via_tap && msg.routing.src_l2_name.as_deref() == Some(target.as_str()) =>
+        {
+            msg.payload
+        }
+        Ok(_) => {
+            return Ok(admin_error_response(
+                action,
+                "USAGE_UNAVAILABLE",
+                "unconfirmed usage limit response",
+            ))
+        }
+        Err(err) => {
+            return Ok(admin_error_response(
+                action,
+                "USAGE_UNAVAILABLE",
+                &err.to_string(),
+            ))
+        }
+    };
+    match response["status"].as_str() {
+        Some("ok") if response["tenant_id"] == request.tenant_id => {
+            Ok(build_admin_http_response(action, Ok(response)))
+        }
+        Some("error") => Ok(admin_error_response(
+            action,
+            response["error_code"]
+                .as_str()
+                .unwrap_or("USAGE_UNAVAILABLE"),
+            response["message"]
+                .as_str()
+                .unwrap_or("SY.storage refused the operation"),
+        )),
+        _ => Ok(admin_error_response(
+            action,
+            "USAGE_UNAVAILABLE",
+            "invalid usage limit response from SY.storage",
+        )),
     }
 }
 
@@ -14988,6 +15132,59 @@ async fn handle_hive_paths(
             let (status, resp) = handle_list_streams(ctx, client, hive).await?;
             Ok(Some((status, resp)))
         }
+        ("GET", ["usage-limit"]) => {
+            if !body.is_empty() {
+                return Ok(Some(admin_invalid_request_response(
+                    "get_usage_limit",
+                    "supply tenant_id in the query only",
+                )));
+            }
+            let result = handle_admin_command(
+                ctx,
+                client,
+                "get_usage_limit",
+                serde_json::to_value(query)?,
+                Some(hive),
+            )
+            .await?;
+            Ok(Some(result))
+        }
+        ("POST", ["usage-limit", "set" | "reset" | "remove"]) => {
+            let action = match rest[1] {
+                "set" => "set_usage_limit",
+                "reset" => "reset_usage",
+                _ => "remove_usage_limit",
+            };
+            if !query.is_empty() {
+                return Ok(Some(admin_invalid_request_response(
+                    action,
+                    "supply all fields in the body only",
+                )));
+            }
+            let payload = match serde_json::from_slice(body) {
+                Ok(payload) => payload,
+                Err(_) => {
+                    return Ok(Some(admin_invalid_request_response(
+                        action,
+                        "expected a JSON object",
+                    )))
+                }
+            };
+            let result = match action {
+                "set_usage_limit" => {
+                    handle_admin_command(ctx, client, "set_usage_limit", payload, Some(hive))
+                        .await?
+                }
+                "reset_usage" => {
+                    handle_admin_command(ctx, client, "reset_usage", payload, Some(hive)).await?
+                }
+                _ => {
+                    handle_admin_command(ctx, client, "remove_usage_limit", payload, Some(hive))
+                        .await?
+                }
+            };
+            Ok(Some(result))
+        }
         ("GET", ["usage"]) => {
             let (status, resp) = match llm_usage_query_from_http(query) {
                 Ok(usage_query) => handle_llm_usage(client, &hive, usage_query).await?,
@@ -15723,6 +15920,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         return 502;
     }
     match code.as_str() {
+        "USAGE_UNAVAILABLE" => 503,
+        "OPERATION_CONFLICT" => 409,
         // Worker orchestrator is online but a socket op failed transiently
         // (add_hive did not fall back to SSH); the client should retry.
         "WORKER_SOCKET_UNREACHABLE" => 503,
@@ -17400,7 +17599,7 @@ fn merge_admin_executor_local_config(
                 })?;
                 if !admin_action_executor_available(action) {
                     return Err(format!(
-                        "config.catalog.actions contains mesh-only action '{action}', which is not available to the admin executor"
+                        "config.catalog.actions contains action '{action}', which is not available to the admin executor"
                     )
                     .into());
                 }
@@ -17662,6 +17861,14 @@ static VAULT_RESOURCE_TYPES_NOTE: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn admin_action_executor_contract(spec: &InternalActionSpec) -> serde_json::Value {
+    if USAGE_LIMIT_ACTIONS.contains(&spec.action) {
+        return serde_json::json!({
+            "kind": "unavailable",
+            "available": false,
+            "function_schema": serde_json::Value::Null,
+            "description": "Only the operator on the HTTP API and the Cloud door on the mesh may access tenant token limits."
+        });
+    }
     if !admin_action_executor_available(spec.action) {
         return serde_json::json!({
             "kind": "unavailable",
@@ -17731,7 +17938,7 @@ fn admin_action_is_mesh_only(action: &str) -> bool {
 }
 
 fn admin_action_executor_available(action: &str) -> bool {
-    !admin_action_is_mesh_only(action)
+    !admin_action_is_mesh_only(action) && !USAGE_LIMIT_ACTIONS.contains(&action)
 }
 
 fn admin_action_execution_preference(action: &str) -> &'static str {
@@ -17746,6 +17953,9 @@ fn admin_action_is_read_only(action: &str) -> bool {
     !matches!(
         action,
         "add_hive"
+            | "set_usage_limit"
+            | "reset_usage"
+            | "remove_usage_limit"
             // It mints the endpoint's bearer token and answers it once (FINDINGS A-198 found it
             // and the identity writes below listed as reads).
             | "publish_cloud_endpoint"
@@ -17947,6 +18157,10 @@ fn admin_action_summary(action: &str) -> &'static str {
         "list_streams" => {
             "Read the status of every router stream of one hive: backlog, deliveries and drops."
         }
+        "get_usage_limit" => "Read a tenant's token limit, cumulative use, available tokens and blocked state.",
+        "set_usage_limit" => "Set a tenant's absolute token limit, retaining its accumulated usage.",
+        "reset_usage" => "Add tokens to a tenant's available balance once per operation_id. Keeps accumulated usage and history.",
+        "remove_usage_limit" => "Remove a tenant's token limit, retaining its accumulated usage.",
         "get_llm_usage" => {
             "Read the LLM usage records, one per model call, of one tenant or of every tenant: a period grouped by day, model, node or tenant or record by record, or the records stored since a cursor."
         }
@@ -18275,6 +18489,10 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "get_hive" => vec!["GET /hives/{hive_id}"],
         "list_nodes" => vec!["GET /hives/{hive}/nodes"],
         "list_streams" => vec!["GET /hives/{hive}/streams"],
+        "get_usage_limit" => vec!["GET /hives/{hive}/usage-limit"],
+        "set_usage_limit" => vec!["POST /hives/{hive}/usage-limit/set"],
+        "reset_usage" => vec!["POST /hives/{hive}/usage-limit/reset"],
+        "remove_usage_limit" => vec!["POST /hives/{hive}/usage-limit/remove"],
         "get_llm_usage" => vec!["GET /hives/{hive}/usage"],
         "cognition_clear" => vec!["POST /hives/{hive}/cognition/clear"],
         "list_tenant_nodes" => vec!["GET /hives/{hive}/identity/tenants/{tenant_id}/nodes"],
@@ -18530,6 +18748,12 @@ struct AdminHttpBody {
 /// for its whole config.
 fn admin_action_http_body(action: &str) -> Option<AdminHttpBody> {
     match action {
+        "get_usage_limit" => Some(AdminHttpBody {
+            description: "No body. Supply the tenant in the query string.",
+            required_fields: Vec::new(),
+            optional_fields: Vec::new(),
+            query_params: vec![admin_action_query_param("tenant_id", "string", "Required. A canonical non-root tnt:<uuid>.")],
+        }),
         "set_node_config" => Some(AdminHttpBody {
             description: "The node's config patch itself, its keys at the top level as get_node_config shows the node's config, for example {\"behavior\": {\"kind\": \"ai_chat\"}}: never wrapped in a config key, and with no replace key (FINDINGS A-346). SY.admin sends the body as the patch, which the executor's args and a mesh caller name config. Only the binding fields below are taken from it: at the top level of the body they go to the node's binding (_system), never into its config. ?replace=1 replaces the whole config with the body (query_params).",
             required_fields: Vec::new(),
@@ -18613,7 +18837,7 @@ fn admin_action_path_params(action: &str) -> Vec<serde_json::Value> {
             "string",
             "The worker, a hive of the registry whose join is done: never the motherbee, an ingress or an egress.",
         )],
-        "get_llm_usage" => vec![admin_action_path_param(
+        "get_llm_usage" | "get_usage_limit" | "set_usage_limit" | "reset_usage" | "remove_usage_limit" => vec![admin_action_path_param(
             "hive",
             "string",
             "The motherbee, where the usage records live.",
@@ -18825,6 +19049,9 @@ fn admin_action_body_required(action: &str) -> bool {
     matches!(
         action,
         "add_hive"
+            | "set_usage_limit"
+            | "reset_usage"
+            | "remove_usage_limit"
             | "ed_mailbox_make"
             | "ed_mailbox_delete"
             | "publish_runtime_package"
@@ -18886,6 +19113,18 @@ fn admin_action_body_required(action: &str) -> bool {
 
 fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        "set_usage_limit" | "reset_usage" | "remove_usage_limit" => {
+            let mut fields = vec![
+                admin_action_body_field("tenant_id", "string", "The canonical non-root tenant id, tnt:<uuid>."),
+                admin_action_body_field("operation_id", "string", "Unique per tenant. Use the same id on retries. 1 to 128 ASCII letters, digits, hyphens, underscores, periods or colons."),
+            ];
+            match action {
+                "set_usage_limit" => fields.push(admin_action_body_field("limit_tokens", "i64", "New absolute limit, zero or more.")),
+                "reset_usage" => fields.push(admin_action_body_field("tokens", "i64", "Tokens to add, strictly positive.")),
+                _ => {}
+            }
+            fields
+        }
         // SY.deploy's (docs/ed-system-mailbox-v1.md §3).
         "ed_mailbox_make" => vec![
             admin_action_body_field("tenant_id", "string", "The ED's tenant, tnt:<uuid>: the password's key is of it."),
@@ -20190,6 +20429,15 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
             "limit": 20,
             "status": "error"
         }),
+        "set_usage_limit" => {
+            serde_json::json!({"tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e", "limit_tokens": 50000, "operation_id": "initial-1"})
+        }
+        "reset_usage" => {
+            serde_json::json!({"tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e", "tokens": 10000, "operation_id": "payment-2"})
+        }
+        "remove_usage_limit" => {
+            serde_json::json!({"tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e", "operation_id": "remove-3"})
+        }
         "get_llm_usage" => serde_json::json!({
             "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
             "from": "2026-10-01T00:00:00Z",
@@ -20564,6 +20812,10 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "list_nodes" => "curl -X GET /hives/motherbee/nodes",
         "list_streams" => "curl -X GET /hives/worker-220/streams",
         "cognition_clear" => "curl -X POST /hives/worker1/cognition/clear",
+        "get_usage_limit" => "curl -X GET '/hives/motherbee/usage-limit?tenant_id=tnt:43d576a3-d712-4d91-9245-5d5463dd693e'",
+        "set_usage_limit" => r#"curl -X POST /hives/motherbee/usage-limit/set -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","limit_tokens":50000,"operation_id":"initial-1"}'"#,
+        "reset_usage" => r#"curl -X POST /hives/motherbee/usage-limit/reset -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","tokens":10000,"operation_id":"payment-2"}'"#,
+        "remove_usage_limit" => r#"curl -X POST /hives/motherbee/usage-limit/remove -d '{"tenant_id":"tnt:43d576a3-d712-4d91-9245-5d5463dd693e","operation_id":"remove-3"}'"#,
         "get_llm_usage" => {
             "curl -X GET '/hives/motherbee/usage?tenant_id=tnt:43d576a3-d712-4d91-9245-5d5463dd693e&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z&group_by=day'"
         }
@@ -21071,6 +21323,11 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The answer is SY.identity's: hive_id, count and ilk_ids (the ILKs marked now) and already_retired (those marked before). Running it again is safe and marks none; a hive with no system ILK answers count 0.",
             "A hive joined again under the same name gets its system ILKs back unmarked: its SY.identity seeds them at its start. SY.identity retires by itself, at its start, the ILKs of the SY nodes its release no longer runs on its hive (reason 'retired: node').",
             "A retired system ILK is purged (purge_ilk) only on the operator's word and only when it made no history: no LLM usage of its node, no message from or to it, no conversation SY.cognition keeps under it. One that made history stays retired. delete_ilk and restore_ilk refuse a system ILK (SYSTEM_ILK_PROTECTED).",
+        ],
+        "get_usage_limit" | "set_usage_limit" | "reset_usage" | "remove_usage_limit" => vec![
+            "On motherbee for one non-root tenant. The operator uses the HTTP API. On the mesh only SY.cloud@motherbee may ask.",
+            "A null limit means unlimited. Changing a limit or topping up preserves past charges. The usage records stay intact.",
+            "For writes, assign an operation_id once and keep it on retries, including after a timeout. Reusing it with different parameters gives OPERATION_CONFLICT (409).",
         ],
         "get_llm_usage" => vec![
             "One record per model call (docs/router-stream-v1.md §7.4), kept by SY.storage on the motherbee: only /hives/motherbee/usage answers.",
@@ -24430,6 +24687,10 @@ async fn handle_admin_command_with_origin(
     hive: Option<String>,
     origin: AdminOrigin<'_>,
 ) -> Result<(u16, String), AdminError> {
+    // The balance read takes the same origin checks as a write, without an audit entry.
+    if action == "get_usage_limit" {
+        return handle_usage_limit(client, action, &payload, hive.as_deref(), origin).await;
+    }
     // The audit-log reader is handled locally (the log lives on THIS admin; every hive's commands
     // flow through it) — `hive` acts as a filter, not routing.
     if matches!(action, "list_recent_commands") {
@@ -24591,6 +24852,9 @@ async fn handle_admin_command_inner(
             .and_then(|value| value.as_str())
             .unwrap_or_default();
         return Ok(build_admin_action_help_response(action_name));
+    }
+    if USAGE_LIMIT_ACTIONS.contains(&action) {
+        return handle_usage_limit(client, action, &payload, hive.as_deref(), origin).await;
     }
     if matches!(action, "publish_runtime_package") {
         return handle_publish_runtime_package(ctx, client, payload, publish_lock_wait(origin))
@@ -24792,12 +25056,13 @@ async fn handle_send_node_message(
             "IO_WEB_EXPOSURES and IO_WEB_ACCESS_LINK are sent only by SY.admin's exposure actions",
         );
     }
-    // Every protected SYSTEM action, and SY.vault's writes, have an action of their own with its
+    // Protected SYSTEM actions, usage limits and SY.vault's writes have an action of their own with its
     // own checks; sent as a plain message they would pass as SY.admin's own and skip them (the
     // reserved vault keys, the edge's command channel: FINDINGS A-352).
     if let Some(msg) = req.msg.as_deref().map(str::trim).filter(|msg| {
         json_router::router::system_policy::is_protected_system_action(msg)
             || [
+                MSG_USAGE_LIMIT,
                 MSG_VAULT_PUT,
                 MSG_VAULT_DELETE,
                 MSG_VAULT_ROTATE,
@@ -30397,6 +30662,8 @@ fn admin_action_timeout(action: &str) -> Duration {
         "acme_reload" => Duration::from_secs(90),
         // The status asks the edge for its live status (20 s); renew and test answer 202 at once.
         "acme_status" | "acme_renew" | "acme_test" => Duration::from_secs(30),
+        // Leave SY.cloud time to return the refusal before its 20 s wait ends.
+        action if USAGE_LIMIT_ACTIONS.contains(&action) => Duration::from_secs(15),
         // SY.storage answers one usage query at a time, each under a 15 s statement timeout.
         "get_llm_usage" => {
             Duration::from_secs(env_timeout_secs("JSR_ADMIN_USAGE_TIMEOUT_SECS").unwrap_or(20))
@@ -33221,6 +33488,230 @@ mod tests {
 
     /// A-70 stage 3 (docs/router-stream-v1.md §7.6): Cloud reads the usage of the tenant it
     /// claims, never the root tenant's nor every tenant's, and nothing outside the question.
+    const LIMIT_TENANT: &str = "tnt:11111111-1111-4111-8111-111111111111";
+
+    #[test]
+    fn tenant_usage_controls_are_scoped_and_closed_to_archi_and_the_executor() {
+        for action in USAGE_LIMIT_ACTIONS {
+            let doc = build_admin_action_doc(resolve_internal_action_spec(action).unwrap());
+            assert_eq!(doc["read_only"], action == "get_usage_limit");
+            assert_eq!(doc["executor_available"], false);
+            assert_eq!(mesh_access(action), Some(MeshAccess::Cloud));
+            let mut params = if action == "get_usage_limit" {
+                json!({})
+            } else {
+                admin_action_example_payload(action)
+            };
+            params["tenant_id"] = json!(LIMIT_TENANT);
+            assert!(mesh_admits(CLOUD_DOOR_NODE, action, Some(PRIMARY_HIVE_ID), &params).is_ok());
+            for caller in [
+                "SY.architect@motherbee",
+                "SY.cloud@worker1",
+                "AI.sales@motherbee",
+                "",
+            ] {
+                assert!(mesh_admits(caller, action, Some(PRIMARY_HIVE_ID), &params).is_err());
+            }
+            let check =
+                |fields: &Value| enforce_cloud_relay_content(Some(CLOUD_DOOR_NODE), action, fields);
+            assert!(check(&params).is_ok(), "{action}");
+            for field in ["op", "used_tokens", "from", "all_tenants"] {
+                let mut extra = params.clone();
+                extra[field] = Value::Null;
+                assert!(check(&extra).is_err(), "{action} {field}");
+            }
+            params["tenant_id"] = json!(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID);
+            assert!(check(&params).is_err());
+            params.as_object_mut().unwrap().remove("tenant_id");
+            assert!(check(&params).is_err());
+        }
+    }
+
+    /// Answer one request from Storage, keeping the transmitted message for the assertions.
+    async fn usage_limit_answered<T>(
+        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
+        run: impl std::future::Future<Output = T>,
+        answer: Value,
+    ) -> (Message, T) {
+        let storage = async {
+            let sent = harness
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("USAGE_LIMIT");
+            assert_eq!(sent.meta.msg.as_deref(), Some(MSG_USAGE_LIMIT));
+            assert_eq!(dst_of(&sent), "SY.storage@motherbee");
+            let mut reply = reply_to(&sent, MSG_USAGE_LIMIT_RESPONSE, answer);
+            reply.routing.src_l2_name = Some("SY.storage@motherbee".to_string());
+            harness.inject(reply).await.unwrap();
+            sent
+        };
+        let (result, sent) = tokio::join!(run, storage);
+        (sent, result)
+    }
+
+    fn limit_answer() -> Value {
+        json!({"status":"ok","tenant_id":LIMIT_TENANT,"limit_tokens":170,"used_tokens":120,
+               "available_tokens":50,"blocked":false,"revision":2,"replayed":false})
+    }
+
+    #[tokio::test]
+    async fn a_cloud_top_up_reaches_storage_with_its_own_id_and_is_audited() {
+        let (ctx, mut harness) = opa_test_admin("usage-limit-cloud");
+        let mut request = mesh_admin_request("reset_usage", CLOUD_DOOR_NODE);
+        request.payload["target"] = json!(PRIMARY_HIVE_ID);
+        request.payload["params"] =
+            json!({"tenant_id":LIMIT_TENANT,"operation_id":"payment.3","tokens":70});
+        let (sent, result) = usage_limit_answered(
+            &mut harness,
+            handle_internal_admin_command(&ctx, &ctx.rpc, &request),
+            limit_answer(),
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(
+            sent.payload,
+            json!({"op":"reset_usage","tenant_id":LIMIT_TENANT,"operation_id":"payment.3","tokens":70})
+        );
+        let reply = harness
+            .next_outgoing_within(Duration::from_secs(1))
+            .await
+            .expect("Admin reply");
+        assert_eq!(reply.payload["request_id"], "req-1");
+        assert_eq!(reply.payload["payload"], limit_answer());
+        assert_eq!(
+            reply.meta.action_class,
+            Some(fluxbee_sdk::ActionClass::Write)
+        );
+        assert_eq!(
+            reply.meta.action_result,
+            Some(fluxbee_sdk::ActionResult::Applied)
+        );
+        let log = fs::read_to_string(admin_command_log_path(&ctx.state_dir)).unwrap();
+        let entry: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(entry["origin"], "l2:SY.cloud@motherbee");
+        assert_eq!(entry["action"], "reset_usage");
+        assert_eq!(entry["params"]["operation_id"], "payment.3");
+    }
+
+    #[tokio::test]
+    async fn the_operator_reads_and_changes_the_balance_through_storage() {
+        let (ctx, mut harness) = opa_test_admin("usage-limit-http");
+        for (action, suffix) in [
+            ("get_usage_limit", ""),
+            ("set_usage_limit", "/set"),
+            ("reset_usage", "/reset"),
+            ("remove_usage_limit", "/remove"),
+        ] {
+            let path = format!("/hives/motherbee/usage-limit{suffix}");
+            let read = action == "get_usage_limit";
+            let method = if read { "GET" } else { "POST" };
+            assert_eq!(admin_methods_allowed_for_path(&path), [method]);
+            let mut query = HashMap::new();
+            let mut params = if read {
+                json!({})
+            } else {
+                admin_action_example_payload(action)
+            };
+            params["tenant_id"] = json!(LIMIT_TENANT);
+            let body = if read {
+                query.insert("tenant_id".to_string(), LIMIT_TENANT.to_string());
+                Vec::new()
+            } else {
+                serde_json::to_vec(&params).unwrap()
+            };
+            let (sent, served) = usage_limit_answered(
+                &mut harness,
+                handle_hive_paths(method, &path, &query, &body, &ctx, &ctx.rpc),
+                limit_answer(),
+            )
+            .await;
+            params["op"] = json!(action);
+            assert_eq!(sent.payload, params);
+            let (status, body) = served.unwrap().unwrap();
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap()["payload"],
+                limit_answer()
+            );
+        }
+        let log = fs::read_to_string(admin_command_log_path(&ctx.state_dir)).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        for line in log.lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(entry["origin"], "http");
+            assert_ne!(entry["action"], "get_usage_limit");
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_controls_refuse_indirect_writes_and_surface_storage_conflicts() {
+        let (ctx, mut harness) = opa_test_admin("usage-limit-refused");
+        let params = json!({"tenant_id":LIMIT_TENANT,"operation_id":"payment.3","tokens":80});
+        let refused = dispatch_internal_admin_command(
+            &ctx,
+            &ctx.rpc,
+            "reset_usage",
+            Some(PRIMARY_HIVE_ID),
+            params.clone(),
+            AdminOrigin::Executor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused.http_status, 403);
+        let (status, _) = handle_send_node_message(
+            &ctx,
+            &ctx.rpc,
+            json!({"node_name":"SY.storage@motherbee","msg_type":"system","msg":" usage_limit "}),
+            Some(PRIMARY_HIVE_ID.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 400);
+        for (hive, body) in [
+            ("worker1", params.clone()),
+            ("motherbee", json!({"tenant_id":LIMIT_TENANT,"tokens":80})),
+            (
+                "motherbee",
+                json!({"tenant_id":LIMIT_TENANT,"operation_id":"x","tokens":80,"op":"reset_usage"}),
+            ),
+        ] {
+            let (status, _) = handle_usage_limit(
+                &ctx.rpc,
+                "reset_usage",
+                &body,
+                Some(hive),
+                AdminOrigin::Http,
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, 400);
+        }
+        for (code, expected) in [
+            ("OPERATION_CONFLICT", 409),
+            ("TENANT_NOT_FOUND", 404),
+            ("USAGE_UNAVAILABLE", 503),
+            ("INVALID_REQUEST", 400),
+        ] {
+            let (_, response) = usage_limit_answered(
+                &mut harness,
+                handle_usage_limit(
+                    &ctx.rpc,
+                    "reset_usage",
+                    &params,
+                    Some(PRIMARY_HIVE_ID),
+                    AdminOrigin::Http,
+                ),
+                json!({"status":"error", "error_code":code, "message":"refused"}),
+            )
+            .await;
+            let (status, body) = response.unwrap();
+            assert_eq!(status, expected);
+            let reply: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(reply["error_code"], code);
+            assert_eq!(reply["error_detail"], "refused");
+        }
+    }
+
     #[test]
     fn cloud_relay_reads_only_its_claimed_tenants_llm_usage() {
         let io = Some("SY.cloud@motherbee");
@@ -33570,7 +34061,7 @@ mod tests {
         assert!(!owner_node_has_deterministic_ilk("AI.demo@motherbee"));
     }
 
-    /// The Cloud-exposed surface: these twenty-one, SY.web's exposure actions once the SDK's catalog
+    /// The Cloud-exposed surface includes SY.web's exposure actions once the SDK's catalog
     /// lists them (docs/io-web-v2-stage-2-1.md §8, R4, a later release of the SDK alone), and
     /// SY.deploy's eight orders (docs/digital-executive-v1-stage-2.md §2, an upgrade and a going
     /// back among them, docs/deployment-versions-v1.md §3.8). Every exposed action is in
@@ -33598,6 +34089,10 @@ mod tests {
             "start_node",
             "kill_node",
             "get_llm_usage",
+            "get_usage_limit",
+            "set_usage_limit",
+            "reset_usage",
+            "remove_usage_limit",
             // An ED's settings, SY.cloud's set_ed_settings (docs/digital-executive-v1-cloud-asks.md
             // §1.4).
             "set_person_document",

@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::Duration;
 use uuid::Uuid;
 
+use crate::usage_limit::{access_is_fresh, AiAccess};
 use crate::NodeError;
 
 pub const MSG_ILK_PROVISION: &str = "ILK_PROVISION";
@@ -55,6 +56,11 @@ const SHM_IDENTIFIER_SOURCE_IO: u8 = 0;
 const SHM_IDENTIFIER_SOURCE_EDIT: u8 = 1;
 const SHM_IDENTIFIER_SOURCE_REGISTRATION: u8 = 2;
 const FLAG_ACTIVE: u16 = 0x0001;
+/// TenantEntry flags shared with SY.identity. These bits do not change the tenant's status.
+pub const TENANT_AI_KNOWN: u16 = 0x0100;
+pub const TENANT_AI_LIMITED: u16 = 0x0200;
+pub const TENANT_AI_BLOCKED: u16 = 0x0400;
+pub const TENANT_AI_MASK: u16 = TENANT_AI_KNOWN | TENANT_AI_LIMITED | TENANT_AI_BLOCKED;
 /// A virtual person's ILK entry, a Digital Executive (`src/shm/mod.rs` `ILK_FLAG_VIRTUAL`).
 const ILK_FLAG_VIRTUAL: u16 = 0x0100;
 /// An ILK entry's `work_role` bytes (`src/shm/mod.rs` `ILK_WORK_ROLE_*`); 0 is none.
@@ -1018,6 +1024,46 @@ pub fn tenant_status_in_hive_id(
     tenant_status_in_shm_name(&shm_name, tenant_id)
 }
 
+/// Permission to start a model call. A missing tenant is None. An older writer or an
+/// expired copy gives Unavailable, even for a tenant last seen without a limit.
+pub fn tenant_ai_access_in_hive_id(
+    hive_id: &str,
+    tenant_id: &str,
+) -> Result<Option<AiAccess>, IdentityShmError> {
+    let name = identity_shm_name_for_hive(hive_id)?;
+    let tenant = parse_prefixed_uuid(tenant_id, "tnt")?.into_bytes();
+    let reader = open_identity_shm_reader(&name)?;
+    let header = header_ref::<IdentityHeader>(&reader.mmap, reader.layout.header_offset)
+        .ok_or(IdentityShmError::InvalidShmHeader)?;
+    let access = read_tenant(header, &reader.mmap, &reader.layout, tenant, |entry| {
+        (entry.flags, header._reserved)
+    })?;
+    Ok(access.map(|(flags, issued)| {
+        tenant_ai_access(
+            flags,
+            issued,
+            chrono::Utc::now().timestamp_millis().max(0) as u64,
+        )
+    }))
+}
+
+fn tenant_ai_access(flags: u16, issued: [u8; 6], now_ms: u64) -> AiAccess {
+    // The low six bytes of Storage's issuance time in epoch milliseconds, little endian.
+    // Neither the local writer's heartbeat nor a replica applying an old delta renews it.
+    let mut bytes = [0u8; 8];
+    bytes[..6].copy_from_slice(&issued);
+    if !access_is_fresh(u64::from_le_bytes(bytes), now_ms) {
+        return AiAccess::Unavailable;
+    }
+    const LIMITED: u16 = TENANT_AI_KNOWN | TENANT_AI_LIMITED;
+    match flags & TENANT_AI_MASK {
+        TENANT_AI_KNOWN => AiAccess::Unlimited,
+        LIMITED => AiAccess::Allowed,
+        TENANT_AI_MASK => AiAccess::Blocked,
+        _ => AiAccess::Unavailable,
+    }
+}
+
 /// A tenant's status using `hive.yaml` from config dir (see `tenant_status_in_shm_name`).
 pub fn tenant_status_in_hive_config(
     config_dir: &Path,
@@ -1886,18 +1932,18 @@ fn read_tenant_status_from_region(
     layout: &IdentityRegionLayout,
     tenant_id: [u8; 16],
 ) -> Result<Option<u8>, IdentityShmError> {
-    let start = StdInstant::now();
-    loop {
-        if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
-            return Err(IdentityShmError::SeqLockTimeout);
-        }
-        let s1 = header.seq.load(Ordering::Acquire);
-        if s1 & 1 != 0 {
-            std::hint::spin_loop();
-            continue;
-        }
-        atomic::fence(Ordering::Acquire);
+    read_tenant(header, mmap, layout, tenant_id, |entry| entry.status)
+}
 
+/// Read the tenant and any accompanying header fields in the same seqlock read.
+fn read_tenant<T>(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+    tenant_id: [u8; 16],
+    project: impl Fn(&TenantEntry) -> T,
+) -> Result<Option<T>, IdentityShmError> {
+    read_unchanged(header, "tenant", || {
         let max_tenants = usize::min(
             header.tenant_count as usize,
             layout.limits.max_tenants as usize,
@@ -1908,17 +1954,11 @@ fn read_tenant_status_from_region(
             layout.limits.max_tenants as usize,
         )
         .ok_or(IdentityShmError::InvalidShmHeader)?;
-        let status = tenants[..max_tenants]
+        Ok(tenants[..max_tenants]
             .iter()
             .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.tenant_id == tenant_id)
-            .map(|entry| entry.status);
-
-        atomic::fence(Ordering::Acquire);
-        let s2 = header.seq.load(Ordering::Acquire);
-        if s1 == s2 {
-            return Ok(status);
-        }
-    }
+            .map(&project))
+    })
 }
 
 fn read_ilk_exists_from_region(
@@ -3443,6 +3483,31 @@ mod tests {
         table[start] = free_slot();
         assert_eq!(holder(&table, second), None);
         assert_eq!(holder(&[], first), None);
+    }
+
+    #[test]
+    fn tenant_ai_permission_is_known_only_while_storages_copy_is_fresh() {
+        use crate::usage_limit::ACCESS_MAX_AGE_MS;
+
+        let now = 1_800_000_000_000u64;
+        let mut stamp = [0u8; 6];
+        stamp.copy_from_slice(&now.to_le_bytes()[..6]);
+        for (flags, access) in [
+            (0, AiAccess::Unavailable),
+            (TENANT_AI_KNOWN, AiAccess::Unlimited),
+            (TENANT_AI_KNOWN | TENANT_AI_LIMITED, AiAccess::Allowed),
+            (TENANT_AI_MASK, AiAccess::Blocked),
+            (TENANT_AI_KNOWN | TENANT_AI_BLOCKED, AiAccess::Unavailable),
+            (TENANT_AI_LIMITED | TENANT_AI_BLOCKED, AiAccess::Unavailable),
+        ] {
+            let flags = flags | FLAG_ACTIVE;
+            assert_eq!(tenant_ai_access(flags, stamp, now), access);
+            assert_eq!(tenant_ai_access(flags, [0; 6], now), AiAccess::Unavailable);
+            assert_eq!(
+                tenant_ai_access(flags, stamp, now + ACCESS_MAX_AGE_MS),
+                AiAccess::Unavailable
+            );
+        }
     }
 
     #[test]

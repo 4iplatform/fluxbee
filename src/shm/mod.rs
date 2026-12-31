@@ -5,7 +5,11 @@ use std::sync::atomic::{self, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fluxbee_sdk::identity::{
+    TENANT_AI_BLOCKED, TENANT_AI_KNOWN, TENANT_AI_LIMITED, TENANT_AI_MASK,
+};
 use fluxbee_sdk::protocol::MemoryPackage;
+use fluxbee_sdk::usage_limit::UsageAccessSnapshot;
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use nix::fcntl::OFlag;
 use nix::sys::mman::{shm_open, shm_unlink};
@@ -392,6 +396,8 @@ pub struct IdentityHeader {
     pub hive_id: [u8; 64],
     pub hive_id_len: u16,
 
+    /// Storage's AI access snapshot, issued_at_ms in little endian. Zero until the
+    /// first snapshot. These were reserved bytes in version 10, so offsets stay put.
     pub _reserved: [u8; 6],
 }
 
@@ -1002,6 +1008,8 @@ pub struct OpaRegionWriter {
 pub struct IdentityRegionWriter {
     mmap: MmapMut,
     layout: IdentityRegionLayout,
+    /// Which revision's flags this writer successfully installed in the tenant table.
+    ai_revision: Option<u64>,
 }
 
 pub struct IdentityRegionReader {
@@ -1694,6 +1702,26 @@ impl OpaRegionReader {
     }
 }
 
+/// Bits in an active tenant entry, independent of the tenant's lifecycle status.
+pub fn tenant_ai_flags(tenant_id: &str, access: Option<&UsageAccessSnapshot>) -> u16 {
+    let Some(access) = access else {
+        return 0;
+    };
+    match access.limited.get(tenant_id) {
+        None => TENANT_AI_KNOWN,
+        Some(false) => TENANT_AI_KNOWN | TENANT_AI_LIMITED,
+        Some(true) => TENANT_AI_KNOWN | TENANT_AI_LIMITED | TENANT_AI_BLOCKED,
+    }
+}
+
+fn access_stamp(access: Option<&UsageAccessSnapshot>) -> [u8; 6] {
+    let mut stamp = [0u8; 6];
+    if let Some(snapshot) = access {
+        stamp.copy_from_slice(&snapshot.issued_at_ms.to_le_bytes()[..6]);
+    }
+    stamp
+}
+
 impl IdentityRegionWriter {
     pub fn open_or_create(
         name: &str,
@@ -1734,7 +1762,18 @@ impl IdentityRegionWriter {
             initialize_identity_header(mmap, owner_uuid, hive_id, is_primary, limits)
         })?;
         normalize_seq_header::<IdentityHeader>(&mut mmap, layout.header_offset, "identity shm")?;
-        Ok(Self { mmap, layout })
+        // A writer that restarts may reuse the region, never the last writer's permission.
+        let header = header_mut::<IdentityHeader>(&mut mmap, layout.header_offset)
+            .ok_or(ShmError::InvalidHeader)?;
+        if header._reserved != [0; 6] {
+            let _guard = SeqlockWriteGuard::new(&header.seq);
+            header._reserved = [0; 6];
+        }
+        Ok(Self {
+            mmap,
+            layout,
+            ai_revision: None,
+        })
     }
 
     pub fn read_snapshot(&self) -> Option<IdentitySnapshot> {
@@ -1787,6 +1826,8 @@ impl IdentityRegionWriter {
         header.identifier_count = 0;
         header.vocabulary_count = 0;
         header.ilk_alias_count = 0;
+        header._reserved = [0; 6];
+        self.ai_revision = None;
         header.updated_at = now_epoch_ms();
         header.heartbeat = header.updated_at;
         Ok(())
@@ -1810,6 +1851,29 @@ impl IdentityRegionWriter {
         identifiers_src: &[IdentifierEntry],
         aliases_src: &[IlkAliasEntry],
         vocabulary_src: &[VocabularyEntry],
+    ) -> Result<(), ShmError> {
+        self.write_snapshot_with_access(
+            tenants_src,
+            ilks_src,
+            ichs_src,
+            identifiers_src,
+            aliases_src,
+            vocabulary_src,
+            None,
+        )
+    }
+
+    /// A full rebuild publishes the tenant flags and their original issuance time
+    /// together. The caller builds the tenant entries with `tenant_ai_flags`.
+    pub fn write_snapshot_with_access(
+        &mut self,
+        tenants_src: &[TenantEntry],
+        ilks_src: &[IlkEntry],
+        ichs_src: &[IchEntry],
+        identifiers_src: &[IdentifierEntry],
+        aliases_src: &[IlkAliasEntry],
+        vocabulary_src: &[VocabularyEntry],
+        access: Option<&UsageAccessSnapshot>,
     ) -> Result<(), ShmError> {
         let limits = self.layout.limits;
         for (len, max) in [
@@ -1897,6 +1961,8 @@ impl IdentityRegionWriter {
             header.identifier_count = placed.len() as u32;
             header.ilk_alias_count = aliases_src.len() as u32;
             header.vocabulary_count = vocabulary_src.len() as u32;
+            header._reserved = access_stamp(access);
+            self.ai_revision = access.map(|snapshot| snapshot.revision);
             header.updated_at = now_epoch_ms();
             header.heartbeat = header.updated_at;
             identifiers_src.len() - placed.len()
@@ -1908,6 +1974,36 @@ impl IdentityRegionWriter {
                  earlier one holds their key"
             );
         }
+        Ok(())
+    }
+
+    /// Publish one complete access decision under the seqlock. A refresh of the
+    /// same revision only renews the stamp. Do the lookups before readers wait.
+    pub fn write_ai_access(&mut self, snapshot: &UsageAccessSnapshot) -> Result<(), ShmError> {
+        let (header, tenants, ..) = identity_header_and_entries_mut(&mut self.mmap, &self.layout)
+            .ok_or(ShmError::InvalidHeader)?;
+        let tenants = tenants
+            .get_mut(..header.tenant_count as usize)
+            .ok_or(ShmError::InvalidHeader)?;
+        let mut changed = Vec::new();
+        if self.ai_revision != Some(snapshot.revision) {
+            for (index, entry) in tenants.iter().enumerate() {
+                if entry.flags & FLAG_ACTIVE == 0 {
+                    continue;
+                }
+                let id = format!("tnt:{}", Uuid::from_bytes(entry.tenant_id));
+                let flags = (entry.flags & !TENANT_AI_MASK) | tenant_ai_flags(&id, Some(snapshot));
+                if flags != entry.flags {
+                    changed.push((index, flags));
+                }
+            }
+        }
+        let _guard = SeqlockWriteGuard::new(&header.seq);
+        for (index, flags) in changed {
+            tenants[index].flags = flags;
+        }
+        header._reserved = access_stamp(Some(snapshot));
+        self.ai_revision = Some(snapshot.revision);
         Ok(())
     }
 

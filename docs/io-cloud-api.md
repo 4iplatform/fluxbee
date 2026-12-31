@@ -2,6 +2,8 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
+> The A-569 tenant credit actions in §5.5 are pending release.
+>
 > Contract as of **fluxbee 0.1.237** (2026-12-30). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
@@ -238,6 +240,10 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `get_node_status` | relay | yes | one node's status |
 | `start_node` / `stop_node` / `delete_node` | relay | yes | start, stop (it stays stopped) or delete a node you launched |
 | `get_usage` | relay | yes | your tenant's model calls, one record each: by period, or as they arrive |
+| `get_usage_limit` | relay | yes | read the current AI balance and block (A-569) |
+| `reset_usage` | relay | yes | grant additional tokens once per operation id (A-569) |
+| `set_usage_limit` | relay | yes | replace the absolute ceiling, keeping spend (A-569) |
+| `remove_usage_limit` | relay | yes | make AI access unlimited (A-569) |
 | `list_cloud_actions` | local | none | this list, from the hive itself |
 | `publish_exposure` | relay | refused | publish a web host of the hive that leads to one upstream (from 0.1.148, §5.8) |
 | `enable_exposure` | relay | refused | open an exposure for a while, or renew it |
@@ -939,12 +945,69 @@ the credential (`delete_token`); to cut a whole tenant, suspend it (`update_tena
 
 ### 5.5 Model usage
 
-The hive records **every call its nodes make to a model**: one record per call, charged to a
-tenant. Your tenant's records are the calls of its nodes and the calls the hive makes for them: its
-memory of a conversation is charged to the tenant of the agent in it (with no agent, to the tenant
-of the person who wrote each turn), its frontdesk to the case's tenant. **The hive's own spending
-(Archi, the admin) is charged to the root tenant, which no op reads.** Pricing is yours, record by
-record.
+The hive attributes each recorded model call to a tenant. Its history includes its own nodes,
+memory (the conversation agent's tenant, or the writer's when there is no agent) and Frontdesk
+(the case's tenant). Archi and the admin's work belongs to root and is outside this API.
+
+#### Tenant AI credit (A-569, pending release)
+
+Use `get_usage_limit` for the balance enforced by Fluxbee. Use `get_usage` for detailed
+history. That history includes work the platform pays for, including memory and Frontdesk.
+For a detailed breakdown, only `tenant_source: "node"` can debit the tenant's credit.
+Calls made while unlimited remain visible in history. Cloud owns pricing, renewals,
+cancellations, expiry and payment processing. The balance never changes with the date.
+
+All four operations require the tenant id at the root. No other parameters are accepted.
+
+| Operation | Fields in `params` | Effect |
+|---|---|---|
+| `get_usage_limit` | none | Read the current balance and decision. |
+| `reset_usage` | `operation_id`, `tokens` (positive integer) | Add exactly this many tokens to the available balance. Keep all spend. |
+| `set_usage_limit` | `operation_id`, `limit_tokens` (nonnegative integer) | Set the absolute maximum including what was already spent. Zero blocks. |
+| `remove_usage_limit` | `operation_id` | Make access unlimited. Preserve the accumulated spend. |
+
+Use a fresh `operation_id` per tenant and change, 1–128 ASCII letters, digits or
+`- _ . :`. Reuse that same id and payload for every retry of that change, even after a timeout.
+The envelope's `request_id` is for tracing. The server rejects reuse of an operation id for
+different input with `OPERATION_CONFLICT`. Sequence dependent writes for a tenant.
+Maximum values and results must fit signed 64-bit integers. Use exact integer arithmetic.
+
+To give the tenant another 100,000 tokens, send
+
+```json
+{
+  "op": "reset_usage",
+  "tenant_id": "tnt:22222222-2222-4222-8222-222222222222",
+  "params": {"operation_id": "cloud:grant-183", "tokens": 100000}
+}
+```
+
+With 15,000 used and 5,000 available before the grant, the result looks like this
+
+```json
+{
+  "status": "ok",
+  "tenant_id": "tnt:22222222-2222-4222-8222-222222222222",
+  "limit_tokens": 120000,
+  "used_tokens": 15000,
+  "available_tokens": 105000,
+  "blocked": false,
+  "revision": 17,
+  "replayed": false
+}
+```
+
+All four actions return the current state in `result`. An unlimited tenant has null
+`limit_tokens` and `available_tokens`, and `blocked: false`. A top-up while unlimited
+starts a limit at current spend plus the grant. `replayed: true` means this operation already
+ran. The returned figures may have changed in the meantime. `revision` orders changes to
+access for the installation. It can stay unchanged after a load or a debit.
+
+A malformed request or overflow gives `INVALID_REQUEST`. A missing tenant gives
+`TENANT_NOT_FOUND`. On `USAGE_UNAVAILABLE` retry the same instruction with the same id.
+Storage confirms the balance before every worker has necessarily received the change.
+Consumption arrives asynchronously. Calls can cross a limit while the decision propagates.
+See [the design and operational limits](tenant-ai-credit-v1.md).
 
 #### `get_usage`
 

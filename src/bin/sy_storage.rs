@@ -38,6 +38,9 @@ use fluxbee_sdk::stream::{
 };
 use json_router::router::system_policy::PRIMARY_HIVE_ID;
 
+#[path = "sy_storage/usage_limits.rs"]
+mod usage_limits;
+
 const INBOX_REPLAY_BATCH_SIZE: i64 = 200;
 const INBOX_REPLAY_MAX_ROUNDS: u32 = 20;
 const INBOX_ERROR_MAX_LEN: usize = 1024;
@@ -186,12 +189,13 @@ enum SchemaStep {
 /// table behind it, so it fails instead, and SY.storage exits and retries
 /// (`exit_without_database`). The reset leaves the shared connection's later statements waiting as
 /// long as they need.
-const SCHEMA_STEPS: [SchemaStep; 6] = [
+const SCHEMA_STEPS: [SchemaStep; 7] = [
     SchemaStep::Sql("SET lock_timeout = '5s'"),
     SchemaStep::Sql(TURNS_SCHEMA_SQL),
     SchemaStep::AddTurnsWriter,
     SchemaStep::Sql(INBOX_SCHEMA_SQL),
     SchemaStep::Sql(USAGE_SCHEMA_SQL),
+    SchemaStep::Sql(usage_limits::SCHEMA_SQL),
     SchemaStep::Sql("RESET lock_timeout"),
 ];
 const STORAGE_METRICS_LOG_INTERVAL_SECS: u64 = 30;
@@ -259,6 +263,8 @@ struct Storage {
     /// the first question and again after one failed. A question holds it until it is answered, so
     /// they run one at a time.
     usage_reader: tokio::sync::Mutex<Option<Client>>,
+    /// Wakes the one publisher when a charge or a change of limit changes access.
+    access_changed: tokio::sync::Notify,
     /// What the usage records' checks found since the last report.
     usage_counts: std::sync::Mutex<UsageCounts>,
 }
@@ -405,6 +411,10 @@ async fn main() -> Result<(), StorageError> {
     // usage records as STREAM_BATCH; SY.admin and SY.orchestrator ask for the inbox metrics, and
     // SY.admin for the usage records.
     if let Some(storage) = storage.as_ref() {
+        std::mem::drop(tokio::spawn(usage_limits::publish_access(
+            Arc::clone(storage),
+            Arc::clone(&dispatcher),
+        )));
         std::mem::drop(tokio::spawn(run_storage_metrics_loop(Arc::clone(storage))));
         std::mem::drop(tokio::spawn(run_inbox_maintenance_loop(Arc::clone(
             storage,
@@ -450,6 +460,14 @@ async fn main() -> Result<(), StorageError> {
                     std::mem::drop(tokio::spawn(answer_storage_metrics(
                         storage.clone(),
                         Arc::clone(&metrics_gate),
+                        Arc::clone(&dispatcher),
+                        msg,
+                    )));
+                    continue;
+                }
+                if msg.meta.msg.as_deref() == Some(fluxbee_sdk::usage_limit::MSG_USAGE_LIMIT) {
+                    std::mem::drop(tokio::spawn(usage_limits::answer(
+                        storage.clone(),
                         Arc::clone(&dispatcher),
                         msg,
                     )));
@@ -522,6 +540,7 @@ impl Storage {
             database_config: database_config.clone(),
             usage_reader: tokio::sync::Mutex::new(None),
             usage_counts: std::sync::Mutex::new(UsageCounts::default()),
+            access_changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -926,56 +945,11 @@ ON CONFLICT (dedupe_key) DO NOTHING
         C: GenericClient + Sync,
     {
         let charge = decide_usage_tenant(record, last_attempt, identity_tenant)?;
-        let ts: std::time::SystemTime = chrono::DateTime::parse_from_rfc3339(&record.ts)?.into();
-        let work = record
-            .work
-            .as_ref()
-            .filter(|work| !work.is_empty())
-            .map(json_value)
-            .transpose()?;
-        let inserted = db
-            .execute(
-                r#"
-INSERT INTO llm_usage (
-    record_id, provider_response_id, ts, hive, node_name, node_ilk, tenant_id, tenant_source,
-    claimed_tenant_id, verified, counterpart_ilk, provider, model, served_model, service_tier,
-    kind, outcome, uncached_input, cache_read, cache_write, output, reasoning, raw_usage,
-    trace_id, thread_id, work
-)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
-ON CONFLICT DO NOTHING
-"#,
-                &[
-                    &record.record_id,
-                    &record.provider_response_id,
-                    &ts,
-                    &record.hive,
-                    &record.node_name,
-                    &record.node_ilk,
-                    &charge.tenant_id,
-                    &record.tenant_source.as_str(),
-                    &record.tenant_id,
-                    &charge.verified,
-                    &record.counterpart_ilk,
-                    &record.provider,
-                    &record.model,
-                    &record.served_model,
-                    &record.service_tier,
-                    &record.kind.as_str(),
-                    &record.outcome.as_str(),
-                    &opt_i64(record.uncached_input),
-                    &opt_i64(record.cache_read),
-                    &opt_i64(record.cache_write),
-                    &opt_i64(record.output),
-                    &opt_i64(record.reasoning),
-                    &record.raw_usage,
-                    &record.trace_id,
-                    &record.thread_id,
-                    &work,
-                ],
-            )
-            .await?;
-        if inserted > 0 {
+        let result = usage_limits::record_call(db, record, &charge).await?;
+        if result.access_changed {
+            self.access_changed.notify_one();
+        }
+        if result.inserted {
             let mut counts = self.usage_counts();
             if !charge.verified {
                 counts.unverified += 1;
@@ -1597,6 +1571,7 @@ fn check_usage_record(producer: &str, payload: &Value) -> Result<(), &'static st
         record.reasoning,
     ];
     if chrono::DateTime::parse_from_rfc3339(&record.ts).is_err()
+        || usage_limits::tokens(&record).is_none()
         || counts
             .into_iter()
             .flatten()
@@ -2861,7 +2836,7 @@ mod tests {
         assert!(INBOX_SCHEMA_SQL.contains("source_ts    TIMESTAMPTZ,"));
     }
 
-    /// A database made from zero ends as an upgraded one: three tables, and nothing an upgrade
+    /// A database made from zero ends as an upgraded one: six tables, and nothing an upgrade
     /// dropped (`turns.ctx` and `seq`, cognition's tables) is created again.
     #[test]
     fn a_new_database_has_only_todays_tables() {
@@ -2877,8 +2852,18 @@ mod tests {
             .skip(1)
             .filter_map(|rest| rest.split_whitespace().next())
             .collect();
-        assert_eq!(tables, ["turns", "storage_inbox", "llm_usage"]);
-        assert_eq!(schema.matches("CREATE TABLE").count(), 3);
+        assert_eq!(
+            tables,
+            [
+                "turns",
+                "storage_inbox",
+                "llm_usage",
+                "usage_limits",
+                "usage_limit_operations",
+                "usage_access_revision"
+            ]
+        );
+        assert_eq!(schema.matches("CREATE TABLE").count(), tables.len());
         for gone in ["cognition", "idx_turns_ctx_seq", "DROP "] {
             assert!(!schema.contains(gone), "{gone}");
         }
@@ -2897,6 +2882,7 @@ mod tests {
                 SchemaStep::AddTurnsWriter,
                 SchemaStep::Sql(INBOX_SCHEMA_SQL),
                 SchemaStep::Sql(USAGE_SCHEMA_SQL),
+                SchemaStep::Sql(usage_limits::SCHEMA_SQL),
             ]
         );
     }
@@ -3034,7 +3020,11 @@ mod tests {
     const TENANT: &str = "tnt:22222222-2222-4222-8222-222222222222";
     const OTHER_TENANT: &str = "tnt:33333333-3333-4333-8333-333333333333";
 
-    fn usage_record(node_name: &str, tenant_id: &str, tenant_source: TenantSource) -> UsageRecord {
+    pub(super) fn usage_record(
+        node_name: &str,
+        tenant_id: &str,
+        tenant_source: TenantSource,
+    ) -> UsageRecord {
         UsageRecord {
             record_id: "8b6b3c1e-0000-4000-8000-000000000001".to_string(),
             provider_response_id: Some("msg_01".to_string()),

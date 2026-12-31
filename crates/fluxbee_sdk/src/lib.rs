@@ -30,6 +30,7 @@ pub mod stream;
 pub mod thread;
 pub mod timer;
 pub mod usage;
+pub mod usage_limit;
 pub mod vault;
 
 pub use identity::{

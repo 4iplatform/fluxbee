@@ -22,6 +22,9 @@ use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, VaultSecretChangedPayload,
     VaultSecretInterest, MSG_VAULT_SECRET_CHANGED, SYSTEM_KIND,
 };
+use fluxbee_sdk::usage_limit::{
+    UsageAccessSnapshot, MSG_TNT_SET_AI_ACCESS, MSG_TNT_SET_AI_ACCESS_RESPONSE,
+};
 use fluxbee_sdk::{
     build_node_config_response_message, canonical_identifier, managed_node_config_path, phone_key,
     try_handle_default_node_status, NodeConfig, NodeSender, OperationalRouteProfile, RouteMatch,
@@ -36,11 +39,11 @@ use json_router::mesh_reply::{self, PageAsk};
 use json_router::release_settings::{self, HiveRole};
 use json_router::shm::{
     copy_bytes_with_len, identifier_entry, ilk_work_role_code, now_epoch_ms, sha256_hex_to_bytes,
-    IchEntry, IdentifierEntry, IdentifierScope, IdentityRegionLimits, IdentityRegionReader,
-    IdentityRegionWriter, IlkAliasEntry, IlkEntry, TenantEntry, VocabularyEntry, FLAG_ACTIVE,
-    ICH_CHANNEL_TYPE_MAX_LEN, ICH_NODE_MAX_LEN, IDENTIFIER_MAX_LEN, IDENTIFIER_TYPE_MAX_LEN,
-    IDENTITY_DEFINITION_MAX_HANDBOOKS, IDENTITY_DEFINITION_MAX_SKILLS, ILK_FLAG_VIRTUAL,
-    ILK_WORK_ROLE_CAPABILITY, ILK_WORK_ROLE_NONE,
+    tenant_ai_flags, IchEntry, IdentifierEntry, IdentifierScope, IdentityRegionLimits,
+    IdentityRegionReader, IdentityRegionWriter, IlkAliasEntry, IlkEntry, TenantEntry,
+    VocabularyEntry, FLAG_ACTIVE, ICH_CHANNEL_TYPE_MAX_LEN, ICH_NODE_MAX_LEN, IDENTIFIER_MAX_LEN,
+    IDENTIFIER_TYPE_MAX_LEN, IDENTITY_DEFINITION_MAX_HANDBOOKS, IDENTITY_DEFINITION_MAX_SKILLS,
+    ILK_FLAG_VIRTUAL, ILK_WORK_ROLE_CAPABILITY, ILK_WORK_ROLE_NONE,
 };
 
 type IdentityError = Box<dyn std::error::Error + Send + Sync>;
@@ -70,6 +73,10 @@ const SYNC_OP_DELTA_SUBSCRIBED: &str = "IDENTITY_DELTA_SUBSCRIBED";
 const SYNC_OP_DELTA: &str = "IDENTITY_DELTA";
 const SYNC_OP_DELTA_ACK: &str = "IDENTITY_DELTA_ACK";
 const SYNC_OP_HEARTBEAT: &str = "IDENTITY_SYNC_HEARTBEAT";
+// A complete, expiring permission set on the existing subscription. Like a heartbeat
+// it takes no delta sequence number and expects no ack. A v4 peer without A-569
+// ignores the frame and still receives every numbered identity change in order.
+const SYNC_OP_AI_ACCESS: &str = "IDENTITY_AI_ACCESS";
 // Upstream push (replica → primary, FINDINGS A-385): a replica publishes its hive's SY nodes'
 // system ILKs, the only ILKs it writes, on a stream it opens with `IDENTITY_DELTA_PUBLISH`. The
 // stream's name is older than what it carries, and stays: a primary of 0.1.170 takes such a stream
@@ -1149,6 +1156,8 @@ struct AliasRecord {
 #[derive(Debug, Default, Clone)]
 struct IdentityStore {
     tenants: HashMap<String, TenantRecord>,
+    /// Supplied by SY.storage, never loaded from or written to the identity database.
+    ai_access: Option<UsageAccessSnapshot>,
     ilks: HashMap<String, IlkRecord>,
     /// Who each identifier names (`identifier_key` -> ilk_id): the identifiers of the ILKs that
     /// are not marked. A marked ILK keeps its own in its record, reserved until it is purged.
@@ -1196,6 +1205,9 @@ struct IdentityFullSyncChunk {
     chunk: u32,
     total_chunks: u32,
     tenants: Vec<TenantRecord>,
+    /// Only on the first chunk. An older primary supplies no permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ai_access: Option<UsageAccessSnapshot>,
     ilks: Vec<IlkRecord>,
     aliases: Vec<AliasSnapshotRecord>,
 }
@@ -1217,6 +1229,9 @@ struct IdentitySyncError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum IdentityDelta {
+    AiAccess {
+        snapshot: UsageAccessSnapshot,
+    },
     TenantUpsert {
         tenant: TenantRecord,
     },
@@ -1247,6 +1262,28 @@ struct IdentityDeltaEnvelope {
 }
 
 impl IdentityStore {
+    /// A subscription starts with a full snapshot, then replays changes queued while
+    /// it was taken. An earlier permission must never reopen a tenant in that snapshot.
+    fn accepts_ai_access(&self, next: &UsageAccessSnapshot) -> bool {
+        self.ai_access.as_ref().is_none_or(|held| {
+            next.revision > held.revision
+                || (next.revision == held.revision
+                    && next.issued_at_ms >= held.issued_at_ms
+                    && next.limited == held.limited)
+        })
+    }
+
+    fn take_primary_snapshot(&mut self, mut snapshot: Self) {
+        if snapshot
+            .ai_access
+            .as_ref()
+            .is_some_and(|next| !self.accepts_ai_access(next))
+        {
+            snapshot.ai_access = self.ai_access.take();
+        }
+        *self = snapshot;
+    }
+
     fn tenant_child_count(&self, tenant_id: &str) -> usize {
         self.tenants
             .values()
@@ -5660,6 +5697,7 @@ impl IdentityStore {
                 chunk: (i + 1) as u32,
                 total_chunks: total_chunks as u32,
                 tenants: slice_chunk(&tenants, i, chunk_items),
+                ai_access: if i == 0 { self.ai_access.clone() } else { None },
                 ilks: ilk_groups.next().unwrap_or_default(),
                 aliases: slice_chunk(&aliases, i, chunk_items),
             });
@@ -5674,6 +5712,13 @@ impl IdentityStore {
         let mut store = IdentityStore::default();
 
         for chunk in &ordered {
+            if let Some(snapshot) = &chunk.ai_access {
+                if chunk.chunk != 1 {
+                    return Err("AI access belongs in the first full sync chunk".into());
+                }
+                snapshot.validate()?;
+                store.ai_access = Some(snapshot.clone());
+            }
             for tenant in &chunk.tenants {
                 store
                     .tenants
@@ -5712,6 +5757,11 @@ impl IdentityStore {
 
     fn apply_delta(&mut self, delta: IdentityDelta) {
         match delta {
+            IdentityDelta::AiAccess { snapshot } => {
+                if self.accepts_ai_access(&snapshot) {
+                    self.ai_access = Some(snapshot);
+                }
+            }
             IdentityDelta::TenantUpsert { tenant } => {
                 self.tenants.insert(tenant.tenant_id.clone(), tenant);
             }
@@ -6543,6 +6593,8 @@ fn remove_people_documents(people_dir: &Path, ilk_ids: &[String]) -> io::Result<
 }
 
 struct IdentityRuntime {
+    /// A delayed request from before this primary started cannot seed its new store.
+    started_at_ms: u64,
     hive_id: String,
     is_primary: bool,
     db_config: Option<PgConfig>,
@@ -6617,6 +6669,10 @@ impl IdentityRuntime {
         allowed_prefixes.insert("CONFIG_SET", vec!["SY.admin@"]);
 
         let mut allowed_exacts: HashMap<&'static str, HashSet<String>> = HashMap::new();
+        allowed_exacts.insert(
+            MSG_TNT_SET_AI_ACCESS,
+            HashSet::from([format!("SY.storage@{PRIMARY_HIVE_ID}")]),
+        );
         let mut bootstrap = HashSet::new();
         bootstrap.insert(format!("SY.identity@{}", hive.hive_id));
         allowed_exacts.insert(MSG_ILK_REGISTER, bootstrap.clone());
@@ -6681,6 +6737,7 @@ impl IdentityRuntime {
         }
 
         Self {
+            started_at_ms: now_epoch_ms(),
             hive_id: hive.hive_id.clone(),
             is_primary,
             db_config,
@@ -6961,6 +7018,36 @@ impl IdentityRuntime {
         answer
     }
 
+    fn set_ai_access(
+        &mut self,
+        payload: &Value,
+        now_ms: u64,
+        deltas: &mut Vec<IdentityDeltaEnvelope>,
+    ) -> Value {
+        let snapshot = match serde_json::from_value::<UsageAccessSnapshot>(payload.clone()) {
+            Ok(snapshot) => snapshot,
+            Err(err) => return error_payload("INVALID_REQUEST", &err.to_string()),
+        };
+        if let Err(err) = snapshot.validate() {
+            return error_payload("INVALID_REQUEST", &err);
+        }
+        if snapshot.issued_at_ms < self.started_at_ms
+            || !snapshot.is_fresh(now_ms)
+            || !self.store.accepts_ai_access(&snapshot)
+        {
+            return error_payload("STALE_AI_ACCESS", "expected the latest AI access snapshot");
+        }
+        let revision = snapshot.revision;
+        self.store.ai_access = Some(snapshot.clone());
+        deltas.push(IdentityDeltaEnvelope {
+            version: IDENTITY_SYNC_VERSION,
+            operation: SYNC_OP_AI_ACCESS.to_string(),
+            seq: 0,
+            delta: IdentityDelta::AiAccess { snapshot },
+        });
+        json!({"status": "ok", "revision": revision})
+    }
+
     async fn process_system_message(
         &mut self,
         sender: &NodeSender,
@@ -6978,6 +7065,10 @@ impl IdentityRuntime {
         let action_started = Instant::now();
         let trace_id = msg.routing.trace_id.clone();
         let src_l2_name = msg.routing.src_l2_name.as_deref();
+
+        if action == MSG_TNT_SET_AI_ACCESS && msg.meta.via_tap {
+            return Ok(Vec::new());
+        }
 
         if action == MSG_ILK_PROVISION {
             // Not the payload: its `address` is the person's own handle (phone, email, user id).
@@ -7134,7 +7225,8 @@ impl IdentityRuntime {
         }
 
         let mut deltas: Vec<IdentityDeltaEnvelope> = Vec::new();
-        let payload = match action {
+        let mut payload = match action {
+            MSG_TNT_SET_AI_ACCESS => self.set_ai_access(&msg.payload, now_epoch_ms(), &mut deltas),
             MSG_ILK_LIST => match list_page_ask(&msg.payload, "ilk") {
                 Ok(page) => self.store.list_ilks_payload(
                     payload_include_deleted(&msg.payload),
@@ -8095,6 +8187,7 @@ impl IdentityRuntime {
                 // the local SHM is stale until the next successful apply, but the
                 // durable store, replicas, and the response stay consistent.
                 match apply_identity_shm_deltas(writer, &self.store, action, &deltas) {
+                    Ok(()) if action == MSG_TNT_SET_AI_ACCESS => {}
                     Ok(()) => {
                         let shm_state = writer.debug_state();
                         tracing::info!(
@@ -8112,6 +8205,12 @@ impl IdentityRuntime {
                         );
                     }
                     Err(err) => {
+                        if action == MSG_TNT_SET_AI_ACCESS {
+                            payload = error_payload(
+                                "SHM_UNAVAILABLE",
+                                "AI access could not be published locally",
+                            );
+                        }
                         tracing::error!(
                             action,
                             trace_id = %trace_id,
@@ -8122,9 +8221,20 @@ impl IdentityRuntime {
                         );
                     }
                 }
+            } else if action == MSG_TNT_SET_AI_ACCESS {
+                payload = error_payload("SHM_UNAVAILABLE", "identity SHM is not available");
             }
         }
 
+        if action == MSG_TNT_SET_AI_ACCESS {
+            // A lost response must not hold back the copy for workers.
+            if let Err(err) =
+                send_system_response(sender, msg, response_name(action), payload).await
+            {
+                tracing::warn!(error = %err, "could not answer SY.storage's AI access update");
+            }
+            return Ok(deltas);
+        }
         tracing::info!(
             action,
             trace_id = %trace_id,
@@ -8611,10 +8721,19 @@ async fn main() -> Result<(), IdentityError> {
                             // primary purged meanwhile is gone with the old store: a retired
                             // system ILK whose IlkDelete this replica missed included (A-191).
                             let metrics = store.metrics();
-                            runtime.store = *store;
+                            runtime.store.take_primary_snapshot(*store);
                             replica_has_baseline = true;
                             runtime.store.ensure_system_ilks_from_hive(&hive);
                             tracing::info!(metrics = %metrics, "identity full sync applied (delta stream subscribed)");
+                        }
+                        ReplicaSyncEvent::Delta(envelope) if envelope.operation == SYNC_OP_AI_ACCESS => {
+                            runtime.store.apply_delta(envelope.delta);
+                            if let (Some(writer), Some(access)) = (identity_shm.as_mut(), &runtime.store.ai_access) {
+                                if let Err(err) = writer.write_ai_access(access) {
+                                    tracing::warn!(error = %err, "identity could not publish the replica's AI access");
+                                }
+                            }
+                            continue;
                         }
                         ReplicaSyncEvent::Delta(envelope) => {
                             let reseeded = runtime.store.apply_primary_delta(envelope.delta, &hive);
@@ -8983,7 +9102,9 @@ fn identity_shm_entries(store: &IdentityStore) -> Result<IdentityShmEntries, Ide
             );
             continue;
         }
-        entries.tenants.push(tenant_entry_from_record(tenant)?);
+        entries
+            .tenants
+            .push(tenant_entry_from_record(tenant, store.ai_access.as_ref())?);
     }
 
     let mut ilk_ids: Vec<String> = store.ilks.keys().cloned().collect();
@@ -9106,13 +9227,14 @@ fn sync_identity_shm_mappings(
     store: &IdentityStore,
 ) -> Result<(), IdentityError> {
     let entries = identity_shm_entries(store)?;
-    writer.write_snapshot_entries(
+    writer.write_snapshot_with_access(
         &entries.tenants,
         &entries.ilks,
         &entries.ichs,
         &entries.identifiers,
         &entries.aliases,
         &entries.vocabulary,
+        store.ai_access.as_ref(),
     )?;
     tracing::debug!(
         tenant_count = entries.tenants.len(),
@@ -9125,7 +9247,10 @@ fn sync_identity_shm_mappings(
     Ok(())
 }
 
-fn tenant_entry_from_record(tenant: &TenantRecord) -> Result<TenantEntry, IdentityError> {
+fn tenant_entry_from_record(
+    tenant: &TenantRecord,
+    access: Option<&UsageAccessSnapshot>,
+) -> Result<TenantEntry, IdentityError> {
     let tenant_uuid = parse_prefixed_uuid(&tenant.tenant_id, "tnt")?;
     let now_ms = now_epoch_ms();
     let mut entry = TenantEntry {
@@ -9133,7 +9258,7 @@ fn tenant_entry_from_record(tenant: &TenantRecord) -> Result<TenantEntry, Identi
         name: [0u8; 128],
         domain: [0u8; 128],
         status: parse_tenant_status_for_shm(&tenant.status),
-        flags: FLAG_ACTIVE,
+        flags: FLAG_ACTIVE | tenant_ai_flags(&tenant.tenant_id, access),
         _pad0: [0u8; 5],
         max_ilks: tenant
             .settings
@@ -9343,10 +9468,12 @@ fn alias_entry_from_record(alias: &AliasSnapshotRecord) -> Result<IlkAliasEntry,
 fn apply_identity_shm_delta(
     writer: &mut IdentityRegionWriter,
     delta: &IdentityDelta,
+    access: Option<&UsageAccessSnapshot>,
 ) -> Result<(), IdentityError> {
     match delta {
+        IdentityDelta::AiAccess { snapshot } => writer.write_ai_access(snapshot)?,
         IdentityDelta::TenantUpsert { tenant } => {
-            writer.upsert_tenant_entry(tenant_entry_from_record(tenant)?)?;
+            writer.upsert_tenant_entry(tenant_entry_from_record(tenant, access)?)?;
         }
         IdentityDelta::TenantDelete { .. } => {
             return Err("tenant purge rebuilds the full identity snapshot".into());
@@ -9448,7 +9575,7 @@ fn apply_identity_shm_deltas(
     }
 
     for delta in deltas {
-        if let Err(err) = apply_identity_shm_delta(writer, &delta.delta) {
+        if let Err(err) = apply_identity_shm_delta(writer, &delta.delta, store.ai_access.as_ref()) {
             tracing::warn!(
                 action,
                 error = %err,
@@ -10079,6 +10206,10 @@ async fn serve_delta_subscriber(
             if flush_timed(&mut write_half).await.is_err() {
                 return;
             }
+            if envelope.operation == SYNC_OP_AI_ACCESS {
+                acked = true;
+                break;
+            }
             match wait_for_delta_ack(&mut reader, envelope.seq).await {
                 Ok(()) => {
                     acked = true;
@@ -10237,6 +10368,9 @@ fn delta_envelope(delta: IdentityDelta) -> IdentityDeltaEnvelope {
 
 fn assign_delta_seqs(deltas: &mut [IdentityDeltaEnvelope], next_seq: &mut u64) {
     for delta in deltas.iter_mut() {
+        if delta.operation == SYNC_OP_AI_ACCESS {
+            continue;
+        }
         delta.seq = *next_seq;
         *next_seq = next_seq.saturating_add(1);
     }
@@ -10417,6 +10551,15 @@ async fn read_delta_stream(
 
         check_sync_frame_version(raw)?;
         if let Ok(envelope) = serde_json::from_str::<IdentityDeltaEnvelope>(raw) {
+            if let IdentityDelta::AiAccess { snapshot } = &envelope.delta {
+                if envelope.operation != SYNC_OP_AI_ACCESS || envelope.seq != 0 {
+                    return Err("invalid AI access frame".into());
+                }
+                snapshot.validate()?;
+                sink.send(ReplicaSyncEvent::Delta(envelope))
+                    .map_err(|_| "delta sink dropped")?;
+                continue;
+            }
             if envelope.operation == SYNC_OP_DELTA {
                 if envelope.seq == 0 {
                     return Err("delta stream payload with seq=0 is invalid".into());
@@ -10944,6 +11087,7 @@ use fluxbee_sdk::deterministic_system_ilk_id;
 
 fn response_name(action: &str) -> &'static str {
     match action {
+        MSG_TNT_SET_AI_ACCESS => MSG_TNT_SET_AI_ACCESS_RESPONSE,
         MSG_ILK_PROVISION => MSG_ILK_PROVISION_RESPONSE,
         MSG_ILK_SET_TENANT => MSG_ILK_SET_TENANT_RESPONSE,
         MSG_ILK_LIST => MSG_ILK_LIST_RESPONSE,
@@ -10982,7 +11126,8 @@ fn response_name(action: &str) -> &'static str {
 fn action_requires_primary(action: &str) -> bool {
     matches!(
         action,
-        MSG_ILK_PROVISION
+        MSG_TNT_SET_AI_ACCESS
+            | MSG_ILK_PROVISION
             | MSG_ILK_REGISTER
             | MSG_ILK_BEGIN_REGISTRATION
             | MSG_ILK_CANCEL_REGISTRATION
@@ -13294,6 +13439,217 @@ mod tests {
             identity: None,
             blob: None,
         }
+    }
+
+    #[test]
+    fn ai_access_has_one_source_and_one_order_across_full_sync_and_replay() {
+        let mut runtime = IdentityRuntime::new(&test_hive(None), PathBuf::new(), true, None);
+        let action = MSG_TNT_SET_AI_ACCESS;
+        assert!(action_requires_primary(action));
+        assert_eq!(response_name(action), MSG_TNT_SET_AI_ACCESS_RESPONSE);
+        assert!(runtime.is_authorized(action, Some("SY.storage@motherbee")));
+        for caller in [
+            None,
+            Some(TEST_ADMIN),
+            Some(TEST_CLOUD_RELAY),
+            Some("SY.storage@worker1"),
+            Some("SY.storage.extra@motherbee"),
+        ] {
+            assert!(!runtime.is_authorized(action, caller));
+        }
+
+        runtime.store = update_fixture();
+        let tenant = "tnt:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let before = runtime.store.get_tenant_payload(tenant).unwrap();
+        let now = runtime.started_at_ms;
+        let snapshot = |revision: u64, issued_at_ms: u64, blocked: bool| {
+            json!({
+                "revision": revision, "issued_at_ms": issued_at_ms, "limited": {(tenant): blocked},
+            })
+        };
+        let mut deltas = Vec::new();
+        for request in [
+            snapshot(1, now - 1, false),
+            json!({"revision": 1, "issued_at_ms": now}),
+            json!({"revision": 1, "issued_at_ms": now, "limited": {"bad": true}}),
+        ] {
+            assert_eq!(
+                runtime.set_ai_access(&request, now, &mut deltas)["status"],
+                "error"
+            );
+        }
+        assert!(deltas.is_empty());
+        assert!(runtime.store.ai_access.is_none());
+        for request in [
+            snapshot(1, now, false),
+            snapshot(2, now, true),
+            snapshot(2, now + 1, true),
+        ] {
+            let reply = runtime.set_ai_access(&request, now + 1, &mut deltas);
+            assert_eq!(
+                reply,
+                json!({"status":"ok", "revision":request["revision"]})
+            );
+        }
+        for request in [
+            snapshot(1, now + 2, false),
+            snapshot(2, now, true),
+            snapshot(2, now + 2, false),
+        ] {
+            assert_eq!(
+                runtime.set_ai_access(&request, now + 2, &mut deltas)["error_code"],
+                "STALE_AI_ACCESS"
+            );
+        }
+        assert_eq!(deltas.len(), 3);
+        assert_eq!(before, runtime.store.get_tenant_payload(tenant).unwrap());
+        let chunks = runtime.store.build_full_sync_chunks(1, usize::MAX);
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().skip(1).all(|chunk| chunk.ai_access.is_none()));
+        let wire = serde_json::to_vec(&chunks).unwrap();
+        let copy: Vec<IdentityFullSyncChunk> = serde_json::from_slice(&wire).unwrap();
+        let mut replica = IdentityStore::from_full_sync_chunks(&copy).unwrap();
+        assert_eq!(replica.ai_access, runtime.store.ai_access);
+        // An earlier grant queued before the snapshot must not undo the block.
+        replica.apply_delta(deltas[0].delta.clone());
+        assert_eq!(replica.ai_access, runtime.store.ai_access);
+        let mut previous = update_fixture();
+        previous.apply_delta(deltas[0].delta.clone());
+        replica.take_primary_snapshot(previous);
+        assert_eq!(replica.ai_access, runtime.store.ai_access);
+        replica.take_primary_snapshot(update_fixture());
+        assert!(
+            replica.ai_access.is_none(),
+            "a primary with no fresh copy yet"
+        );
+    }
+
+    #[tokio::test]
+    async fn storage_alone_publishes_ai_access_and_identity_updates_keep_it() {
+        use fluxbee_sdk::identity::{tenant_ai_access_in_hive_id, tenant_status_in_hive_id};
+        use fluxbee_sdk::usage_limit::{AiAccess, ACCESS_MAX_AGE_MS};
+
+        let hive = format!("ai-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let name = identity_shm_name(&hive);
+        let limits = IdentityRegionLimits {
+            max_tenants: 4,
+            max_ilks: 4,
+            max_vocabulary: 1,
+            max_ilk_aliases: 4,
+        };
+        let open = || {
+            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), &hive, true, limits)
+                .unwrap()
+        };
+        let mut writer = open();
+        let mut runtime = IdentityRuntime::new(
+            &test_hive(None),
+            PathBuf::new(),
+            true,
+            Some(PgConfig::new()),
+        );
+        runtime.store = update_fixture();
+        sync_identity_shm_mappings(&mut writer, &runtime.store).unwrap();
+        let acme = "tnt:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let globex = "tnt:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let deleted = "tnt:cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let read = |id| tenant_ai_access_in_hive_id(&hive, id).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Unavailable));
+        assert_eq!(read(deleted), None);
+        let node = "SY.identity@motherbee";
+        let (client, mut harness) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            node,
+            build_identity_rpc_profile().unwrap(),
+        );
+        let mut control = IdentityControlState {
+            schema_version: IDENTITY_CONFIG_SCHEMA_VERSION,
+            config_version: 0,
+            secret_source: IdentityDbSecretSource::Missing,
+            db_ready: true,
+            last_error: None,
+        };
+        for via_tap in [true, false] {
+            let request = Message {
+                routing: Routing {
+                    src: Uuid::new_v4().to_string(),
+                    src_l2_name: Some("SY.storage@motherbee".into()),
+                    dst: Destination::Unicast(node.into()),
+                    ttl: 16,
+                    trace_id: Uuid::new_v4().to_string(),
+                },
+                meta: Meta {
+                    msg_type: SYSTEM_KIND.into(),
+                    msg: Some(MSG_TNT_SET_AI_ACCESS.into()),
+                    via_tap,
+                    ..Meta::default()
+                },
+                payload: json!({"revision": 3, "issued_at_ms": now_epoch_ms(), "limited": {(acme):true}}),
+            };
+            let deltas = runtime
+                .process_system_message(
+                    &client.sender_snapshot(),
+                    &request,
+                    Some(&mut writer),
+                    &mut control,
+                    node,
+                )
+                .await
+                .unwrap();
+            if via_tap {
+                assert!(deltas.is_empty());
+                assert!(runtime.store.ai_access.is_none());
+            } else {
+                assert_eq!(deltas.len(), 1);
+                let reply = harness
+                    .next_outgoing_within(Duration::from_secs(1))
+                    .await
+                    .unwrap();
+                assert_eq!(reply.routing.trace_id, request.routing.trace_id);
+                assert_eq!(reply.payload, json!({"status":"ok", "revision":3}));
+            }
+        }
+        assert_eq!(read(acme), Some(AiAccess::Blocked));
+        assert_eq!(read(globex), Some(AiAccess::Unlimited));
+        assert_eq!(
+            tenant_status_in_hive_id(&hive, acme).unwrap().as_deref(),
+            Some("active")
+        );
+        let store = &mut runtime.store;
+        store
+            .update_tenant(tenant_update(acme, Some("Acme Ltd"), None))
+            .unwrap();
+        let delta = delta_envelope(IdentityDelta::TenantUpsert {
+            tenant: store.tenants[acme].clone(),
+        });
+        apply_identity_shm_deltas(&mut writer, store, MSG_TNT_UPDATE, &[delta]).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Blocked));
+        store
+            .update_tenant(tenant_update(globex, Some("Globex Ltd"), None))
+            .unwrap();
+        sync_identity_shm_mappings(&mut writer, store).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Blocked));
+        assert_eq!(read(globex), Some(AiAccess::Unlimited));
+        // Rebuilding or sending the local heartbeat cannot extend Storage's permission.
+        store.ai_access.as_mut().unwrap().issued_at_ms = now_epoch_ms() - ACCESS_MAX_AGE_MS;
+        sync_identity_shm_mappings(&mut writer, store).unwrap();
+        writer.update_heartbeat();
+        assert_eq!(read(acme), Some(AiAccess::Unavailable));
+        assert_eq!(read(globex), Some(AiAccess::Unavailable));
+        let snapshot = store.ai_access.as_mut().unwrap();
+        snapshot.issued_at_ms = now_epoch_ms();
+        writer.write_ai_access(snapshot).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Blocked));
+        snapshot.revision += 1;
+        snapshot.limited.clear();
+        snapshot.limited.insert(globex.into(), false);
+        writer.write_ai_access(snapshot).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Unlimited));
+        assert_eq!(read(globex), Some(AiAccess::Allowed));
+        drop(writer);
+        let _restarted = open();
+        assert_eq!(read(globex), Some(AiAccess::Unavailable));
+        let cstr = std::ffi::CString::new(name).unwrap();
+        let _ = nix::sys::mman::shm_unlink(cstr.as_c_str());
     }
 
     #[test]
@@ -17750,6 +18106,47 @@ mod tests {
         register_delta_subscriber(&mut subscribers, new);
         assert_eq!(subscribers.len(), 2);
         assert!(subscribers.iter().all(|tx| !tx.is_closed()));
+    }
+
+    #[tokio::test]
+    async fn access_refreshes_keep_the_subscriptions_numbered_deltas_in_order() {
+        let ((p_reader, p_writer), (mut r_reader, mut r_writer)) = sync_link().await;
+        let (tx, rx) = mpsc::channel(4);
+        let (sink, mut events) = mpsc::unbounded_channel();
+        let mut runtime = IdentityRuntime::new(&test_hive(None), PathBuf::new(), true, None);
+        let now = now_epoch_ms();
+        let mut changes = vec![ilk_delete_envelope(0)];
+        runtime.set_ai_access(
+            &json!({"revision": 0, "issued_at_ms": now, "limited": {}}),
+            now,
+            &mut changes,
+        );
+        changes.push(ilk_delete_envelope(0));
+        let mut next = 8;
+        assign_delta_seqs(&mut changes, &mut next);
+        assert_eq!(next, 10);
+        broadcast_deltas(&mut vec![tx], &changes);
+        let limit = Duration::from_secs(5);
+        let primary = tokio::spawn(serve_delta_subscriber(p_reader, p_writer, rx, limit));
+        time::timeout(
+            limit,
+            read_delta_stream(&mut r_reader, &mut r_writer, &sink, limit),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        primary.await.unwrap();
+        for (operation, seq) in [
+            (SYNC_OP_DELTA, 8),
+            (SYNC_OP_AI_ACCESS, 0),
+            (SYNC_OP_DELTA, 9),
+        ] {
+            let ReplicaSyncEvent::Delta(envelope) = events.try_recv().unwrap() else {
+                panic!("expected a delta")
+            };
+            assert_eq!(envelope.operation, operation);
+            assert_eq!(envelope.seq, seq);
+        }
     }
 
     #[tokio::test]

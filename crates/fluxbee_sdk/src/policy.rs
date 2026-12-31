@@ -96,6 +96,7 @@ pub fn classify_admin_action(action: &str) -> Option<ActionClass> {
         | "get_hive"
         | "list_nodes"
         | "list_tenant_nodes"
+        | "get_usage_limit"
         | "get_node_status"
         | "node_help"
         | "get_node_config"
@@ -111,6 +112,9 @@ pub fn classify_admin_action(action: &str) -> Option<ActionClass> {
         | "get_runtime"
         | "node_control_config_get" => Some(ActionClass::Read),
         "set_node_config"
+        | "set_usage_limit"
+        | "reset_usage"
+        | "remove_usage_limit"
         | "node_control_config_set"
         | "publish_artifact"
         | "unpublish_artifact"
@@ -220,6 +224,13 @@ mod tests {
 
     #[test]
     fn classifies_known_admin_actions() {
+        assert_eq!(
+            classify_admin_action("get_usage_limit"),
+            Some(ActionClass::Read)
+        );
+        for action in ["set_usage_limit", "reset_usage", "remove_usage_limit"] {
+            assert_eq!(classify_admin_action(action), Some(ActionClass::Write));
+        }
         assert_eq!(
             classify_admin_action("run_node"),
             Some(ActionClass::NodeLifecycle)
