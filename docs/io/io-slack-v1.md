@@ -1860,6 +1860,10 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    channel's door when it starts**, built from its own contract, no address in its answer; how Cloud reads the
    address is decided too: in `cd_get` of the connection's deployment, added by the hive's side (*"si, la
    dirección va en cd_get"*); Cloud asks through its door as always, and no action is new.
+   **Decided too (*"si, connected recién con la puerta abierta"*):** a channel that is called in says
+   `connected` once its login passed, identity holds its channel and its channel's door is open; until
+   the door is open, `connecting` with a `detail`, `DEGRADED`, asking again by itself; whether the
+   provider calls is a datum (the door's last call), no state.
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
