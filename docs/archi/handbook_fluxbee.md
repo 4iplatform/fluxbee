@@ -1241,15 +1241,35 @@ A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (
 
 ### 4.3 IO nodes
 
-> **Only the mailbox, and only as a connection.** Since 0.1.179 the channel IOs are written again,
-> one by one, on the IO skeleton. Since 0.1.189 the first is installed: `io.email.imap`, an ED's
-> mailbox over IMAP and SMTP. SY.deploy launches it as an ED's connection (`email-imap` 2,
-> §4.4.7): never `run_node` it or stage it in a plan. Since 0.1.219 a second is installed,
-> `io.chat.slack`, an ED's own Slack app (`chat-slack` 1, a connection too): it connects and
-> takes or sends no message yet, so tell the operator Slack is not available for messages yet.
+> **Only the mailbox and Slack, and only as connections.** Since 0.1.179 the channel IOs are
+> written again, one by one, on the IO skeleton. Since 0.1.189 the first is installed:
+> `io.email.imap`, an ED's mailbox over IMAP and SMTP. SY.deploy launches it as an ED's connection
+> (`email-imap` 2, §4.4.7): never `run_node` it or stage it in a plan. A second is installed,
+> `io.chat.slack` (`chat-slack` 2 since 0.1.241, a connection too): the ED is a member of the
+> Slack workspace, through one Slack app for the whole workspace, and takes and answers direct
+> messages. Channels and group conversations are not in yet: tell the operator so.
 > No other channel IO is installed (WhatsApp, the HTTP API and the rest): never `run_node` one
 > or stage it in a plan, and tell the operator that channel is not available yet. Where the
 > workflow sections above name `io.slack`, `io.wapp` or `io.api`, they say how those IOs were.
+
+**A channel its provider calls has one door** (Slack, since 0.1.241; docs/edge-ingress-spec-v6.md
+§18). It is one public address on the installation's edge for the whole channel, shared by every
+node of that channel.
+
+- A node asks for its channel's door by itself when it starts. Opening or closing a door is never
+  yours: do not plan `externalize` for a channel.
+- Read it with `GET /channels/<channel>/door` (`get_channel_door`), for one
+  `GET /channels/slack/door`: `open`, and with the door open `public_url`, the address the
+  provider is given (for Slack, the app's events Request URL). A connection's `cd_get` shows the
+  same `door` block beside its node.
+- That address holds the door's key. Give it to the operator who asks for it, and never write it
+  in a plan or a note.
+- A node whose connection says `connecting` and whose status names `door.last_refusal` is
+  waiting for its door: read the refusal's code and text to the operator. It asks again by
+  itself.
+- `door.calls` in the node's status counts the calls that reached it and the ones that passed
+  its check. Calls that reach it and none that passes point to the provider's signing secret in
+  the connection's vault entry.
 
 Use for external ingress/egress only:
 - HTTP/API
