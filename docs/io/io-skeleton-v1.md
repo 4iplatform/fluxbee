@@ -219,7 +219,8 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - its config key;
   - typed fields: text, number, yes/no, list or object;
   - credentials, each with its vault resource type;
-  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge;
+  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge. *Agreed
+    2026-12-31, not built:* `called_in` always carries the channel's door (row 11);
   - how its messages arrive: in pieces, the default, or `whole_messages()`, as a mail does
     ([stage 2](io-skeleton-v1-stage-2.md) §2). It is the channel's nature, not a config's choice;
   - the type of identifier it finds its people by besides its own addresses, when it has a
@@ -256,8 +257,11 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
     pieces (a `Went`): the writer's address, the conversation, the ids of the arrivals the window
     joined, and whether their one message reached its node, `Ok` or a `NotTaken` as `arrived`
     gives (rows 6 and 7). Since the Slack IO's stage 2;
-  - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
-  - `connection(state)` reports the connection of a channel that dials out;
+  - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it.
+    *Agreed 2026-12-31, not built:* a door's call, with its body's exact bytes and no reply
+    to give (row 11);
+  - `connection(state)` reports the connection of a channel that dials out. *Agreed
+    2026-12-31, not built:* of one that is called in too (row 11);
   - `address(address)` tells the node's own address, for a channel that learns it once connected
     (its `address()` is `None`). Until then nothing is taken from the channel (`no_address`, for the
     moment) and nothing is sent (row 10). Since the Slack IO's stage 1.
@@ -410,7 +414,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
     `DEGRADED` with its `code` and `detail` in `last_error`, after any of the reasons above. The
     channel goes on: one that cannot go on returns from `listen`.
-  - A channel called in has no connection of its own, so it is `HEALTHY` without one.
+  - A channel called in has no connection of its own, so it is `HEALTHY` without one. *Agreed
+    2026-12-31, not built:* it reports a connection as one that dials out does, `connected`
+    once its login passed, identity holds its channel and its channel's door is open; until
+    the door is open it reads `DEGRADED` with `connecting` (row 11).
 
 ### Row 5: its credentials
 
@@ -762,6 +769,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
     - A node that proved its address keeps it: a login that fails later in the instance, or in a
       later instance, takes nothing back. The channel ends when its node is retired.
     - A channel called in logs in nowhere: its channel is written once it has its address.
+      *Agreed 2026-12-31, not built:* its login is its own check of its credential, reported
+      as a connection (row 11).
     - The login proves a mailbox on the server the order names, not that the address is the
       customer's own: a whole proof would be a code the system sends to it. Not built.
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
@@ -810,19 +819,57 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 
 - **The family:** the contract names its message family, `io.<name>.inbound.v1`. SY.edge sends each
   call to the node as a message of that family, on the requests lane, and `listen` takes it.
-- **A shared door (one address for every node of a channel):** the operator asks SY.admin for
-  the channel's door (`externalize { channel, edge_node }`), and SY.admin builds the row from a
-  running node's contract. The edge answers the provider's greeting itself.
-  *Agreed 2026-12-30:* the fan-out became the edge's shared door
-  ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18): the edge's and SY.admin's part is
-  built (§18.11), the skeleton's is not. The contract also declares the door's data (the
-  provider's greeting and the headers handed in, with the types of `fluxbee_sdk::shared_door`),
-  the call gives its channel the body's exact bytes and those headers, and a node called in says
-  `connected` once its login passed and identity holds its channel. Its details are talked
-  before its code.
-- **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and keeps
-  it published. `request.reply(body)` answers the call with HTTP 200 and that body; a node cannot
-  choose the status. It is built with the first node that needs it.
+- **A shared door (one address for every node of a channel):** the edge's and SY.admin's part is
+  built ([edge-ingress-spec-v6](../edge-ingress-spec-v6.md) §18.11): the operator asks SY.admin
+  for the channel's door, SY.admin builds the row from a running node's contract, and the edge
+  answers the provider's greeting itself.
+- **The skeleton's part: agreed 2026-12-31 by points, not built.** The operator's words are in
+  [io-slack-v1](io-slack-v1.md) §12.12, and SY.admin's side of it in the edge's spec, §18.12.
+  - **The door is declared in the channel's code, in its contract.** It is the channel's nature,
+    as "arrives whole" is: never a config's field, an order's or Cloud's data.
+    - `called_in` always carries its door: the provider's greeting and the headers handed in, in
+      the types of `fluxbee_sdk::shared_door`, which the skeleton hands on as its own (a channel's
+      node does not depend on the SDK). The bounds have one text, the SDK's, for the edge,
+      SY.admin and the skeleton.
+    - A declaration out of those bounds is the developer's mistake, as any of the contract's: the
+      node does not start, and the channel's contract test fails in CI.
+    - The door holds no secret and no id of a provider's app. The secret that signs a call stays
+      the node's credential.
+    - The `called_in()` with no door goes: no node uses it.
+  - **A call, as the channel gets it:** its body as the exact bytes that came (the skeleton undoes
+    the edge's wrapper), the declared headers that came, as text by name, and the method, the
+    path after the key and the query. So the channel checks its provider's signature.
+    - There is no reply to give: the edge answered the provider already.
+    - A message of the family that has no door's shape is dropped with a warning.
+    - The channel keeps a call that is its own and drops the rest without a word, and tells the
+      skeleton when a call passed its check (its provider's signature).
+    - A call that comes while the channel does not run is dropped with a warning, as today. The
+      node's own sweep covers what it missed.
+  - **The node asks for its channel's door.** The skeleton does, not the channel's code, as soon
+    as the node runs and is on its router: before its login and whatever its login says, so the
+    address is there before the first credential is.
+    - The ask names the channel alone: no edge, no data.
+    - Until a yes it is asked again by itself, after 5, 10, 20 and 40 seconds and then every
+      minute, for as long as the node runs. Every refusal is tried again and none stops the node.
+    - After the yes the node asks no more in that run. Each start asks again, and asking again
+      gives the same door.
+    - The yes brings no address: a node never holds its door's address.
+    - Not built: a node noticing that its door was closed or lost after the yes. The next start
+      of any node of the channel opens it again.
+  - **Its connection.** A channel that is called in reports a connection as one that dials out
+    does (row 4), its login being its own check of its credential. It is `connected` once its
+    login passed, identity holds its channel and its channel's door is open.
+    - Until the door is open, `state` is `connecting`, with a `detail` that carries the last
+      refusal's code and words, and the node reads `DEGRADED` with `connecting`.
+    - Whether the provider calls is a datum, no state: the status counts the calls that reached
+      the node and the ones that passed the channel's check, with how long ago the last one
+      passed.
+  - **The version it runs** is in its `CONFIG_GET` answer (`runtime_version`), so SY.admin says
+    which version a door was built from.
+- **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and
+  keeps it published, and answers its calls (HTTP 200 and a body; a node cannot choose the
+  status). It is built with the first node that needs it. *Agreed 2026-12-31:* until then the
+  reply path (`request.reply`) leaves the skeleton, with the `called_in()` that has no door.
 - A node never opens a listener of its own.
 
 ### Row 12: the main loop

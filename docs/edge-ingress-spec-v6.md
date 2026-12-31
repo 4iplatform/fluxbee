@@ -65,6 +65,8 @@ the normal admin command plane, with **no inbound path into the mesh control pla
   or expose another node.
 - *(2026-12-30) A shared door (§18) has no owning node, so I8 cannot authorize it: it is the
   operator's act, asked once for a channel. I8 holds unchanged for a row with one owner.*
+- *(2026-12-31) Agreed, not built: a channel's node asks for its own channel's door, and
+  SY.admin admits it for that channel alone (§18.12). Closing a door stays the operator's.*
 
 ---
 
@@ -561,8 +563,9 @@ Meta's (WhatsApp), the tested case that keeps what July built:
 
 ### 18.4 The operator's act (SY.admin)
 
-- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone. By which route
-  it is asked is open (§18.11, FINDINGS A-570): the operator does not see Archi as the path.
+- **Asking for a door:** `externalize { channel, edge_node }`, the operator alone as built.
+  *Agreed 2026-12-31, not built:* the channel's own nodes ask for it too, each at its start
+  (§18.12, FINDINGS A-570). The operator does not see Archi as the path.
   `channel` is the node family's middle name: `slack` for the nodes named `IO.slack.*`.
 - **What SY.admin does:**
   1. finds a running node of that channel and reads its contract (`CONFIG_GET`, as it already
@@ -614,21 +617,24 @@ reads `meta.ich` on this path (read in the code, 2026-12-30).
 
 ### 18.6 On the IO's side (the skeleton)
 
-Agreed in principle; its details are talked with the skeleton's part, before its code
-([io-skeleton-v1](io/io-skeleton-v1.md) row 11).
+Agreed 2026-12-31 by points, not built: the whole of it is in
+[io-skeleton-v1](io/io-skeleton-v1.md) row 11, and SY.admin's side of a node's ask in §18.12.
 
 - A door's call reaches a node's requests lane, and the node waits for no answer to give (the code
   already tells a call sent to a family from one sent to the node alone).
 - The channel gets the body's exact bytes and the declared headers, so it can check its provider's
   signature.
 - The node keeps a call that is its own and drops the rest without a word.
-- A node that is called in says `connected` once its login passed and identity holds its channel,
-  and says when the door's last call reached it.
+- A node that is called in says `connected` once its login passed, identity holds its channel
+  and its channel's door is open. Its status counts the door's calls that reached it and the
+  ones that passed its check.
 
 ### 18.7 The model
 
 - **I7 holds again:** no provider's word in the edge's code.
-- **I8 unchanged** for a row with one owner; a door is the operator's act.
+- **I8 unchanged** for a row with one owner; a door is the operator's act as built, and once
+  §18.12 is built its channel's nodes' too: a node asks for its own channel's door and for no
+  other.
 - **I6:** the edge resolves nothing; a door's key is no `ICH`.
 - **I3:** the edge keeps the door's row in its route cache, as any row, and no secret on disk. The
   door's key is also kept inside the mesh (SY.vault, written by SY.admin), so an edge that was
@@ -670,7 +676,7 @@ Agreed in principle; its details are talked with the skeleton's part, before its
    entries gone, Cloud's door answering before and after. The one check that failed was the
    gate's own expectation: a GET on a door whose greeting is a POST is refused by its method
    (405, §18.5), not as `NOT_A_GREETING`.
-3. **Live on 8.x with Slack,** with the Slack node's part: the door asked (by which route: §18.11), the
+3. **Live on 8.x with Slack,** with the Slack node's part: the door asked by the node itself (§18.12), the
    address given to the test app, Slack's greeting answered, an event reaching two nodes and kept
    by one.
 4. **To watch:** Slack turns an app's events off when more than 95% of its deliveries fail within
@@ -748,7 +754,54 @@ What the build made exact, beyond the text above. Each point is in the code and 
   `list_externalized`) are not in SY.admin's action catalog, so a plan of Archi's cannot run
   them. The door is asked today at the motherbee's admin API (`POST /channels/externalize`,
   `POST /channels/unexternalize`, `GET /channels/externalized`). The operator does not see
-  Archi as the path (2026-12-31), so the catalog rows are not built. To talk, with the
-  skeleton's part: the channel's IO node asks for its own channel's door, or the connection's
-  deploy asks through Cloud (FINDINGS A-570).
-- **The IO side** (§18.6), with the skeleton's part.
+  Archi as the path (2026-12-31), so the catalog rows are not built. Decided 2026-12-31: the
+  channel's IO node asks for its own channel's door (§18.12, FINDINGS A-570).
+- **The IO side** (§18.6): agreed by points, not built
+  ([io-skeleton-v1](io/io-skeleton-v1.md) row 11).
+
+### 18.12 A node asks for its channel's door (agreed 2026-12-31, not built)
+
+Agreed with the operator by points, each read in the code first. Their words are in
+[io-slack-v1](io/io-slack-v1.md) §12.12, and the node's side in
+[io-skeleton-v1](io/io-skeleton-v1.md) row 11. This is SY.admin's side, and what Cloud reads.
+
+- **Who asks.** A channel's IO node, by its skeleton, at each start: `externalize { channel }`
+  from `IO.<channel>.*@<hive>`. The operator's routes stay (§18.11). Archi is not the path, and
+  no deploy asks.
+- **Whom SY.admin admits.** A node for its own channel alone: the channel of the ask is the
+  middle of the asker's name, which the router stamps. `IO.slack.ed33nqduod@worker1` asks for
+  `slack`: yes. For `wapp`: 403. Closing a door stays the operator's, and nothing closes one by
+  itself.
+- **Which edge.** The installation's public edge, found as a published page's is:
+  `admin.public_edge_node` when it is set, else the one connected ingress. With none, or with
+  several and no setting, the ask is refused with why. The operator's route takes `edge_node` as
+  optional, by the same rule.
+- **One at a time.** Opens and closes of doors run one at a time in SY.admin, the operator's
+  included: an ask waits its turn and is not refused.
+  - Why: SY.admin runs each mesh command in a task of its own, and a door's key is read, then
+    minted when there is none. Two asks at a first open would mint two keys.
+  - A node whose wait runs out asks again by itself. The open nobody waits for any more does no
+    harm.
+- **By channel, not by workspace.** The queue is the door's: one door for a channel in an
+  installation (§18.2). What is by workspace is the provider's app: its signing secret and each
+  account's token, which the nodes hold.
+- **Every ask gets the whole open:** the asker's contract (one `CONFIG_GET` to the asker, which
+  runs), the key, the row, the edge. SY.admin keeps no memory of "already open", so a door the
+  edge lost comes back at any node's start. Asking again gives the same door (§18.11).
+- **What the node gets:** a yes, or a refusal with its code and words. No address, no key, no
+  token.
+- **Two versions of a channel** that declare different doors leave the door of the last node
+  that started.
+- **A greeting's token** (Meta's; Slack has none) is left to io.wapp's own talk, with the first
+  node that needs it. Until then a door whose contract names a token is opened first by the
+  operator, as built: the token is born where it is shown. A node's ask for such a door that has
+  no token yet is refused with a code that says so, and tried again.
+- **Reading a door.** SY.admin gets one read, a channel's door: whether it is open, and its
+  public address. It asks the edge's list and reads no vault entry. The operator, Archi and
+  SY.deploy may ask it; no IO node, and not Cloud's door.
+- **What Cloud reads.** The door's address, in `cd_get` of the connection's deployment, beside
+  the node's status. SY.deploy asks SY.admin's read for an IO whose status says it sits behind a
+  door, within the reads' budget, and what does not come in time is named so. No new action for
+  Cloud, and the address is stored nowhere.
+- **Not built with it:** a node noticing that its door was closed or lost after the yes; the
+  three channel actions in Archi's catalog.

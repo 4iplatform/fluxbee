@@ -1476,7 +1476,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   to follow a connection (`cd_get` of its deployment, which carries `connection.state` today): the hive's side
   adds the channel's door address there. No new action. **Decided (the operator: *"si, la dirección va en
   cd_get, sigamos"*).** A connection whose channel has no door carries no such field.
-- **Status:** the first point decided; its build is the skeleton's part (stage 3), details talked first; no code.
+- **Status:** decided whole, 2026-12-31: stage 3's design by eight points, each the operator's word (the
+  door declared in the contract; a call's exact bytes and no reply; the skeleton asks as soon as it runs;
+  `connected` once the door is open; SY.admin's edge found as a page's is, opens one at a time, the whole
+  open each ask; a read of a channel's door that SY.deploy shows in `cd_get`; a greeting's token left to
+  io.wapp). Written in `docs/edge-ingress-spec-v6.md` §18.12 and `docs/io/io-skeleton-v1.md` row 11. No
+  code yet: stages 3 and 4 are one release, and stage 4's details are talked first.
 
 ### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
 
