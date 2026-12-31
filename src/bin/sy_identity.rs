@@ -13524,8 +13524,61 @@ mod tests {
         );
     }
 
+    /// A tenant's permission applies both to its agent and to system work on its behalf.
+    fn ai_accounts(
+        store: &mut IdentityStore,
+        hive: &str,
+        tenant: &str,
+    ) -> [fluxbee_ai_sdk::AiAccount; 4] {
+        use fluxbee_ai_sdk::{AiAccount, TenantSource, UsageRecorder};
+
+        let agent_name = format!("AI.sales@{hive}");
+        let agent = t_ilk("sales");
+        let person = t_ilk("client");
+        let mut sales = ilk_for(&agent_name, &agent);
+        sales.tenant_id = tenant.into();
+        store.ilks.insert(agent.clone(), sales);
+        let mut writer = ilk_for("", &person);
+        writer.tenant_id = tenant.into();
+        writer.ilk_type = "human".into();
+        writer.identification = json!({"name":"Client"});
+        store.ilks.insert(person.clone(), writer);
+        let cognition = seeded_system_ilk("SY.cognition", hive);
+        let frontdesk = seeded_system_ilk("SY.frontdesk.gov", hive);
+        let charge = |name: &str, source, node: &str| {
+            AiAccount::charge(UsageRecorder::disabled(), name, Some(tenant.into()), source)
+                .with_node_ilk(Some(node.into()))
+        };
+        let accounts = [
+            charge(&agent_name, TenantSource::Node, &agent),
+            charge(
+                &format!("SY.cognition@{hive}"),
+                TenantSource::Agent,
+                &cognition.ilk_id,
+            )
+            .with_counterpart(Some(agent)),
+            charge(
+                &format!("SY.cognition@{hive}"),
+                TenantSource::Writer,
+                &cognition.ilk_id,
+            )
+            .with_counterpart(Some(person.clone())),
+            charge(
+                &format!("SY.frontdesk.gov@{hive}"),
+                TenantSource::Case,
+                &frontdesk.ilk_id,
+            )
+            .with_counterpart(Some(person)),
+        ];
+        for ilk in [cognition, frontdesk] {
+            store.ilks.insert(ilk.ilk_id.clone(), ilk);
+        }
+        accounts
+    }
+
     #[tokio::test]
     async fn storage_alone_publishes_ai_access_and_identity_updates_keep_it() {
+        use fluxbee_ai_sdk::AiSdkError;
         use fluxbee_sdk::identity::{tenant_ai_access_in_hive_id, tenant_status_in_hive_id};
         use fluxbee_sdk::usage_limit::{AiAccess, ACCESS_MAX_AGE_MS};
 
@@ -13549,10 +13602,11 @@ mod tests {
             Some(PgConfig::new()),
         );
         runtime.store = update_fixture();
-        sync_identity_shm_mappings(&mut writer, &runtime.store).unwrap();
         let acme = "tnt:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let globex = "tnt:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         let deleted = "tnt:cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let accounts = ai_accounts(&mut runtime.store, &hive, acme);
+        sync_identity_shm_mappings(&mut writer, &runtime.store).unwrap();
         let read = |id| tenant_ai_access_in_hive_id(&hive, id).unwrap();
         assert_eq!(read(acme), Some(AiAccess::Unavailable));
         assert_eq!(read(deleted), None);
@@ -13610,6 +13664,18 @@ mod tests {
         }
         assert_eq!(read(acme), Some(AiAccess::Blocked));
         assert_eq!(read(globex), Some(AiAccess::Unlimited));
+        for account in &accounts {
+            assert!(matches!(
+                account.check_access(),
+                Err(AiSdkError::UsageLimitReached)
+            ));
+            let mut mismatch = account.clone();
+            mismatch.tenant_id = globex.into();
+            assert!(matches!(
+                mismatch.check_access(),
+                Err(AiSdkError::UsageUnavailable)
+            ));
+        }
         assert_eq!(
             tenant_status_in_hive_id(&hive, acme).unwrap().as_deref(),
             Some("active")
@@ -13635,10 +13701,24 @@ mod tests {
         writer.update_heartbeat();
         assert_eq!(read(acme), Some(AiAccess::Unavailable));
         assert_eq!(read(globex), Some(AiAccess::Unavailable));
+        for account in &accounts {
+            assert!(matches!(
+                account.check_access(),
+                Err(AiSdkError::UsageUnavailable)
+            ));
+        }
         let snapshot = store.ai_access.as_mut().unwrap();
         snapshot.issued_at_ms = now_epoch_ms();
         writer.write_ai_access(snapshot).unwrap();
         assert_eq!(read(acme), Some(AiAccess::Blocked));
+        // A top-up opens the same accounts, without recreating their ILKs or the SDK.
+        snapshot.revision += 1;
+        snapshot.limited.insert(acme.into(), false);
+        writer.write_ai_access(snapshot).unwrap();
+        assert_eq!(read(acme), Some(AiAccess::Allowed));
+        for account in &accounts {
+            account.check_access().unwrap();
+        }
         snapshot.revision += 1;
         snapshot.limited.clear();
         snapshot.limited.insert(globex.into(), false);
@@ -18109,7 +18189,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn access_refreshes_keep_the_subscriptions_numbered_deltas_in_order() {
+    async fn access_refreshes_keep_numbered_deltas_in_order() {
         let ((p_reader, p_writer), (mut r_reader, mut r_writer)) = sync_link().await;
         let (tx, rx) = mpsc::channel(4);
         let (sink, mut events) = mpsc::unbounded_channel();

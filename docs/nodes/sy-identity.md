@@ -423,6 +423,7 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 | `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only | yes |
 | `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`, `LEGAL_ENTITY_REMOVE_POSITION`, `ILK_UPDATE_PERSON` | `SY.admin@motherbee` only, for Fluxbee Cloud | yes |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` | yes |
+| `TNT_SET_AI_ACCESS` | `SY.storage@motherbee` only, [A-569](../tenant-ai-credit-v1.md) | yes |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` | yes |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`, `LEGAL_ENTITY_GET` | `SY.admin@` | no |
 | `CONFIG_GET`, `CONFIG_SET` | `SY.admin@` (the router also allows only `SY.admin@motherbee`) | no |

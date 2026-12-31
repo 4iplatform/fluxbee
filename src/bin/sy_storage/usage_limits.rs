@@ -271,11 +271,15 @@ pub(super) async fn record_call(
     record: &UsageRecord,
     charge: &UsageCharge,
 ) -> Result<CallResult, StorageError> {
-    let amount = if usage_producer(&record.node_name) == Some(UsageProducer::Node) {
-        tokens(record).ok_or("token count too large")?
-    } else {
-        0
-    };
+    // On the inbox's last attempt the report may retain an unverified
+    // claim. Keep it in llm_usage, but never spend another tenant's credit
+    // on the strength of a producer's claim alone.
+    let amount =
+        if charge.verified && usage_producer(&record.node_name) == Some(UsageProducer::Node) {
+            tokens(record).ok_or("token count too large")?
+        } else {
+            0
+        };
     let ts: std::time::SystemTime = chrono::DateTime::parse_from_rfc3339(&record.ts)?.into();
     let work = record
         .work
@@ -501,6 +505,18 @@ mod tests {
             db.batch_execute(&schema.replace("CREATE TABLE", "CREATE TEMP TABLE"))
                 .await?;
         }
+        // The test has no permanent tables on its search path. Check that
+        // all four relations resolve to this connection's temporary schema.
+        let tables: i64 = db
+            .query_one(
+                "SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema()
+             AND relpersistence = 't' AND relname IN
+                ('llm_usage', 'usage_limits', 'usage_limit_operations', 'usage_access_revision')",
+                &[],
+            )
+            .await?
+            .get(0);
+        assert_eq!(tables, 4);
         let charge = UsageCharge {
             tenant_id: TENANT.into(),
             verified: true,
@@ -541,6 +557,19 @@ mod tests {
             let outcome = record_call(&db, &infra, &charge).await?;
             assert!(outcome.inserted && !outcome.access_changed);
         }
+        let claim = call("claim", node, TenantSource::Node, at);
+        let unverified = decide_usage_tenant(&claim, true, |_| Ok(None))?;
+        assert!(!unverified.verified);
+        let outcome = record_call(&db, &claim, &unverified).await?;
+        assert!(outcome.inserted && !outcome.access_changed);
+        let saved = db
+            .query_one(
+                "SELECT tenant_id, verified FROM llm_usage WHERE record_id = 'claim'",
+                &[],
+            )
+            .await?;
+        assert_eq!(saved.get::<_, String>(0), TENANT);
+        assert!(!saved.get::<_, bool>(1));
         assert_eq!(balance(&db).await["used_tokens"], 0);
         let mut paid = call("charged", node, TenantSource::Node, at);
         paid.tenant_id = OTHER.into(); // The resolved payer wins over the claim.
@@ -550,6 +579,9 @@ mod tests {
         assert_eq!(state.revision, 2);
         assert_eq!(state.limited.get(TENANT), Some(&true));
         assert!(!record_call(&db, &paid, &charge).await?.inserted);
+        paid.provider_response_id = None;
+        assert!(!record_call(&db, &paid, &charge).await?.inserted);
+        paid.provider_response_id = Some("provider-charged".into());
         paid.record_id = "again".into();
         assert!(!record_call(&db, &paid, &charge).await?.inserted);
         let blocked = balance(&db).await;
@@ -560,7 +592,7 @@ mod tests {
             .query_one("SELECT count(*) FROM llm_usage", &[])
             .await?
             .get(0);
-        assert_eq!(count, 5);
+        assert_eq!(count, 6);
 
         let credit = request("reset_usage", json!({"operation_id":"add", "tokens":10}));
         let (a, b) = tokio::join!(command(&db, &credit), command(&db, &credit));

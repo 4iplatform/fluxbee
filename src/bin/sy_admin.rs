@@ -5012,7 +5012,7 @@ async fn handle_internal_admin_command(
 
     // A copy preserves the original sender, not the destination it chose. Never act
     // on a tap copy or broadcast as a direct order about a tenant's spending.
-    if USAGE_LIMIT_ACTIONS.contains(&action)
+    if USAGE_LIMIT_ACTIONS.contains(&action.as_str())
         && (msg.meta.via_tap || !matches!(msg.routing.dst, Destination::Unicast(_)))
     {
         return Ok(());

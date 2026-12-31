@@ -953,7 +953,7 @@ memory (the conversation agent's tenant, or the writer's when there is no agent)
 
 Use `get_usage_limit` for the balance enforced by Fluxbee. Use `get_usage` for detailed
 history. That history includes work the platform pays for, including memory and Frontdesk.
-For a detailed breakdown, only `tenant_source: "node"` can debit the tenant's credit.
+For a detailed breakdown, only verified records with `tenant_source: "node"` can debit the tenant's credit.
 Calls made while unlimited remain visible in history. Cloud owns pricing, renewals,
 cancellations, expiry and payment processing. The balance never changes with the date.
 

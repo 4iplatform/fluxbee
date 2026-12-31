@@ -333,6 +333,10 @@ since version 10 a channel has no `enabled` (§11.2.1).
 - `TenantEntry`: `tenant_id`, `name`, `domain` (128 B each), `status` (0 pending, 1 active,
   2 suspended), `flags`, `max_ilks`, `sponsor_tenant_id`, `created_at`, `updated_at`. Tenants
   marked deleted are left out.
+  [A-569](../tenant-ai-credit-v1.md#4-publishing-access) uses three flag bits for AI access
+  (`0x0100` known, `0x0200` limited, `0x0400` blocked). The six reserved bytes at the end of
+  the header hold Storage's issue time in little-endian epoch milliseconds. Zero means no
+  decision yet. The local writer's heartbeat cannot refresh this timestamp. Layout stays v10.
 - `IlkEntry`: `ilk_id`; `ilk_type` (0 human, 1 agent, 2 system, 3 legal entity); `registration_status`
   (0 temporary, 1 partial, 2 complete, 3 registering); `flags`; `tenant_id`, the tenant the ILK is charged to;
   `display_name`; `handler_node`, the serving node's L2 name (the ILK's `node_name`);

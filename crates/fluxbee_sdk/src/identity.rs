@@ -3486,7 +3486,7 @@ mod tests {
     }
 
     #[test]
-    fn tenant_ai_permission_is_known_only_while_storages_copy_is_fresh() {
+    fn tenant_ai_permission_expires_even_without_a_limit() {
         use crate::usage_limit::ACCESS_MAX_AGE_MS;
 
         let now = 1_800_000_000_000u64;

@@ -29,7 +29,8 @@ Source: `src/bin/sy_storage.rs`. Data model and table details: [docs/reference/s
 - Without a usable secret it starts without a database (`sy.storage started without active DB
   backend`): stream batches are not acknowledged, so the streams keep them and resend.
 - It creates its missing tables and indexes at every start (`ensure_schema`): `turns`,
-  `storage_inbox` and `llm_usage`, each statement waiting at most 5 s for its lock. It runs no
+  `storage_inbox`, `llm_usage`, `usage_limits`, `usage_limit_operations` and `usage_access_revision`.
+  Each statement waits at most 5 s for its lock. It runs no
   migrations: an existing table is left as it is, except that a `turns` made before the writer
   columns gets them, once ([storage](../reference/storage.md) §6.1).
 - The motherbee's orchestrator waits for it at boot: the unit active within 30 s, then a
@@ -44,13 +45,18 @@ Source: `src/bin/sy_storage.rs`. Data model and table details: [docs/reference/s
 | `STREAM_BATCH` → `STREAM_ACK {up_to_seq}` | a router stream (`RT.<router>.stream@<hive>`, `is_stream_node_name`) | writes the batch into `storage_inbox` in one transaction, then acknowledges it (`ingest_stream_batch`); other senders are dropped with a warning |
 | `STORAGE_METRICS_GET` → `STORAGE_METRICS_RESPONSE` | any node | inbox metrics: pending, pending with error, oldest pending age, processed, max attempts |
 | `USAGE_QUERY` → `USAGE_QUERY_RESPONSE` | `SY.admin@motherbee` only (`answer_usage_query`) | LLM usage records |
+| `USAGE_LIMIT` → `USAGE_LIMIT_RESPONSE` | `SY.admin@motherbee` only | [A-569](../tenant-ai-credit-v1.md) balance and credit operations |
 | `CONFIG_GET`, `CONFIG_SET`, `PING`, `STATUS`, `NODE_STATUS_GET` | `CONFIG_*` only from `SY.admin@motherbee` (router system policy) | control; `CONFIG_SET` refuses `config.database.postgres_url` (Model D') |
 | `VAULT_SECRET_CHANGED` | `SY.vault@motherbee` | for a `postgres` change: exit with status 0, systemd restarts it with the new value. SY.vault's boot re-announcement restarts it only when the vault now answers another secret than the one the pool runs with; without a database it restarts (FINDINGS A-420, from 0.1.188) |
 
 Checks on stream records (`stream_rows`): a record's producer must be on the stream's hive; a
 subject must have a handler (cognition's of 0.1.102 and before have none); a usage record must pass
 `check_usage_record`, and one whose tenant cannot be verified is stored on its last attempt
-with the claimed tenant, marked unverified.
+with the claimed tenant, marked unverified. Unverified records never reduce credit.
+
+Storage publishes the complete permission set to `SY.identity@motherbee` with
+`TNT_SET_AI_ACCESS` on startup, on access changes and every ten seconds. The issuance
+time lets callers detect loss of contact with Storage. Credits have no expiry.
 
 The ingest queue holds 64 batches (`STREAM_INGEST_QUEUE`); a batch that does not fit is not
 acknowledged and its stream sends it again.

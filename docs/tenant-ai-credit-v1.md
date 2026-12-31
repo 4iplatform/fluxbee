@@ -23,7 +23,7 @@ Retain any overrun in the actual spend. A top-up grants its full amount even aft
 | `set_usage_limit` | Replace the absolute maximum, keeping all spend. Zero blocks immediately at Storage. |
 | `remove_usage_limit` | Return to unlimited use and keep the recorded spend. |
 
-The name `reset_usage` is retained for the Cloud integration. A load never resets consumption.
+Cloud calls `reset_usage` to add credit. The running spend stays intact.
 For example, granting 100, using 90 and granting 30 gives a maximum of 130, used 90,
 available 40. Replaying that last grant leaves 40. If 45 tokens are then recorded, the
 tenant is blocked at 135 used. A further grant of 20 gives a maximum of 155 and 20 available. If Cloud wants
@@ -88,7 +88,7 @@ visible as such. They cannot contribute a known amount.
 
 Use the tenant attributed by Storage. Keep the records for all SY nodes, including
 Cognition and Frontdesk, for cost analysis. The platform absorbs their costs.
-Only non-system model calls debit the balance. Calls made for a blocked tenant by
+Only verified non-system calls debit the balance. A record left unverified after identity retries stays in the history for investigation. Calls made for a blocked tenant by
 Cognition or Frontdesk still obey its access decision. Archi and the admin's own
 platform work run under their explicit root account.
 

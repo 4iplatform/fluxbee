@@ -260,6 +260,16 @@ impl AiAccount {
             .unwrap_or(AiAccess::Unavailable)
     }
 
+    /// Can this tenant start an AI call now? A caller can skip expensive preparation
+    /// when access is blocked. The client always checks again at the HTTP boundary.
+    pub fn check_access(&self) -> Result<()> {
+        match self.access() {
+            AiAccess::Blocked => Err(AiSdkError::UsageLimitReached),
+            AiAccess::Unavailable => Err(AiSdkError::UsageUnavailable),
+            AiAccess::Allowed | AiAccess::Unlimited => Ok(()),
+        }
+    }
+
     /// A call is about to go out: until the guard hears how it ended, dropping it records
     /// `abandoned`.
     pub(crate) fn begin(
@@ -270,11 +280,7 @@ impl AiAccount {
     ) -> Result<CallGuard<'_>> {
         // Each HTTP attempt, including a retry or a later tool turn, needs a
         // fresh decision. A refusal must not create an abandoned usage record.
-        match self.access() {
-            AiAccess::Blocked => return Err(AiSdkError::UsageLimitReached),
-            AiAccess::Unavailable => return Err(AiSdkError::UsageUnavailable),
-            AiAccess::Allowed | AiAccess::Unlimited => {}
-        }
+        self.check_access()?;
         Ok(CallGuard {
             account: self,
             provider,

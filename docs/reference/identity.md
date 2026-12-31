@@ -1084,6 +1084,7 @@ workers, so an agent with a definition runs on a worker too.
 - the legal entity's writes: `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`,
   `LEGAL_ENTITY_REMOVE_POSITION` (§2.11);
 - the tenant writes: `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`;
+- the transient AI access snapshot from Storage, `TNT_SET_AI_ACCESS` (A-569),
 - the lifecycle: delete, restore and purge, of ILKs and of tenants, and a removed hive's
   `ILK_RETIRE_HIVE` (§2.9).
 
@@ -1312,6 +1313,7 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 | `LEGAL_ENTITY_GET` | `SY.admin@` (same hive) |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` (same hive) |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` (same hive) |
+| `TNT_SET_AI_ACCESS` | `SY.storage@motherbee` only (A-569) |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` (same hive) |
 | `CONFIG_GET`, `CONFIG_SET` | `SY.admin@` (same hive) |
 | `IDENTITY_METRICS`, `PING`, `STATUS` | anyone |
