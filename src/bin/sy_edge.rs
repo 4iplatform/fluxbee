@@ -33,6 +33,7 @@ use fluxbee_sdk::protocol::{
     MSG_EDGE_UNPUBLISH_BLOB_RESPONSE, MSG_EDGE_WEB_ROUTES, MSG_EDGE_WEB_ROUTES_RESPONSE,
     MSG_TTL_EXCEEDED, MSG_UNREACHABLE, MSG_VAULT_SECRET_CHANGED, SYSTEM_KIND,
 };
+use fluxbee_sdk::shared_door::{self, DoorGreeting, GreetingIn};
 use fluxbee_sdk::{
     build_node_config_response_message, is_node_config_get_message, is_node_config_set_message,
     parse_node_config_request, try_handle_default_node_status, NodeConfig,
@@ -730,7 +731,7 @@ async fn apply_open_url(
             }
         }
         let label = row_label(&ich, entry.shared_door.as_ref());
-        guard.insert(ich.clone(), entry);
+        insert_row(&mut guard, &ich, entry);
         let count = guard.len();
         Ok((ich, label, count))
     })();
@@ -759,8 +760,9 @@ fn persist_after_change(
     }
 }
 
-/// `EDGE_CLOSE_URL` (§7): SY.admin closes a public URL. Payload is `{ich}`. Remove the row
-/// (idempotent — closing an already-absent URL is `ok`), then ack.
+/// `EDGE_CLOSE_URL` (§7): SY.admin closes a public URL. Payload is `{ich}`, or `{channel}` for a
+/// shared door (§18.4). Remove the row (idempotent — closing an already-absent URL is `ok`), then
+/// ack.
 async fn apply_close_url(
     sender: &NodeSender,
     registry: &Arc<RwLock<HashMap<String, EndpointEntry>>>,
@@ -768,30 +770,27 @@ async fn apply_close_url(
     msg: &Message,
     ttl: u8,
 ) {
-    let outcome: Result<(String, String, bool), String> = (|| {
+    let outcome: Result<(CloseTarget, String, bool), String> = (|| {
         authorize_edge_service_command(msg, MSG_EDGE_CLOSE_URL)?;
-        let ich = msg
-            .payload
-            .get("ich")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing ich".to_string())?
-            .to_string();
+        let target = close_target(&msg.payload)?;
         let mut guard = registry
             .write()
             .map_err(|_| "registry lock poisoned".to_string())?;
-        let removed = guard.remove(&ich);
-        let label = row_label(&ich, removed.as_ref().and_then(|e| e.shared_door.as_ref()));
-        Ok((ich, label, removed.is_some()))
+        let (label, existed) = remove_row(&mut guard, &target);
+        Ok((target, label, existed))
     })();
     let payload = match &outcome {
-        Ok((ich, label, existed)) => {
+        Ok((target, label, existed)) => {
             tracing::info!(row = %label, existed, trace_id = %msg.routing.trace_id, "sy-edge closed URL (EDGE_CLOSE_URL)");
             if *existed {
                 persist_after_change(registry, endpoints_path);
             }
-            json!({ "status": "ok", "ich": ich, "closed": existed })
+            match target {
+                CloseTarget::Ich(ich) => json!({ "status": "ok", "ich": ich, "closed": existed }),
+                CloseTarget::Channel(channel) => {
+                    json!({ "status": "ok", "channel": channel, "closed": existed })
+                }
+            }
         }
         Err(err) => {
             tracing::warn!(error = %err, trace_id = %msg.routing.trace_id, "sy-edge EDGE_CLOSE_URL failed");
@@ -1710,44 +1709,15 @@ enum AuthMode {
     SharedSecret,
 }
 
-/// Where a shared door's greeting carries its fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum GreetingIn {
-    /// The address's query.
-    Query,
-    /// The top level of a JSON body.
-    Body,
-}
-
-/// The one call a provider makes to prove a shared door's address answers, as the channel's IO
-/// node declares it in its contract (docs/edge-ingress-spec-v6.md §18.3). The edge holds no
-/// provider's word of its own (I7): Meta's `hub.challenge` and Slack's `url_verification` are both
-/// this, with their data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DoorGreeting {
-    /// Its HTTP method, `GET` or `POST`.
-    method: String,
-    #[serde(rename = "in")]
-    place: GreetingIn,
-    /// The fields that say "this call is the greeting": each holds exactly this value.
-    when: std::collections::BTreeMap<String, String>,
-    /// The field whose value is the answer.
-    give_back: String,
-    /// The field whose value has to equal the door's token, when the provider sends one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token: Option<String>,
-}
-
-/// A shared door (§18): what SY.admin built from the contract of a node of the channel.
+/// A shared door (docs/edge-ingress-spec-v6.md §18): what SY.admin built from the contract of a
+/// node of the channel. Its greeting and its headers are the channel's declaration
+/// (`fluxbee_sdk::shared_door`); the edge holds no provider's word of its own (I7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SharedDoor {
     /// The channel's name, the middle of its nodes' names (`slack` for `IO.slack.*`).
     channel: String,
-    /// The L2 pattern of the nodes a call is handed to.
-    pattern: String,
+    /// The one call the provider makes to prove the address answers.
     greeting: DoorGreeting,
     /// The request headers handed inward, by name, lower case. No other header goes in.
     #[serde(default)]
@@ -1760,21 +1730,12 @@ struct SharedDoor {
     token_ref: Option<String>,
 }
 
-/// The bounds of what a contract may declare for a door (§18.3), checked here as SY.admin checks
-/// them when it builds the row.
-const DOOR_MAX_WHEN: usize = 4;
-const DOOR_MAX_HEADERS: usize = 8;
-const DOOR_MAX_NAME: usize = 64;
-const DOOR_MAX_CHANNEL: usize = 32;
 /// The longest value a greeting is answered with.
 const DOOR_GIVE_BACK_MAX_BYTES: usize = 512;
-/// Headers a door never hands inward, whatever a contract declares.
-const DOOR_REFUSED_HEADERS: [&str; 3] = ["authorization", "cookie", "host"];
 
 impl SharedDoor {
     fn trimmed(mut self) -> Self {
         self.channel = self.channel.trim().to_string();
-        self.pattern = self.pattern.trim().to_string();
         self.greeting.method = self.greeting.method.trim().to_ascii_uppercase();
         self.token_ref = self
             .token_ref
@@ -1788,20 +1749,16 @@ impl SharedDoor {
         self
     }
 
-    /// The methods a door takes: POST for its calls, and its greeting's.
-    fn methods(&self) -> Vec<String> {
-        let mut methods = vec!["POST".to_string()];
-        if !self.greeting.method.eq_ignore_ascii_case("POST") {
-            methods.push(self.greeting.method.to_ascii_uppercase());
-        }
-        methods
+    /// The L2 pattern of the nodes a call is handed to: every node of the channel, in every hive.
+    fn pattern(&self) -> String {
+        shared_door::door_pattern(&self.channel)
     }
 
     /// What `EDGE_LIST_URLS` says of a door: never its token.
     fn listing(&self) -> Value {
         json!({
             "channel": self.channel,
-            "pattern": self.pattern,
+            "pattern": self.pattern(),
             "headers": self.headers,
             "greeting_method": self.greeting.method,
             "greeting_token": self.greeting.token.is_some(),
@@ -1818,80 +1775,20 @@ fn row_label(ich: &str, door: Option<&SharedDoor>) -> String {
     }
 }
 
-/// A field's or a header's name as a door may declare it: ASCII letters, digits, `.`, `_`, `-`.
-fn door_name_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= DOOR_MAX_NAME
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
+/// A door's row within the bounds of §18.3, the check SY.admin made when it built it.
 fn validate_shared_door(door: &SharedDoor) -> Result<(), String> {
     let channel = door.channel.trim();
-    if channel.is_empty()
-        || channel.len() > DOOR_MAX_CHANNEL
-        || !channel
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
+    if !shared_door::channel_name_ok(channel) {
         return Err(format!(
             "a door's channel is not a channel name: '{channel}'"
         ));
     }
-    let pattern = door.pattern.trim();
-    if !pattern.starts_with("IO.") || !pattern.contains('@') || !pattern.contains('*') {
-        return Err(format!(
-            "a door's pattern must be a fully-qualified IO.* glob, got '{pattern}'"
-        ));
-    }
-    let greeting = &door.greeting;
-    let method = greeting.method.trim();
-    let is_post = method.eq_ignore_ascii_case("POST");
-    if !is_post && !method.eq_ignore_ascii_case("GET") {
-        return Err(format!(
-            "a door's greeting is a GET or a POST, got '{method}'"
-        ));
-    }
-    if greeting.place == GreetingIn::Body && !is_post {
-        return Err("a greeting whose fields ride in the body is a POST".to_string());
-    }
-    if greeting.when.is_empty() || greeting.when.len() > DOOR_MAX_WHEN {
-        return Err(format!(
-            "a door's greeting names 1 to {DOOR_MAX_WHEN} fields in `when`"
-        ));
-    }
-    for (name, value) in &greeting.when {
-        if !door_name_ok(name) || value.is_empty() || value.len() > DOOR_MAX_NAME {
-            return Err(format!("a door's greeting field is not valid: '{name}'"));
-        }
-    }
-    if !door_name_ok(&greeting.give_back) {
-        return Err("a door's greeting names no valid field to give back".to_string());
-    }
-    if let Some(token_field) = &greeting.token {
-        if !door_name_ok(token_field) {
-            return Err("a door's greeting names no valid token field".to_string());
-        }
-        if !non_empty_str(door.token.as_deref()) && !non_empty_str(door.token_ref.as_deref()) {
-            return Err(
-                "a door whose greeting carries a token needs token or token_ref".to_string(),
-            );
-        }
-    }
-    if door.headers.len() > DOOR_MAX_HEADERS {
-        return Err(format!(
-            "a door hands at most {DOOR_MAX_HEADERS} headers inward"
-        ));
-    }
-    for name in &door.headers {
-        if !door_name_ok(name)
-            || name.bytes().any(|b| b.is_ascii_uppercase())
-            || DOOR_REFUSED_HEADERS.contains(&name.as_str())
-            || header::HeaderName::from_bytes(name.as_bytes()).is_err()
-        {
-            return Err(format!("a door cannot hand the header '{name}' inward"));
-        }
+    shared_door::validate_declaration(&door.greeting, &door.headers)?;
+    if door.greeting.token.is_some()
+        && !non_empty_str(door.token.as_deref())
+        && !non_empty_str(door.token_ref.as_deref())
+    {
+        return Err("a door whose greeting carries a token needs token or token_ref".to_string());
     }
     Ok(())
 }
@@ -1946,6 +1843,69 @@ fn json_top_level_strings(body: &[u8]) -> HashMap<String, String> {
             })
             .collect(),
         _ => HashMap::new(),
+    }
+}
+
+/// Put `entry` in the registry under `ich`. A channel has one door on an edge (§18.4): a door
+/// opened under a new key takes the place of the channel's old one.
+fn insert_row(registry: &mut HashMap<String, EndpointEntry>, ich: &str, entry: EndpointEntry) {
+    if let Some(channel) = entry.shared_door.as_ref().map(|door| door.channel.clone()) {
+        registry.retain(|key, row| {
+            key == ich
+                || row
+                    .shared_door
+                    .as_ref()
+                    .is_none_or(|door| door.channel != channel)
+        });
+    }
+    registry.insert(ich.to_string(), entry);
+}
+
+/// The row an `EDGE_CLOSE_URL` names: a row by its key, or a shared door by its channel (§18.4),
+/// which SY.admin closes without sending its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CloseTarget {
+    Ich(String),
+    Channel(String),
+}
+
+fn close_target(payload: &Value) -> Result<CloseTarget, String> {
+    let text = |name: &str| {
+        payload
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    match (text("ich"), text("channel")) {
+        (Some(ich), None) => Ok(CloseTarget::Ich(ich)),
+        (None, Some(channel)) => Ok(CloseTarget::Channel(channel)),
+        (Some(_), Some(_)) => Err("name ich or channel, not both".to_string()),
+        (None, None) => Err("missing ich".to_string()),
+    }
+}
+
+/// Take the named row out of the registry: how a log names it, and whether it was there.
+fn remove_row(
+    registry: &mut HashMap<String, EndpointEntry>,
+    target: &CloseTarget,
+) -> (String, bool) {
+    match target {
+        CloseTarget::Ich(ich) => {
+            let removed = registry.remove(ich);
+            let label = row_label(ich, removed.as_ref().and_then(|e| e.shared_door.as_ref()));
+            (label, removed.is_some())
+        }
+        CloseTarget::Channel(channel) => {
+            let before = registry.len();
+            registry.retain(|_, row| {
+                row.shared_door
+                    .as_ref()
+                    .is_none_or(|door| door.channel != *channel)
+            });
+            (format!("door:{channel}"), registry.len() != before)
+        }
     }
 }
 
@@ -2026,7 +1986,7 @@ fn row_to_entry(row: EndpointRow) -> (String, EndpointEntry) {
     let shared_door = row.shared_door.map(SharedDoor::trimmed);
     // A door takes its greeting's method and POST (§18.5), whatever the row says of methods.
     let methods = match &shared_door {
-        Some(door) => Some(door.methods()),
+        Some(door) => Some(shared_door::door_methods(&door.greeting)),
         None => row.methods,
     };
     (
@@ -6171,7 +6131,7 @@ async fn invoke(state: Arc<FrontendState>, ich: String, extra: String, req: Requ
             },
             meta: Meta {
                 msg_type: entry.inbound_family.clone(),
-                target: Some(door.pattern.clone()),
+                target: Some(door.pattern()),
                 context: Some(Value::Object(door_ctx)),
                 ..Meta::default()
             },
@@ -6951,7 +6911,6 @@ mod tests {
             "auth_mode": "public",
             "shared_door": {
                 "channel": "wapp",
-                "pattern": "IO.wapp.*@*",
                 "greeting": {
                     "method": "GET",
                     "in": "query",
@@ -6975,7 +6934,6 @@ mod tests {
             "auth_mode": "public",
             "shared_door": {
                 "channel": "slack",
-                "pattern": "IO.slack.*@*",
                 "greeting": {
                     "method": "POST",
                     "in": "body",
@@ -7000,33 +6958,14 @@ mod tests {
         }
         // A token declared with nowhere to read it.
         assert!(broken(&base, |door| door.token_ref = None));
-        // A pattern that is no IO.* glob with its hive.
-        assert!(broken(&base, |door| door.pattern = "wapp".into()));
-        assert!(broken(&base, |door| door.pattern = "SY.admin@*".into()));
-        assert!(broken(&base, |door| door.pattern = "IO.wapp.one@motherbee".into()));
         // A channel that is no channel name.
         assert!(broken(&base, |door| door.channel = "Wapp!".into()));
-        // A greeting is a GET or a POST, and one in the body is a POST.
+        assert!(broken(&base, |door| door.channel = "wapp.*@motherbee".into()));
+        // The declaration's bounds are the SDK's (`fluxbee_sdk::shared_door`): one of each kind.
         assert!(broken(&base, |door| door.greeting.method = "PUT".into()));
-        assert!(broken(&base, |door| door.greeting.place = GreetingIn::Body));
-        // `when` names 1 to 4 fields.
         assert!(broken(&base, |door| door.greeting.when.clear()));
-        assert!(broken(&base, |door| {
-            for n in 0..DOOR_MAX_WHEN {
-                door.greeting.when.insert(format!("f{n}"), "v".into());
-            }
-        }));
-        assert!(broken(&base, |door| door.greeting.give_back = "a b".into()));
-        // Headers: at most 8, lower case, never the caller's credentials.
-        for refused in ["authorization", "cookie", "host", "X-Hub", "bad name", ""] {
-            assert!(
-                broken(&base, |door| door.headers = vec![refused.to_string()]),
-                "{refused}"
-            );
-        }
-        assert!(broken(&base, |door| {
-            door.headers = (0..=DOOR_MAX_HEADERS).map(|n| format!("x-h{n}")).collect()
-        }));
+        assert!(broken(&base, |door| door.headers =
+            vec!["authorization".to_string()]));
         // A door has no owner and no auth of its own.
         let mut owned = base.clone();
         owned.owner_l2_name = "IO.wapp.a@motherbee".into();
@@ -7039,6 +6978,70 @@ mod tests {
         let mut odd = serde_json::to_value(&base).expect("json");
         odd["shared_door"]["greeting"]["give_bak"] = json!("x");
         assert!(serde_json::from_value::<EndpointRow>(odd).is_err());
+        let mut old_shape = serde_json::to_value(&base).expect("json");
+        old_shape["shared_door"]["pattern"] = json!("IO.wapp.*@motherbee");
+        assert!(serde_json::from_value::<EndpointRow>(old_shape).is_err());
+    }
+
+    /// §18.4: a channel has one door on an edge, and SY.admin closes it by its channel.
+    #[test]
+    fn a_channel_has_one_door_and_it_closes_by_its_channel() {
+        let mut registry: HashMap<String, EndpointEntry> = HashMap::new();
+        let put = |registry: &mut HashMap<String, EndpointEntry>, row: EndpointRow| {
+            let (ich, entry) = row_to_entry(row);
+            insert_row(registry, &ich, entry);
+        };
+        put(
+            &mut registry,
+            serde_json::from_value(json!({
+                "ich": "ich:t",
+                "owner_l2_name": "IO.test@motherbee",
+                "inbound_family": "user",
+                "auth_mode": "public",
+            }))
+            .expect("row"),
+        );
+        put(&mut registry, meta_door_row("door-old"));
+        put(&mut registry, slack_door_row("door-slack"));
+        // The same channel under a new key takes the old door's place; the others stay.
+        put(&mut registry, meta_door_row("door-new"));
+        let mut keys: Vec<&str> = registry.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["door-new", "door-slack", "ich:t"]);
+        // Asked again under its own key, it is the same door.
+        put(&mut registry, meta_door_row("door-new"));
+        assert_eq!(registry.len(), 3);
+
+        assert_eq!(
+            close_target(&json!({"channel": " wapp "})),
+            Ok(CloseTarget::Channel("wapp".to_string()))
+        );
+        assert_eq!(
+            close_target(&json!({"ich": "ich:t"})),
+            Ok(CloseTarget::Ich("ich:t".to_string()))
+        );
+        assert!(close_target(&json!({})).is_err());
+        assert!(close_target(&json!({"ich": "ich:t", "channel": "wapp"})).is_err());
+
+        // By its channel: the log's name holds no key.
+        assert_eq!(
+            remove_row(&mut registry, &CloseTarget::Channel("wapp".to_string())),
+            ("door:wapp".to_string(), true)
+        );
+        assert_eq!(
+            remove_row(&mut registry, &CloseTarget::Channel("wapp".to_string())),
+            ("door:wapp".to_string(), false)
+        );
+        // By its key, a door is still named by its channel; a row with an owner by its ICH.
+        assert_eq!(
+            remove_row(&mut registry, &CloseTarget::Ich("door-slack".to_string())),
+            ("door:slack".to_string(), true)
+        );
+        assert_eq!(
+            remove_row(&mut registry, &CloseTarget::Ich("ich:t".to_string())),
+            ("ich:t".to_string(), true)
+        );
+        assert!(registry.is_empty());
     }
 
     #[test]

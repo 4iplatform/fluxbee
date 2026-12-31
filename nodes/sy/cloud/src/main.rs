@@ -3165,7 +3165,7 @@ mod tests {
             "edge_tls_fluxbee_ai",
             "edge_channel_secret:ich:x",
             "ssh:motherbee",
-            "edge_fanout_verify:ich:x",
+            "edge_door_token:slack:ingress1",
         ] {
             assert!(
                 translate_cloud_op("delete_token", Some(tenant), &json!({"key": reserved}))
@@ -3694,7 +3694,8 @@ mod tests {
             "edge_tls",
             "edge_tls_fluxbee_ai",
             "ssh:motherbee",
-            "edge_fanout_verify:ich:14b66389-d425-531c-a140-a591d25e8f39",
+            "edge_door_token:slack:ingress1",
+            "edge_door_key:slack:ingress1",
         ] {
             let err = translate_cloud_op(
                 "put_token",

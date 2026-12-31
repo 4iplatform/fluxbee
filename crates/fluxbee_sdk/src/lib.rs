@@ -20,6 +20,7 @@ pub mod prelude;
 pub mod protocol;
 pub mod rpc;
 mod send_normalization;
+pub mod shared_door;
 pub mod socket;
 pub mod split;
 pub mod status;

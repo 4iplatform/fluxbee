@@ -654,8 +654,10 @@ pub fn vault_key_is_valid(key: &str) -> bool {
 /// - `edge_tls` — the edge's TLS material.
 /// - `ssh:<hive_id>` — held per-spoke SSH recovery keys until D32 removed that mode; nothing
 ///   writes it now, and it stays reserved so no Cloud caller takes the name.
-/// - `edge_fanout_verify:<ich>` — the token the edge answers a fanout endpoint's verification
-///   challenge with (Meta's `hub.challenge`); overwriting it breaks or re-points that webhook.
+/// - `edge_door_…` ([`crate::shared_door::DOOR_VAULT_KEY_PREFIX`]) — a shared door's two entries
+///   (docs/edge-ingress-spec-v6.md §18.4): the unguessable part of its address and the token the
+///   edge answers a provider's greeting with (Meta's `hub.challenge`); overwriting either breaks
+///   or re-points that door.
 /// - `acme_account:<16 hex>` — SY.admin's account at an ACME certificate authority, one per
 ///   directory URL (docs/acme-edge-certificates-v1.md §3); overwriting it swaps the account the
 ///   edge's certificate is ordered with.
@@ -677,7 +679,7 @@ pub const CLOUD_RESERVED_VAULT_KEY_PREFIXES: &[&str] = &[
     "edge_channel_secret:",
     "edge_tls",
     "ssh:",
-    "edge_fanout_verify:",
+    crate::shared_door::DOOR_VAULT_KEY_PREFIX,
     "acme_account",
     WEB_EXPOSURE_KEY_PREFIX,
     ED_MAILBOX_KEY_PREFIX,
@@ -1270,7 +1272,8 @@ mod tests {
             "edge_tls",
             "edge_tls:motherbee",
             "ssh:motherbee",
-            "edge_fanout_verify:ich:14b66389-d425-531c-a140-a591d25e8f39",
+            "edge_door_token:slack:ingress1",
+            "edge_door_key:slack:ingress1",
             "acme_account:3f2a9c0d1b4e5f67", // SY.admin's ACME account, one per directory URL
             "  EDGE_CHANNEL_SECRET:ich:abc  ", // stray case/whitespace must not slip past
             " ACME_ACCOUNT:3f2a9c0d1b4e5f67",
