@@ -1880,6 +1880,12 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    time in SY.admin and an ask waits its turn; every ask gets the whole open, with no memory of "already
    open"; the node's answer is a yes or a refusal. The queue is by channel, not by workspace (one door
    for a channel in an installation, edge spec §18.2).
+   **And the address (*"si, SY.deploy muestra la puerta en cd_get"*):** SY.admin gets one read, a
+   channel's door (open or not, its public address), for the operator, Archi and SY.deploy; SY.deploy
+   shows it in `cd_get` beside the node's status, stored nowhere. A greeting's token is left to
+   io.wapp's talk: until then a door whose contract names one is opened first by the operator, and a
+   node's ask for it is refused and tried again. The node says the version it runs when its contract
+   is read. **Stage 3's design is whole.**
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
