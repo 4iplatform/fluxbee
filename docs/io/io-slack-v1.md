@@ -1870,6 +1870,11 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    **And a call (*"si, bytes exactos y el status cuenta las verificadas"*):** the channel gets its exact
    bytes and declared headers; no reply (that path leaves the skeleton); the channel says when a call
    passed its check, and the status counts the calls that reached the node and the ones that passed.
+   **And the ask (*"si, el esqueleto pide la puerta apenas corre"*):** the skeleton asks, as soon as the
+   node runs and is on its router, before its login and whatever its login says; the ask names the
+   channel alone; asked again by itself until a yes, and no refusal stops the node; after the yes no
+   more asks in that run. Not built: noticing a door closed or lost after the yes (the next start of
+   any node of the channel opens it again).
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
