@@ -1,5 +1,7 @@
 #[path = "sy_admin/acme.rs"]
 mod acme;
+#[path = "sy_admin/doors.rs"]
+mod doors;
 #[path = "sy_admin/ed_mailbox.rs"]
 mod ed_mailbox;
 #[path = "sy_admin/exposures.rs"]
@@ -4445,9 +4447,9 @@ fn cut_executor_previews(envelope: &mut serde_json::Value, log_path: &serde_json
 }
 
 /// The actions whose ok answer carries a secret the operator takes once (FINDINGS A-124):
-/// `publish_cloud_endpoint`'s and `externalize`'s token (a fanout's `verify_token`) and
-/// `vault_get`'s value. Archi shows it once (`ACTIONS_ANSWERING_A_SECRET` in
-/// src/bin/sy_architect/shown_once.rs names the same three).
+/// `publish_cloud_endpoint`'s and `externalize`'s token (a channel's bearer, or the greeting token
+/// of a shared door when one is minted) and `vault_get`'s value. Archi shows it once
+/// (`ACTIONS_ANSWERING_A_SECRET` in src/bin/sy_architect/shown_once.rs names the same three).
 const EXECUTOR_ACTIONS_ANSWERING_A_SECRET: &[&str] =
     &["publish_cloud_endpoint", "externalize", "vault_get"];
 
@@ -4461,7 +4463,7 @@ fn executor_event_answers_a_secret(event: &serde_json::Value) -> bool {
 }
 
 /// The secret fields of a step's answer `payload`, whole: each one whose name reads as a secret's
-/// (`redaction_field_is_secret`: `token`, `verify_token`) and a vault-shaped `value`, when it holds
+/// (`redaction_field_is_secret`: `token`) and a vault-shaped `value`, when it holds
 /// something. What a cut answer keeps of a step that answers a secret (`drop_executor_previews`):
 /// the operator gets the token in this answer only, SY.admin's run log keeps it redacted, and a
 /// minted one cannot be read back (0.1.139's integration review: the cut kept none, so Archi had
@@ -10581,6 +10583,11 @@ async fn externalize_channel(
     caller_l2_name: Option<&str>,
     stored_token: &mut Option<StoredChannelToken>,
 ) -> Result<InternalAdminDispatchResult, AdminError> {
+    // A channel's shared door (docs/edge-ingress-spec-v6.md §18) is asked for by the channel's
+    // name, by the operator alone, and built from the contract of a running node of it.
+    if doors::names_a_channel(&params) {
+        return Ok(doors::open(ctx, client, &params, caller_l2_name).await);
+    }
     let get_str = |key: &str| {
         params
             .get(key)
@@ -10609,116 +10616,6 @@ async fn externalize_channel(
             .filter_map(|m| m.as_str().map(ToString::to_string))
             .collect::<Vec<String>>()
     });
-
-    // FANOUT variant: a provider whose single mandatory webhook must reach a FAMILY of nodes
-    // (glob), each verifying + self-selecting. No single channel owner
-    // exists, so the owner-only gate (I8) cannot authorize it — RESTRICTED to the trusted operator
-    // path (caller == None), and created ONCE per provider app. The `ich` is an operator-chosen
-    // opaque URL key (no identity ICH resolve: there is no owning channel to look up).
-    if let Some(fanout_family) = get_str("fanout_family") {
-        if caller_l2_name.is_some() {
-            return Ok(internal_unauthorized(
-                "externalize",
-                "externalize-as-fanout is operator-only (a family has no single channel owner)",
-            ));
-        }
-        if let Err(detail) = validate_fanout_family_glob(&fanout_family) {
-            return Ok(internal_invalid_request("externalize", &detail));
-        }
-        // The provider connection-handshake token (Meta `hub.verify_token`): operator-supplied (the
-        // value they configured in the provider dashboard) or admin-minted (returned so they can paste
-        // it there). Stored in vault OWNED BY THE EDGE; only the ref ships to the edge, which
-        // re-fetches the value at boot/open (mirrors the shared-secret path — never on the edge disk).
-        let verify_token = get_str("verify_token").unwrap_or_else(mint_entry_token);
-        let verify_token_ref = format!("edge_fanout_verify:{ich}");
-        let (status, body) = handle_vault_command(
-            ctx,
-            client,
-            "vault_put",
-            serde_json::json!({
-                "key": verify_token_ref,
-                "value": { "secret": verify_token },
-                "metadata": { "resource_type": "bearer_token", "owner_node": edge_node },
-            }),
-            Some(ctx.hive_id.clone()),
-        )
-        .await?;
-        if status != 200 {
-            return Ok(internal_invalid_request(
-                "externalize",
-                &format!(
-                    "failed to store fanout verify-token in vault (owner {edge_node}): {body}"
-                ),
-            ));
-        }
-        let row = serde_json::json!({
-            "ich": ich,
-            // A fanout row has no single owner; the edge's fanout validation branch ignores this.
-            "owner_l2_name": "",
-            "inbound_family": inbound_family,
-            "auth_mode": "public",
-            "fanout_family": fanout_family,
-            "verify_token_ref": verify_token_ref,
-            // Default: the provider's verification GET + its event POSTs.
-            "methods": methods.clone().unwrap_or_else(|| vec!["GET".to_string(), "POST".to_string()]),
-        });
-        return match send_system_request_with_meta(
-            client,
-            &edge_node,
-            MSG_EDGE_OPEN_URL,
-            MSG_EDGE_OPEN_URL_RESPONSE,
-            row,
-            16,
-            None,
-            None,
-            Some(edge_node.clone()),
-            None,
-            None,
-            Duration::from_secs(15),
-        )
-        .await
-        {
-            Ok(payload) if payload.get("status").and_then(|v| v.as_str()) == Some("ok") => {
-                tracing::info!(
-                    ich = %ich,
-                    fanout_family = %fanout_family,
-                    edge = %edge_node,
-                    "externalize-as-fanout: edge opened URL (ACKed)"
-                );
-                Ok(InternalAdminDispatchResult {
-                    http_status: 200,
-                    envelope: serde_json::json!({
-                        "status": "ok",
-                        "action": "externalize",
-                        "payload": {
-                            "url": format!("/e/{ich}"),
-                            "ich": ich,
-                            "fanout_family": fanout_family,
-                            "edge_node": edge_node,
-                            // The webhook verify-token: the operator configures this exact value in
-                            // the provider dashboard (Meta: hub.verify_token). Minted by admin unless
-                            // supplied.
-                            "verify_token": verify_token,
-                        }
-                    }),
-                })
-            }
-            Ok(payload) => {
-                let err = payload
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("edge rejected open_url");
-                Ok(internal_invalid_request(
-                    "externalize",
-                    &format!("edge did not open fanout URL '{ich}': {err}"),
-                ))
-            }
-            Err(err) => Ok(internal_invalid_request(
-                "externalize",
-                &format!("edge unreachable / open_url failed for fanout '{ich}': {err}"),
-            )),
-        };
-    }
 
     // Resolve ICH -> the node that operates it, from identity SHM: a channel identity holds is
     // one its node connects.
@@ -10890,12 +10787,16 @@ fn resolve_externalize_owner(
 /// `unexternalize` — the inverse of `externalize` (§7): close a public URL. The owning IO
 /// node (through SY.admin) asks to take a channel offline; admin sends `EDGE_CLOSE_URL` to
 /// the edge and blocks on the ack. Same authz gate as externalize (§11.1): IO.* + owner==caller.
+/// A channel's shared door (§18) is closed by the channel's name, by the operator alone.
 async fn handle_unexternalize(
     ctx: &AdminContext,
     client: &Arc<RouterDispatcher>,
     params: serde_json::Value,
     caller_l2_name: Option<&str>,
 ) -> Result<InternalAdminDispatchResult, AdminError> {
+    if doors::names_a_channel(&params) {
+        return Ok(doors::close(ctx, client, &params, caller_l2_name).await);
+    }
     let get_str = |key: &str| {
         params
             .get(key)
@@ -11930,29 +11831,6 @@ fn internal_service_error(
 /// URL-safe hex (two v4 UUIDs). Stronger than a caller-chosen secret and safe in a Bearer header.
 fn mint_entry_token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
-}
-
-/// A fanout target must be a fully-qualified IO.* L2 GLOB (e.g. `IO.wapp.*@motherbee`): IO.-prefixed
-/// (the frontier only fans to IO nodes, mirroring I1), hive-qualified, and actually a pattern — a
-/// glob-free literal would be a unicast in disguise (use plain externalize for that).
-fn validate_fanout_family_glob(fanout_family: &str) -> Result<(), String> {
-    let value = fanout_family.trim();
-    if !value.starts_with("IO.") {
-        return Err(format!(
-            "fanout_family must target IO.* nodes, got '{value}'"
-        ));
-    }
-    if !value.contains('@') {
-        return Err(format!(
-            "fanout_family must be hive-qualified (e.g. IO.wapp.*@motherbee), got '{value}'"
-        ));
-    }
-    if !value.contains('*') {
-        return Err(format!(
-            "fanout_family must be a glob (contain '*'); for a single node use plain externalize, got '{value}'"
-        ));
-    }
-    Ok(())
 }
 
 /// Authorize a node-originated channel service command (`externalize`/`unexternalize`, v6 §11.1):
@@ -21011,7 +20889,7 @@ const RUNTIME_REMOVAL_UNKNOWN_NOTE: &str = "409 RUNTIME_USAGE_UNKNOWN when the v
 const RESERVED_KEY_NOTE: &str = "A key may be reserved for its node before its value (FINDINGS A-424): vault_assign with a resource_type on a key that does not exist yet makes it, for the nodes named, of that type, with no value (version 0, has_value false). It is never general. Its node reads it as no value and waits (an IO on the skeleton: waiting_credential); SY.deploy reserves a connection's credential this way. A vault_put of its type gives it its first value (version 1) and keeps its nodes, telling them; one of another type answers RESOURCE_TYPE_MISMATCH (409). It is deleted like any secret.";
 
 /// What `vault_get` and `vault_assign` say of the secrets only an edge reads (FINDINGS A-316).
-const NODE_ONLY_SECRETS_NOTE: &str = "A secret only its node reads is never read back nor assigned through the admin API: vault_get and vault_assign of an endpoint's bearer (edge_channel_secret:<ich>, the Cloud's door among them), the edge's TLS key (edge_tls*), a fanout's verify token (edge_fanout_verify:<ich>) or SY.web's key of an exposure (web_exposure_key:<uuid>:<slot>) answer 403 RESERVED_KEY before anything reaches SY.vault (FINDINGS A-316, since 0.1.139; the exposures' keys since the web's stage 2.1, docs/io-web-v2-stage-2-1.md §5.6). Their metadata stays readable (vault_get_metadata). A lost bearer is replaced by publishing the endpoint again, never read; SY.web's key by enabling the exposure again.";
+const NODE_ONLY_SECRETS_NOTE: &str = "A secret only its node reads is never read back nor assigned through the admin API: vault_get and vault_assign of an endpoint's bearer (edge_channel_secret:<ich>, the Cloud's door among them), the edge's TLS key (edge_tls*) or SY.web's key of an exposure (web_exposure_key:<uuid>:<slot>) answer 403 RESERVED_KEY before anything reaches SY.vault (FINDINGS A-316, since 0.1.139; the exposures' keys since the web's stage 2.1, docs/io-web-v2-stage-2-1.md §5.6). So do vault_get, vault_put, vault_assign, vault_rotate and vault_rollback of a channel's shared door (edge_door_key:<channel>:<edge hive>, edge_door_token:<channel>:<edge hive>): externalize writes them and unexternalize deletes them. Their metadata stays readable (vault_get_metadata). A lost bearer is replaced by publishing the endpoint again, never read; SY.web's key by enabling the exposure again.";
 
 /// What a runtime's use says of the ingress and egress hives (FINDINGS A-315): listed apart, neither
 /// counted nor skipped (FINDINGS A-281, since 0.1.133).
@@ -26758,6 +26636,7 @@ async fn handle_vault_command(
     }
     if let Some(refusal) = refuse_acme_account_access(action, &payload)
         .or_else(|| ed_mailbox::refuse_service_key_access(action, &payload))
+        .or_else(|| doors::refuse_door_secret_access(action, &payload))
         .or_else(|| refuse_node_secret_read_back(action, &payload))
     {
         return Ok(refusal);
@@ -26981,15 +26860,15 @@ fn refuse_acme_account_access(action: &str, payload: &serde_json::Value) -> Opti
 
 /// The secrets only their node reads, each owned by it: an edge's (FINDINGS A-316), an
 /// externalized endpoint's bearer (`edge_channel_secret:<ich>`, the Cloud's door among them), the
-/// edge's TLS certificate and key (`edge_tls*`, the ingress' `edge.tls_vault_key`) and a fanout
-/// endpoint's verify token (`edge_fanout_verify:<ich>`); and SY.web's, the key of an exposure's
-/// enablement (`web_exposure_key:<uuid>:<slot>`, docs/io-web-v2-stage-2-1.md §5.6), which signs
-/// its links and sessions. Prefixes, matched whatever their case, as
-/// `fluxbee_sdk::vault::is_cloud_reserved_vault_key` matches them.
+/// edge's TLS certificate and key (`edge_tls*`, the ingress' `edge.tls_vault_key`); and SY.web's,
+/// the key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
+/// docs/io-web-v2-stage-2-1.md §5.6), which signs its links and sessions. Prefixes, matched
+/// whatever their case, as `fluxbee_sdk::vault::is_cloud_reserved_vault_key` matches them. A
+/// shared door's two entries (`edge_door_*`) have their own, stricter refusal
+/// (`doors::refuse_door_secret_access`).
 const NODE_ONLY_VAULT_KEY_PREFIXES: &[&str] = &[
     "edge_channel_secret:",
     "edge_tls",
-    "edge_fanout_verify:",
     fluxbee_sdk::vault::WEB_EXPOSURE_KEY_PREFIX,
 ];
 
@@ -26999,8 +26878,8 @@ const NODE_ONLY_VAULT_KEY_PREFIXES: &[&str] = &[
 /// SY.admin, or that node, read the secret back, and through Archi it reached the AI provider
 /// (A-124). Both are refused `403 RESERVED_KEY` before anything reaches SY.vault. Its metadata
 /// stays readable, and the operator still writes the edge's TLS key (put, rotate, its documented
-/// rollback) and deletes any of them; SY.admin stores the bearers, verify tokens and SY.web's keys
-/// itself, each owned by its node.
+/// rollback) and deletes any of them; SY.admin stores the bearers and SY.web's keys itself, each
+/// owned by its node.
 fn refuse_node_secret_read_back(
     action: &str,
     payload: &serde_json::Value,
@@ -27024,7 +26903,7 @@ fn refuse_node_secret_read_back(
             "payload": serde_json::Value::Null,
             "error_code": "RESERVED_KEY",
             "error_detail": format!(
-                "{key} is a secret only its node reads (an endpoint's bearer, the edge's TLS key, a fanout's verify token or SY.web's exposure key): the admin API neither reads its value nor assigns it to another node; its metadata stays readable (vault_get_metadata)"
+                "{key} is a secret only its node reads (an endpoint's bearer, the edge's TLS key or SY.web's exposure key): the admin API neither reads its value nor assigns it to another node; its metadata stays readable (vault_get_metadata)"
             ),
         })
         .to_string(),
@@ -31646,18 +31525,6 @@ mod tests {
         assert!(parsed["error_detail"].as_str().unwrap().len() < 400);
     }
 
-    #[test]
-    fn fanout_family_glob_validation() {
-        // valid: IO.-prefixed, hive-qualified, an actual glob
-        assert!(validate_fanout_family_glob("IO.wapp.*@motherbee").is_ok());
-        assert!(validate_fanout_family_glob(" IO.wapp.*@motherbee ").is_ok());
-        // not IO.* -> rejected (frontier only fans to IO nodes)
-        assert!(validate_fanout_family_glob("AI.wapp.*@motherbee").is_err());
-        // not hive-qualified -> rejected
-        assert!(validate_fanout_family_glob("IO.wapp.*").is_err());
-        // glob-free literal -> rejected (that's a unicast in disguise; use plain externalize)
-        assert!(validate_fanout_family_glob("IO.wapp@motherbee").is_err());
-    }
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::sync::broadcast;
@@ -33193,15 +33060,16 @@ mod tests {
             serde_json::json!({"key":"k","owner_node":"AI.x@motherbee","metadata":{"tenant_id":t}})
         )
         .is_err());
-        // Reserved INFRA key namespaces (endpoint bearers, edge TLS, the retired spoke keys, fanout
-        // verify tokens): a Cloud relay stores and deletes provider tokens, never the keys that
-        // guard the mesh.
+        // Reserved INFRA key namespaces (endpoint bearers, edge TLS, the retired spoke keys, a
+        // shared door's key and token): a Cloud relay stores and deletes provider tokens, never
+        // the keys that guard the mesh.
         for reserved in [
             "edge_channel_secret:ich:14b66389-d425-531c-a140-a591d25e8f39",
             "edge_tls",
             "edge_tls_fluxbee_ai",
             "ssh:motherbee",
-            "edge_fanout_verify:ich:14b66389-d425-531c-a140-a591d25e8f39",
+            "edge_door_key:slack:ingress1",
+            "edge_door_token:slack:ingress1",
         ] {
             assert!(check("vault_put", serde_json::json!({"key":reserved,"metadata":{"tenant_id":t,"resource_type":"bearer_token"}})).is_err(),
                 "vault_put must reject reserved infra key {reserved} from SY.cloud");
@@ -39872,7 +39740,7 @@ mod tests {
 
     /// FINDINGS A-316: the admin API never reads back a secret only an edge reads, nor assigns it
     /// to another node: vault_get and vault_assign of an endpoint's bearer, the edge's TLS key or
-    /// a fanout's verify token are refused 403 RESERVED_KEY before anything reaches SY.vault, over
+    /// a shared door's token are refused 403 RESERVED_KEY before anything reaches SY.vault, over
     /// HTTP and over the mesh alike (Archi's own call). A vault_assign naming SY.admin's own ILK
     /// then a vault_get through SY.admin read the Cloud's bearer back. Their metadata stays
     /// readable, and the operator's writes of the TLS key and deletes are not refused here.
@@ -39885,7 +39753,7 @@ mod tests {
             format!("EDGE_CHANNEL_SECRET:{ich}"),
             "edge_tls".to_string(),
             "edge_tls_fluxbee_ai".to_string(),
-            format!(" edge_fanout_verify:{ich}"),
+            " edge_door_token:slack:ingress1".to_string(),
         ];
         for key in &keys {
             for (action, payload) in [

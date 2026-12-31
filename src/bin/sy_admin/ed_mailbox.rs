@@ -763,7 +763,7 @@ async fn service_key(ctx: &AdminContext, client: &RouterDispatcher) -> Result<St
     Ok(key)
 }
 
-async fn vault_put(
+pub(super) async fn vault_put(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     key: &str,
@@ -791,7 +791,7 @@ async fn vault_put(
 
 /// Deletes the key `key` of `tenant_id`. Whether the vault held it: one it holds no more
 /// (`KEY_NOT_FOUND`, a key of another tenant answers so too) is done.
-async fn vault_delete(
+pub(super) async fn vault_delete(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     key: &str,
@@ -819,7 +819,7 @@ async fn vault_delete(
     ))
 }
 
-async fn vault_call(
+pub(super) async fn vault_call(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     action: &str,
