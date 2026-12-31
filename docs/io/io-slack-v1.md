@@ -1856,7 +1856,9 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    runtime's version in the `CONFIG_GET` answer (the door's answer names it). Its details talked first.
    **With it, how a channel's door gets asked** (FINDINGS A-570): the operator does not see Archi as the path
    (*"archi no veo porque deberia externalizar nada.. eso no lo veo como camino"*, 2026-12-31), so the catalog
-   rows are not built; talked before any code.
+   rows are not built. **Decided 2026-12-31 (*"Si (a) es mejor"*): the channel's IO node asks for its own
+   channel's door when it starts**, built from its own contract, no address in its answer; how Cloud reads the
+   address is put (in `cd_get` of the connection's deployment) and waits for their word.
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's

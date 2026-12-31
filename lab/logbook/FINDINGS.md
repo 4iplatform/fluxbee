@@ -1464,7 +1464,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
      ED needs), and the address goes back in the deploy's answer to Cloud's page, where the app is configured.
 - **Proven on 8.x (0.1.240's gate):** the three routes at the motherbee's admin API open, list and close a
   door for a channel whose node declares one.
-- **Status:** pending the talk; no code.
+- **Decided, 2026-12-31 (the operator: *"Si (a) es mejor"*):** the channel's IO node asks for its own channel's
+  door when it starts; SY.admin admits it for that channel alone and builds the door from the asker's own
+  contract; the answer to the node carries no address; the operator's HTTP routes stay (the lab, closing a door
+  by hand); nothing closes by itself. What weighed: the door is one for a channel in the whole installation, its
+  data are the node's contract, and when Cloud arranges a connection no node of it runs yet.
+- **Their question on it, open:** *"cloud no puede recibir en la respuesta la Info del URL? O como pregunta esa
+  info? Al nodo? O a admin?"* Read in the code and put: Cloud asks through its own door (SY.cloud, then
+  SY.admin's side), never the node, which does not hold the address. It cannot ride `cd_deploy`'s answer, which
+  goes at once (`accepted`, `state: deploying`) before the node is born. It can ride the read Cloud already makes
+  to follow a connection (`cd_get` of its deployment, which carries `connection.state` today): the hive's side
+  adds the channel's door address there. No new action. Waiting for their word.
+- **Status:** the first point decided; its build is the skeleton's part (stage 3), details talked first; no code.
 
 ### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
 
