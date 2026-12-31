@@ -1896,6 +1896,11 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    another ED's is remembered and dropped without a log line, counted); the envelope's authorization is
    not read; its own posts are dropped by its account's user; a program's message in its DM is delivered
    as anyone's, Slackbot's alone stays aside; everything else is set aside and counted until stage 6.
+   Point 2, Slack's signature (*"si mejor (a), no cambia nada y puee tener manejo atomico de nodos"*):
+   the node checks every call (both headers, the timestamp within five minutes, the signature in constant
+   time); one that fails is dropped and counted, with no log line each; the app's signing secret is a
+   second field of each ED's own vault entry, beside the member's token (`user_token`, `signing_secret`),
+   so each node holds all it needs. Always in SY.vault, never in a config.
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
