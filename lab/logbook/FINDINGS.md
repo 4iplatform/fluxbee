@@ -1430,6 +1430,41 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-569 🔵 [SY.cloud, every AI node, usage] pending, its own talk (given by the operator 2026-12-31; Cloud's document of 2026-12-29; not designed, nothing of it read against the code yet) — A token cap for a tenant, which Cloud informs and Fluxbee enforces
+
+- **Where it comes from:** Cloud's document "Billing: the mechanisms between Cloud and Fluxbee", passed by the
+  operator in chat on 2026-12-31 as what was worked on with Cloud. It is Cloud's proposal: the names of the
+  actions are its suggestion, and it leaves the formats to Fluxbee.
+- **The one new piece it asks of Fluxbee:** a cap of tokens for a tenant. Fluxbee works in tokens alone; the
+  conversion to Cloud's own unit, its multipliers, prices and payments stay in Cloud. Three capacities: take a
+  tenant's cap; stop that tenant's AI use when it is reached; say the cap in force, what was counted and whether
+  the tenant is stopped.
+- **How Cloud suggests it:**
+  - a cap has a start and an end (UTC), and Fluxbee counts what was used between them, so it needs no billing
+    calendar and resets nothing on the 1st;
+  - a cap is a total that replaces the earlier one for its period (sending it twice changes nothing); one can be
+    sent ahead for a period to come without touching the one in force; one that ends with none after it stops
+    the tenant; a tenant that never had a cap goes on as today;
+  - the stop reaches all of the tenant's AI use, memory included; it deletes and unconfigures nothing, and the
+    tenant comes back by itself with a larger cap or a new period; it may overshoot a little (no new model call
+    is started; one in flight is not cut). It is not the suspension `update_tenant` already does;
+  - three actions on SY.cloud, always called by Cloud: `set_usage_limit` (tenant, total, start, end),
+    `get_usage_limit` (the cap in force with its dates, the tokens counted, whether it is stopped and since
+    when, and apart the cap to come), `remove_usage_limit`. `get_usage` stays as it is;
+  - by stages: take and report the cap without stopping; turn the stop on, a test tenant first; the warning
+    before the limit.
+- **What it asks Fluxbee to answer** (twelve questions; its first two condition the design most): whether a cap
+  can have a start and an end, or who resets the count; which tokens count (its suggestion: input, cache read
+  and write, and output, memory included, what Cloud adds today); a tenant with no cap; what happens to the
+  messages that come during a stop (kept, answered with a fixed text, or lost: not defined); how far a tenant
+  may overshoot and how long it takes to come back; who warns near the limit (its suggestion: Cloud, reading
+  what was counted); a tenant on two providers (one number to begin with). The other five are rules of the
+  service (days of tolerance when a payment fails and with how much cap, service without payment, when a trial
+  starts, how much a month and a trial include): they change which cap Cloud sends, not the actions.
+- **Status:** recorded as given. Not designed; nothing of it was read against the code. It is a talk of its own,
+  the operator's to open (verify against the code first; the datum's owner decides: the count is Fluxbee's, the
+  cap is Cloud's).
+
 ### A-568 ✅ RESOLVED in 0.1.238 (2026-12-30, found in 0.1.237) [SY.orchestrator, shared dist, A-559] — The four cores reached the target while the worker still ran the prior release's runtimes
 
 - **Observed on 8.x.** The installation update reached its core and installation-file targets.
