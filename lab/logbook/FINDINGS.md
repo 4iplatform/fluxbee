@@ -1431,6 +1431,23 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-572 🔵 [the solution package, SY.deploy, Cloud] pending, to confirm with Cloud's side (found 2026-12-31 in the talk of the Slack node's switch; read in the code) — A connection package's `reports_connection` says nothing once every channel reports its connection
+
+- **What:** a connection package says `reports_connection`, true or false (`src/solution_package.rs`),
+  SY.deploy checks a connection only when it is true (`push_connection_check`,
+  `src/bin/sy_deploy/steps.rs`), and Cloud reads the field in a connection's sheet (`docs/io-cloud-api.md`).
+  `false` was for "a channel whose IO opens no connection of its own", a channel called in. Stage 3's point 2
+  (2026-12-31) ended that case: a channel called in reports a connection as one that dials out does. Both
+  packages in the repo say `true` (`email-imap` 2, `chat-slack` 1).
+- **Effect:** none on operation: a field that can only be true, in the package's model, in SY.deploy's steps
+  and in Cloud's sheet. The skeleton's own derivation (`Contract::reports_connection`, true when the channel
+  dials out) goes with stage 3's code.
+- **Why it stays for now:** Cloud's code may read the key, and taking it out of the sheet is a change on
+  Cloud's side.
+- **To do:** take the field out of the package's model, SY.deploy and the sheet, with `docs/io-cloud-api.md`,
+  once Cloud's side says it does not read it.
+- **Status:** noted; put to the operator with stage 4's point 5.
+
 ### A-571 🔵 [SY.edge's shared door, the router, every channel behind a door] pending, noted (found 2026-12-31 in the talk of the Slack node's switch; read in the code) — A door's call that does not reach a node past the edge's own router is seen by no one
 
 - **What:** the edge answers the provider 200 once its own router took the call's broadcast, or 503
