@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.241** | 2026-12-31 | `88992ae5` | motherbee + spokes; the IO skeleton, SY.admin, SY.deploy and io.chat.slack: a channel's node asks for its shared door, and the Slack node is the ED as a member of the workspace (`chat-slack` 2), stages 3 and 4 of io.slack's switch | ✅ live 22:02Z. Standing EDs 9/9, smoke 24/24, five shared trees equal, files and page passed, Cloud's door 200; the old Slack connection (the bot's) read `auth_failed` as expected and was removed. The gate live with Slack: in progress (see the entry) | `pre-0-1-241` (VMs 100–103) or 0.1.240 |
 | **0.1.240** | 2026-12-30 | `024cc531` | motherbee + spokes; SY.edge, SY.admin and the SDK: the shared door (edge spec §18), stage 1 of io.slack's switch to a member | ✅ live 01:48Z (2026-12-31 UTC). The door's gate 69/70 (the one failed was the gate's own expectation), Cloud's door 200 before and after. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed | `pre-0-1-240` (VMs 100–103) or 0.1.239 |
 | **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
 | **0.1.238** | 2026-12-30 | `847095c1` | motherbee + spokes, A-568 shared dist directory retirement and stamp checks | ✅ live 21:13Z. NFS delivered all five trees and the four base runtimes. Cloud, mail 9/9, smoke 24/24, IO 6/6, attachments and public page passed | `pre-0-1-238` holds mixed 0.1.237 core / 0.1.236 worker runtimes. Shared store outside snapshots |
@@ -250,6 +251,52 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.241 — a channel's node asks for its door; the Slack node as a member
+
+- **Date** 2026-12-31, 21:54:52Z to 22:02:01Z (18:54 to 19:02 ART).
+  **Previous version** 0.1.240. **Build commit** `88992ae5`. The branch
+  `coa/slack-member-door` (six code commits, each part green in GitHub CI, and one of docs)
+  rebased unchanged onto the notes' head; CI passed again on the integrated commit (four
+  jobs, rust-tests 6.1 min).
+- **Scope** Motherbee and three spokes. SY.admin: a node `IO.<channel>.*` asks
+  `externalize {channel}` for its own channel's door, built from its contract, one open at a
+  time, answered `{channel, open}`; the read `get_channel_door` (`GET /channels/{channel}/door`,
+  Archi's SCMD too). The IO skeleton: a channel that is called in asks for its door at its
+  start and again after a refusal, gets each call as its exact bytes and declared headers,
+  says `connected` once its login passed, identity holds its channel and the door is open,
+  and shows `extensions.door` in its status. SY.deploy: `cd_get` shows the door beside the
+  node. io.chat.slack: the ED is a member of the workspace through one app for the whole
+  workspace (`chat-slack` 2 replaces 1; credential `{user_token, signing_secret}`); the
+  socket and the agent app are gone; each call's signature checked; whose DM a message is;
+  programs as anyone; the DMs read at each start and each hour. Archi's handbook and
+  Cloud's doc brought to it.
+- **Delivery** Build 14 min 33 s (21:39:04Z to 21:53:37Z; the SDK changed), publish 7 s (it
+  pruned 0.1.231). `ops deploy 0.1.241 --snapshot pre-0-1-241 --drop pre-0-1-240` took
+  429 s: snapshots 283.7 s, apt on the motherbee 62.9 s, SY.admin on the version 26.0 s,
+  spokes answering 8.3 s, the update call 17.4 s, hives on the target 15.7 s, health 5.8 s.
+  Installation update `upd-1798754476603` completed on the four hives (motherbee +4.3 s, the
+  three spokes +27.4 s). All four at 0.1.241, core ok, hash `4886c3cd6edf1c10`.
+- **Regression checks** Standing EDs 9/9 (the two mails sent during the install each
+  answered once; a new mail answered in 19.5 s and 4.3 s), smoke 24/24 (`AI.smoke0241`),
+  the shared store `shared` with its five tree stamps equal on the motherbee and worker1,
+  the files mail with its PDF and Excel, public page 5/5, Cloud's door 200. The public root
+  answered 404, Archi 401. Health counters zero since the deploy. No panic in the timeline.
+  IOs 5 of 6: the sixth is Laura Gate's Slack connection of the bot, which the new node
+  refuses as expected (below).
+- **The gate, live with Slack** In progress: see the logbook of 2026-12-31. Proven so far,
+  with no step in Slack: the old Slack node relaunched on the new binary asked for its
+  channel's door and SY.admin opened it on `SY.edge@ingress1` 2.4 s after the node
+  registered; the door answers Slack's address check from outside (200, 0.67 s, the
+  challenge given back); the node of the bot's credential says `auth_failed` naming the
+  missing `user_token`; a token short of six permissions is refused naming the six, and
+  identity gets no channel from it; 20 throwaway nodes asking in the same second all got a
+  yes, the last after 5.3 s.
+- **Rollback** `pre-0-1-241` on VMs 100 through 103 (0.1.240), or the previous package via
+  `apt install fluxbee=0.1.240` on the motherbee and the installation update. The snapshots
+  replaced `pre-0-1-240` and exclude shared storage. The Slack door is open on the edge
+  (one row, `door:slack`): 0.1.240 knows that row; an `unexternalize {channel: slack}` closes
+  it. A Slack connection ordered from `chat-slack` 2 has no package on 0.1.240.
 
 ## 0.1.240 — the shared door in SY.edge and SY.admin
 
