@@ -248,7 +248,7 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `cd_deploy` | relay | yes | deploy a package into a grouping: a new Digital Executive with its email, or a connection or a capability of one (§5.9) |
 | `cd_upgrade` | relay | yes | take one deployment, in place, to another version of its package, or to its version with other blanks (from 0.1.186, §5.9) |
 | `cd_rollback` | relay | yes | take one deployment back, in place, to one of its last three versions (from 0.1.186, §5.9) |
-| `cd_get` | relay | yes | one deployment, its state, its versions, its nodes and their status |
+| `cd_get` | relay | yes | one deployment, its state, its versions, its nodes and their status; from 0.1.241, the door of a connection whose channel is called in |
 | `cd_list` | relay | yes | your tenant's deployments |
 | `cd_remove` | relay | yes | remove a deployment (a connection, a capability), or a whole Digital Executive |
 | `cd_catalog` | relay | yes | the packages your tenant is offered, with their forms and a connection's sheet |
@@ -1355,7 +1355,7 @@ own `ilk_id`.
 | `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional) | `{status, accepted: true, deployment_id, grouping, source, state: "deploying"}`; a birth's also `email` |
 | `cd_upgrade` | `deployment_id`, `version`, `request_key`, `blanks` (optional: the ones that change) (from 0.1.186) | `{status, accepted: true, deployment_id, grouping, source, state: "upgrading", current, target}` |
 | `cd_rollback` | `deployment_id`, `request_key`, `to` (optional: a version's number) (from 0.1.186) | the same, its `target` with `how: "rollback"` and `back_to`; a `warning` when that version is no longer offered |
-| `cd_get` | `deployment_id` | `{status, deployment}`: its state, its versions, its nodes with their status, its steps, its failure |
+| `cd_get` | `deployment_id` | `{status, deployment}`: its state, its versions, its nodes with their status (from 0.1.241, a node's `door`), its steps, its failure |
 | `cd_list` | Optional filters `grouping_kind`, `grouping_id`, paging with `limit`, `cursor` (from 0.1.179), optional `node_status` (default `true`) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
 | `cd_tree` | Optional `node_status` (default `true`) | `{status, tenant_id, infra, eds}` |
@@ -1759,6 +1759,37 @@ An ED's connections are its deployments that carry `connection` and are not `rem
 - A status not read in time is `{"lifecycle_state": null, "error": "not read within the answer's
   time"}`; an IO its hive does not hold is `{"lifecycle_state": "NOT_FOUND"}`.
 
+**A connection whose channel is called in** (from 0.1.241). Its provider calls the installation at
+one public address, the channel's shared door, where a mailbox's IO dials its server. The IO asks
+for that door by itself each time it starts; you open nothing.
+
+- Its status says the door in `extensions.door`: `{open, last_refusal, calls}`.
+  - `open`: whether the door is open for the channel.
+  - `last_refusal` `{code, message}`: why the IO's last ask was refused, while it is not open;
+    the IO asks again by itself.
+  - `calls` `{reached, passed, last_passed_ms_ago}`: how many of the provider's calls reached this
+    IO, how many passed its check (the provider's signature), and how long ago the last one did.
+  - It never carries the address.
+- Until its door is open the IO says `connecting`, with the refusal's words, and reads `DEGRADED`.
+- The door's address is in `cd_get` alone, in the node's `door`, beside its `status`:
+
+```json
+"nodes": [{"role": "…", "node_name": "IO.slack.<short id>@worker1", "status": {"…": "…"},
+  "door": {"channel": "slack", "open": true, "url": "/e/<key>",
+           "public_url": "https://<the installation's public name>/e/<key>"}}]
+```
+
+- `public_url` is the address you give the channel's provider as the one it calls. An
+  installation has one door for a channel: every connection of that channel shows the same
+  address.
+- `open: false`, with `url` and `public_url` null: the edge holds no door for the channel yet.
+  Read `extensions.door.last_refusal`, and `cd_get` again.
+- `open: null` with an `error`, and an `error_code` when the read was refused: the door was not
+  read this time (it has up to 3 s after the statuses). Read `cd_get` again.
+- The address's last part is the door's key, unguessable on purpose: handle the address as you
+  handle a credential, and keep it out of logs. The hive keeps it in no record of the deployment.
+- `cd_list` and `cd_tree` show the status's `extensions.door` and no address.
+
 **Removing one:** `cd_remove` with the connection's `deployment_id`. Its IO is retired, its identity
 kept, marked; its channel ends, and the address it wrote on the ED goes with it: the mailbox is free
 for another connection, of this ED or of another. The ED keeps its own email (its system mailbox is
@@ -1866,7 +1897,8 @@ it (from 0.1.189): read its `connection_check`.
 - `blanks`, as sent (key names, no secret);
 - `nodes`, each `{role, node_name, ilk_id, runtime, work_role}` and its `status` (above), not read
   for a removed one: its `status.runtime_version` is the version it runs (up to 0.1.182 each node
-  also named the `runtime_version` SY.deploy pinned it to, FINDINGS A-417);
+  also named the `runtime_version` SY.deploy pinned it to, FINDINGS A-417); from 0.1.241, the IO
+  of a connection whose channel is called in also carries its channel's `door` (above);
 - `assets` (each agent's), `vault` (the keys it gave, `{key, resource_type, assigned_to}`);
 - `failure` and `removal` when there is one, `requested_by`, and `history`, each
   `{at_ms, what, by, detail?}`;

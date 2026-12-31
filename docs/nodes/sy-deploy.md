@@ -67,7 +67,7 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
 | `cd_rollback` | command | `deployment_id`, `to?` (a version's number), `request_key`, `tenant_id?` | the same, its `target` with `how: "rollback"` and `back_to`; a `warning` when that version is withdrawn or no longer in the catalog |
 | `cd_remove` | command | exactly one of `deployment_id`, `grouping_id` (an ED's ILK, a tenant's id, or a grouping's short id); `tenant_id?` | `{"accepted": true, "deployment_id", "deployment_ids", "grouping", "state": "removing"}` |
 | `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_forget)) |
-| `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}`: its `versions`, its `current` one, its run's `target`, and `rollback_to`, the versions a going back takes |
+| `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status (and its channel's `door`, below), and the last try's steps in progress>}`: its `versions`, its `current` one, its run's `target`, and `rollback_to`, the versions a going back takes |
 | `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?`, `node_status?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status by default, its `current` version and each version by its number, hash, package, how and when, with no values |
 | `cd_catalog` | query | `tenant_id?`, `kind?`, `grouping_id?` | `{"sources": [{id, kind, origin, offered_to, deploys_into, title, description, founds, newest, blanks, versions: [{version, hash, blanks, parts, deployments}]}]}`; a connection's, and each of its versions, with its `family`, `address`, `credential` and `reports_connection` |
 | `cd_tree` | query | `tenant_id`, `node_status?` | the tenant's tree (below) |
@@ -90,6 +90,23 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   deployment's nodes show none. On `cd_list` and `cd_tree`, `node_status` defaults to `true`.
   With `false`, SY.deploy skips the calls to `get_node_status` and omits the nodes' or parts'
   `status`. The deployments keep their `state`.
+- **A node's `door`** (`cd_get` alone, from 0.1.241): the shared door of the node's channel, with
+  the address the channel's provider is given (docs/edge-ingress-spec-v6.md §18.12).
+  - For which node: one whose status says `extensions.door`, the IO skeleton's word of a channel
+    that is called in (docs/io/io-skeleton-v1.md row 11). The channel is the middle of the
+    node's name (`IO.<channel>.…`).
+  - What it shows, beside the node's `status`: `{"channel", "open", "url", "public_url"}`, as
+    SY.admin's `get_channel_door` reads it on the installation's public edge. `url` is the
+    door's path on the edge and `public_url` its whole address; both are null while the door is
+    not open.
+  - When it is read: after the statuses, one read for a channel, with one status read's wait of
+    its own (3 s). The answer takes at most 8 s, within the 10 s SY.admin waits for SY.deploy.
+  - A read SY.admin refused shows `open` null with its `error_code` and `error`; one that got no
+    answer, or did not come in time, shows `open` null and its `error`. The node's status is
+    there all the same.
+  - The address is the answer's alone: no record, no journal and no log line keeps it.
+  - `cd_list` and `cd_tree` read no door. They show the node's own `extensions.door`, which
+    carries no address.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
   `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`,

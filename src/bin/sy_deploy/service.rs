@@ -58,6 +58,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
+use fluxbee_sdk::shared_door;
 use fluxbee_sdk::vault::ED_MAILBOX_KEY_PREFIX;
 use json_router::agent_assets::sha256_hex;
 use json_router::package_store::PackageStores;
@@ -180,7 +181,8 @@ pub struct Timings {
     pub retry_backoff: Vec<Duration>,
     /// What a listing gives its nodes' status reads in all, within SY.admin's 10 s.
     pub status_budget: Duration,
-    /// One status read's wait.
+    /// One status read's wait. And what `cd_get` gives its reads of a channel's door in all, after
+    /// the statuses: the two together stay within SY.admin's 10 s.
     pub status_call: Duration,
     /// One key read's wait in an order's checks.
     pub check_call: Duration,
@@ -764,6 +766,30 @@ fn status_view(outcome: &AdminOutcome) -> Value {
             json!({"lifecycle_state": null, "error_code": code, "error": detail})
         }
         AdminOutcome::Unanswered(why) => json!({"lifecycle_state": null, "error": why}),
+    }
+}
+
+/// Whether a node's status, as an answer shows it, says the node sits behind its channel's shared
+/// door: the IO skeleton's `extensions.door` of a channel that is called in.
+fn says_a_door(status: &Value) -> bool {
+    status["extensions"]["door"].is_object()
+}
+
+/// A channel's door as `cd_get` shows it beside a node's status: what SY.admin's
+/// `get_channel_door` says of it (whether it is open, its path on the edge and its public
+/// address), or why it was not read.
+fn door_view(channel: &str, outcome: &AdminOutcome) -> Value {
+    match outcome {
+        AdminOutcome::Ok(payload) => json!({
+            "channel": channel,
+            "open": payload["open"],
+            "url": payload["url"],
+            "public_url": payload["public_url"],
+        }),
+        AdminOutcome::Refused { code, detail, .. } => {
+            json!({"channel": channel, "open": null, "error_code": code, "error": detail})
+        }
+        AdminOutcome::Unanswered(why) => json!({"channel": channel, "open": null, "error": why}),
     }
 }
 
@@ -3122,6 +3148,84 @@ impl Deployer {
         out
     }
 
+    /// The shared door of each channel one of `statuses`' nodes says it sits behind (its status's
+    /// `extensions.door`, docs/io/io-skeleton-v1.md row 11), as SY.admin's `get_channel_door` reads
+    /// it on the installation's public edge (docs/edge-ingress-spec-v6.md §18.12): whether it is
+    /// open, and its address, the one the channel's provider is given. One read for a channel,
+    /// all within one status read's wait, after the statuses: what does not come in time is named
+    /// so, and a refusal shows its code. Nothing keeps the address: no record, no journal and no
+    /// log line. It is the answer's alone.
+    async fn channel_doors(
+        &self,
+        hive: &str,
+        statuses: &BTreeMap<String, Value>,
+    ) -> BTreeMap<String, Value> {
+        let channels: BTreeSet<String> = statuses
+            .iter()
+            .filter(|(_, status)| says_a_door(status))
+            .filter_map(|(node_name, _)| shared_door::channel_of_node(node_name))
+            .map(str::to_string)
+            .collect();
+        let mut out = BTreeMap::new();
+        let deadline = tokio::time::Instant::now() + self.timings.status_call;
+        let mut reads: FuturesUnordered<_> = channels
+            .iter()
+            .map(|channel| {
+                let call = AdminCall {
+                    action: "get_channel_door".to_string(),
+                    target: hive.to_string(),
+                    params: json!({"channel": channel}),
+                    timeout: self.timings.status_call,
+                };
+                let channel = channel.clone();
+                async move { (channel, self.admin.call(&call).await) }
+            })
+            .collect();
+        loop {
+            match tokio::time::timeout_at(deadline, reads.next()).await {
+                Ok(Some((channel, outcome))) => {
+                    let view = door_view(&channel, &outcome);
+                    out.insert(channel, view);
+                }
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        for channel in channels {
+            out.entry(channel.clone()).or_insert_with(|| {
+                json!({
+                    "channel": channel,
+                    "open": null,
+                    "error": "not read within the answer's time",
+                })
+            });
+        }
+        out
+    }
+
+    /// Its channel's door in a deployment's view, beside the status of each node that says it
+    /// sits behind one.
+    fn with_doors(view: &mut Value, doors: &BTreeMap<String, Value>) {
+        if doors.is_empty() {
+            return;
+        }
+        if let Some(nodes) = view["nodes"].as_array_mut() {
+            for node in nodes {
+                if !says_a_door(&node["status"]) {
+                    continue;
+                }
+                let door = node["node_name"]
+                    .as_str()
+                    .and_then(shared_door::channel_of_node)
+                    .and_then(|channel| doors.get(channel))
+                    .cloned();
+                if let Some(door) = door {
+                    node["door"] = door;
+                }
+            }
+        }
+    }
+
     /// Each node's status in a deployment's view, for the nodes whose status it shows
     /// (`shown_nodes`).
     fn with_statuses(
@@ -3195,6 +3299,10 @@ impl Deployer {
                 )
                 .await;
             Self::with_statuses(&mut view, &statuses, &shown);
+            // A connection whose channel is called in: its channel's door, with the address
+            // Fluxbee Cloud gives the channel's provider.
+            let doors = self.channel_doors(&record.hive, &statuses).await;
+            Self::with_doors(&mut view, &doors);
         }
         view["progress"] = self.progress(&record.deployment_id);
         // The versions a going back takes (D5): its last three, but its current one and those

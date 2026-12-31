@@ -1871,6 +1871,189 @@ async fn a_connection_whose_order_carries_no_address_keeps_its_short_id_s_name_a
     let _ = std::fs::remove_dir_all(store.root());
 }
 
+/// A connection whose channel is called in: its IO's status says its channel's shared door
+/// (docs/io/io-skeleton-v1.md row 11), and `cd_get` shows that door beside the status as
+/// SY.admin's `get_channel_door` reads it, with the address Fluxbee Cloud gives the channel's
+/// provider (docs/edge-ingress-spec-v6.md §18.12). Nothing keeps the address, and a listing
+/// reads no door.
+#[tokio::test]
+async fn cd_get_shows_the_shared_door_of_a_connection_whose_channel_is_called_in() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    ship(&store, chat_slack_value());
+    {
+        let mut state = fake.state.lock().expect("fake");
+        state
+            .runtimes
+            .insert("io.chat.slack".to_string(), "0.1.241".to_string());
+        state.called_in.insert("io.chat.slack".to_string());
+    }
+    add_secret(&fake, "acme-laura-slack", "slack");
+    let ed = born(&deployer, &mut rx, "cloud-ed-door").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let slack = json!({
+        "source": {"id": "chat-slack", "version": "1"},
+        "blanks": {"credential_key": "acme-laura-slack"},
+    });
+    let added = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("slack-door", &slack, short_id),
+        )
+        .await;
+    assert_eq!(added["accepted"], json!(true), "{added}");
+    drain(&deployer, &mut rx).await;
+    let record = record_of(&deployer, &added);
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let id = record.deployment_id.clone();
+    let get = || {
+        deployer.handle(
+            "query",
+            "cd_get",
+            json!({"deployment_id": id, "_caller": cloud(TENANT)}),
+        )
+    };
+    let door_reads = || -> Vec<AdminCall> {
+        fake.calls()
+            .into_iter()
+            .filter(|call| call.action == "get_channel_door")
+            .collect()
+    };
+
+    // Its door not open on the edge: said so, with no address.
+    fake.clear_calls();
+    let got = get().await;
+    let node = &got["deployment"]["nodes"][0];
+    assert_eq!(
+        node["node_name"],
+        json!(format!("IO.slack.{short_id}@worker1"))
+    );
+    assert!(node["status"]["extensions"]["door"].is_object(), "{got}");
+    assert_eq!(
+        node["door"],
+        json!({"channel": "slack", "open": false, "url": null, "public_url": null}),
+        "{got}"
+    );
+    // One read, for the channel of the node's name, with a status read's wait.
+    let reads = door_reads();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0].params, json!({"channel": "slack"}));
+    assert_eq!(reads[0].timeout, timings().status_call);
+
+    // Open: its path on the edge and its public address.
+    fake.state
+        .lock()
+        .expect("fake")
+        .doors
+        .insert("slack".to_string(), "/e/door-key-1".to_string());
+    let got = get().await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["door"],
+        json!({
+            "channel": "slack",
+            "open": true,
+            "url": "/e/door-key-1",
+            "public_url": "https://hive.lab.test/e/door-key-1",
+        }),
+        "{got}"
+    );
+    // The address is the answer's alone: neither the record nor its journal keeps it.
+    let kept = format!(
+        "{}{}",
+        serde_json::to_string(&record_of(&deployer, &added)).expect("the record"),
+        json!(store.read_journal(&id))
+    );
+    assert!(!kept.contains("door-key-1"), "{kept}");
+
+    // A read SY.admin refuses shows its code, and one with no answer says why.
+    fake.state.lock().expect("fake").refused.insert(
+        "get_channel_door".to_string(),
+        "EDGE_NOT_CONFIGURED".to_string(),
+    );
+    let got = get().await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["door"],
+        json!({
+            "channel": "slack",
+            "open": null,
+            "error_code": "EDGE_NOT_CONFIGURED",
+            "error": "get_channel_door refused",
+        }),
+        "{got}"
+    );
+    {
+        let mut state = fake.state.lock().expect("fake");
+        state.refused.remove("get_channel_door");
+        state.unanswered.insert("get_channel_door".to_string(), 1);
+    }
+    let got = get().await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["door"],
+        json!({"channel": "slack", "open": null, "error": "get_channel_door timed out"}),
+        "{got}"
+    );
+
+    // A read that does not come within its time is named so: the answer does not wait for it,
+    // and the node's status is there all the same.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    fake.state.lock().expect("fake").held =
+        Some(("get_channel_door".to_string(), Arc::clone(&gate)));
+    let got = get().await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["door"],
+        json!({
+            "channel": "slack",
+            "open": null,
+            "error": "not read within the answer's time",
+        }),
+        "{got}"
+    );
+    assert_eq!(
+        got["deployment"]["nodes"][0]["status"]["lifecycle_state"],
+        json!("RUNNING"),
+        "{got}"
+    );
+    fake.state.lock().expect("fake").held = None;
+
+    // A listing shows each node's status and reads no door: the address is in `cd_get` alone.
+    fake.clear_calls();
+    let listed = deployer
+        .handle("query", "cd_list", json!({"_caller": cloud(TENANT)}))
+        .await;
+    assert_eq!(listed["status"], json!("ok"), "{listed}");
+    assert!(door_reads().is_empty());
+    assert!(!listed.to_string().contains("door-key-1"), "{listed}");
+
+    // A connection whose channel dials out says no door: none is read, none is shown.
+    let mail = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("door-mail", &mailbox(LAURA_MAIL), short_id),
+        )
+        .await;
+    assert_eq!(mail["accepted"], json!(true), "{mail}");
+    drain(&deployer, &mut rx).await;
+    fake.clear_calls();
+    let got = deployer
+        .handle(
+            "query",
+            "cd_get",
+            json!({"deployment_id": mail["deployment_id"], "_caller": cloud(TENANT)}),
+        )
+        .await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["status"]["lifecycle_state"],
+        json!("RUNNING"),
+        "{got}"
+    );
+    assert!(got["deployment"]["nodes"][0].get("door").is_none(), "{got}");
+    assert!(door_reads().is_empty());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
 #[tokio::test]
 async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_waiting_for_it() {
     let fake = Arc::new(Fake::installation());

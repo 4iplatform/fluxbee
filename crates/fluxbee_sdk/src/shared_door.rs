@@ -167,6 +167,13 @@ pub fn node_is_of_channel(name: &str, channel: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
 }
 
+/// The channel of the node named `name` (`slack` for `IO.slack.ed33nqduod@worker1`, or without its
+/// hive): the middle of its name. None for a name that is no channel's node.
+pub fn channel_of_node(name: &str) -> Option<&str> {
+    let (channel, rest) = name.strip_prefix("IO.")?.split_once('.')?;
+    (channel_name_ok(channel) && !rest.is_empty()).then_some(channel)
+}
+
 /// The vault key of a door's key, the unguessable part of its address: SY.admin's own entry, so a
 /// door asked for again keeps its address, an edge reinstalled included.
 pub fn door_key_vault_key(channel: &str, edge_hive: &str) -> String {
@@ -395,6 +402,22 @@ mod tests {
         assert!(!node_is_of_channel("IO.slack@worker1", "slack"));
         assert!(!node_is_of_channel("IO.slack.", "slack"));
         assert!(!node_is_of_channel("AI.slack.x@worker1", "slack"));
+        // A node's channel is the middle of its name, by the same rule.
+        for (name, channel) in [
+            ("IO.slack.ed33nqduod@worker1", Some("slack")),
+            ("IO.slack.ed33nqduod", Some("slack")),
+            ("IO.email.imap.ed2coxbmyx@worker1", Some("email")),
+            ("IO.slack@worker1", None),
+            ("IO.slack.", None),
+            ("IO.Slack.x@worker1", None),
+            ("AI.slack.x@worker1", None),
+            ("SY.admin@motherbee", None),
+        ] {
+            assert_eq!(channel_of_node(name), channel, "{name}");
+            if let Some(channel) = channel {
+                assert!(node_is_of_channel(name, channel), "{name}");
+            }
+        }
         let key = door_key_vault_key("slack", "ingress1");
         let token = door_token_vault_key("slack", "ingress1");
         assert_eq!(key, "edge_door_key:slack:ingress1");

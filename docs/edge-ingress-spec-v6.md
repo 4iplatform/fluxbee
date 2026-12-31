@@ -765,10 +765,11 @@ What the build made exact, beyond the text above. Each point is in the code and 
   ([io-skeleton-v1](io/io-skeleton-v1.md) row 11). The first node that declares a door is
   Slack's.
 
-### 18.12 A node asks for its channel's door (agreed 2026-12-31; SY.admin's and the skeleton's sides built)
+### 18.12 A node asks for its channel's door (agreed 2026-12-31; built in 0.1.241)
 
-*Built so far: SY.admin's side, below under "As built in SY.admin", and the skeleton's ask
-([io-skeleton-v1](io/io-skeleton-v1.md) row 11). Not built yet: SY.deploy's read for `cd_get`.*
+*Built: SY.admin's side, below under "As built in SY.admin"; the skeleton's ask
+([io-skeleton-v1](io/io-skeleton-v1.md) row 11); and SY.deploy's read for `cd_get`
+([SY.deploy](nodes/sy-deploy.md), "A node's `door`").*
 
 Agreed with the operator by points, each read in the code first. Their words are in
 [io-slack-v1](io/io-slack-v1.md) §12.12, and the node's side in
@@ -810,8 +811,12 @@ Agreed with the operator by points, each read in the code first. Their words are
   SY.deploy may ask it; no IO node, and not Cloud's door.
 - **What Cloud reads.** The door's address, in `cd_get` of the connection's deployment, beside
   the node's status. SY.deploy asks SY.admin's read for an IO whose status says it sits behind a
-  door, within the reads' budget, and what does not come in time is named so. No new action for
-  Cloud, and the address is stored nowhere.
+  door, and what does not come in time is named so. No new action for Cloud, and the address is
+  stored nowhere.
+  - As built: one read for a channel, after the statuses, with one status read's wait of its
+    own (3 s), so `cd_get` answers within 8 s. The node shows `door: { channel, open, url,
+    public_url }`; a read that was refused or did not come shows `open` null and its error.
+    `cd_list` and `cd_tree` read no door.
 - **Not built with it:** a node noticing that its door was closed or lost after the yes; the
   three channel actions in Archi's catalog.
 

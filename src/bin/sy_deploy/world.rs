@@ -171,6 +171,13 @@ pub mod fake {
         /// after read: each read takes the first while more than one is left. A runtime with none
         /// reports no connection.
         pub connection_script: BTreeMap<String, Vec<Value>>,
+        /// The runtimes whose channel is called in: a running node of one says its channel's
+        /// shared door in its status (`extensions.door`), as the IO skeleton does
+        /// (docs/io/io-skeleton-v1.md row 11).
+        pub called_in: BTreeSet<String>,
+        /// The shared doors the installation's public edge holds, by channel: each one's path on
+        /// the edge, as SY.admin's `get_channel_door` reads it.
+        pub doors: BTreeMap<String, String>,
         /// By runtime: how many more status reads of an IO whose person identity confirms still
         /// say it is not confirmed (its next check has not come yet, FINDINGS A-382).
         pub person_lag: BTreeMap<String, usize>,
@@ -351,7 +358,7 @@ pub mod fake {
                 .filter(|call| {
                     !matches!(
                         call.action.as_str(),
-                        "get_node_status" | "vault_list" | "ed_mailbox_status"
+                        "get_node_status" | "vault_list" | "ed_mailbox_status" | "get_channel_door"
                     )
                 })
                 .map(|call| {
@@ -688,6 +695,18 @@ pub mod fake {
                     if let Some(person) = person.filter(|_| !waiting) {
                         extensions.insert("person_ilk".to_string(), person);
                     }
+                    // As the IO skeleton of a channel that is called in: the node's own word on
+                    // its channel's door, with no address.
+                    if state.called_in.contains(&node.runtime) {
+                        extensions.insert(
+                            "door".to_string(),
+                            json!({
+                                "open": true,
+                                "last_refusal": null,
+                                "calls": {"reached": 0, "passed": 0, "last_passed_ms_ago": null},
+                            }),
+                        );
+                    }
                     if !extensions.is_empty() {
                         status["extensions"] = Value::Object(extensions);
                     }
@@ -695,6 +714,22 @@ pub mod fake {
                         "status": "ok",
                         "node_name": node_name,
                         "node_status": status
+                    }))
+                }
+                // As SY.admin's read of the installation's public edge
+                // (docs/edge-ingress-spec-v6.md §18.12): whether the channel's shared door is
+                // open, its path on the edge and its public address.
+                "get_channel_door" => {
+                    let channel = text("channel");
+                    let path = state.doors.get(&channel).cloned();
+                    AdminOutcome::Ok(json!({
+                        "channel": channel,
+                        "edge_node": "SY.edge@ingress1",
+                        "open": path.is_some(),
+                        "url": path,
+                        "public_url": path
+                            .as_ref()
+                            .map(|path| format!("https://hive.lab.test{path}")),
                     }))
                 }
                 "set_ilk_works_for" => {
