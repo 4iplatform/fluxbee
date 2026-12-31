@@ -1911,6 +1911,20 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    whose account is the node's address and the ED's own in identity; the token's permissions are read at
    the login and the missing ones named in the refusal; the check every 15 minutes stays; an ED that had
    a bot gets another address, its connection deployed again, nothing migrated.
+   Point 5, what is deleted, the definition and the package (*"si, (a) como comentas, avanti"*): out of
+   the node go the socket's client and its connection loop, the app-level token, the libraries only the
+   socket uses, the agent app's definition with its five steps, and the reading of "the app is gone"
+   from events (a token Slack refuses is seen by the check every 15 minutes or the first call refused);
+   the definition is ONE app's for a workspace: a fixed name ("Digital Executives"), no bot user, no agent
+   view, no App Home, Socket Mode off, the 16 user scopes stage 2 tried (channels' and group DMs' asked
+   from the start), the four `message.*` user events over HTTP, no Request URL in the node's text (whoever
+   makes the app puts the address `cd_get` shows) and no redirect URL (stage 5's), and it is the list the
+   login checks the token's permissions against; the status says the definition and four steps, this
+   stage's way by hand (the app made once in a workspace with the connection's address; the ED's own
+   Slack account authorizes it and its token is given; the Signing Secret is given; a revoked token is
+   authorized again), written again in stage 5; package `chat-slack` 2 takes 1's place (title "Slack, as
+   a member of the workspace", fields `user_token` and `signing_secret`, the node's role `member`); a
+   connection package's `reports_connection` stays as it is (FINDINGS A-572).
 5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
    to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
