@@ -1922,13 +1922,20 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    login checks the token's permissions against; the status says the definition and four steps, this
    stage's way by hand (the app made once in a workspace with the connection's address; the ED's own
    Slack account authorizes it and its token is given; the Signing Secret is given; a revoked token is
-   authorized again), written again in stage 5; package `chat-slack` 2 takes 1's place (title "Slack, as
+   authorized again); package `chat-slack` 2 takes 1's place (title "Slack, as
    a member of the workspace", fields `user_token` and `signing_secret`, the node's role `member`); a
    connection package's `reports_connection` stays as it is (FINDINGS A-572).
    Point 6, the gate (*"si, vamos con el gate con dos ED"*): two EDs with a Slack account each, a scripted
    person, live with Slack. **Stage 4's design is whole: §12.14.**
-5. **An ED's authorization of the app** (the return of Slack's OAuth at the edge, the app's secret, the token
-   to the ED's vault key, the operator's action), general for a provider that works this way. Its own talk.
+5. **An ED's authorization of the app: Cloud's work** (decided 2026-12-31: *"si, la autorización queda en
+   Cloud"*). What was planned here (the return of Slack's OAuth at the edge, the app's secret and the
+   exchange inside Fluxbee) is not built. Cloud makes the app once in a workspace from the definition the
+   node's status says, with the door's address `cd_get` shows as its events' Request URL and a page of its
+   own as the redirect; it takes Slack's return, trades the code with the app's client secret, checks which
+   account authorized, and writes `{user_token, signing_secret}` under the ED's key with the action it uses
+   for a mailbox's password (`docs/io-cloud-api.md`, "An ED's connections"). Fluxbee's part is the
+   definition, the door's address, the connection's state with the missing permissions named, and the doc.
+   One app for a workspace stays. A page on the Slack node for Cloud's side is owed.
 6. **Channels and threads** (§12.1 to §12.5): its two open points (the cost of following a thread; the order and
    the gate, with A-566).
    **The operator's scope rule (2026-12-31):** the node starts with DMs, and it is not done until
@@ -2046,7 +2053,8 @@ nowhere else.
   stage's way by hand. The app is made once in a workspace, with the connection's address as its events'
   Request URL, and an app the workspace has is used as it is; the ED's own Slack account authorizes it and
   its user token is given as `user_token`; the app's Signing Secret is given as `signing_secret`; a token
-  revoked or an account deactivated is authorized again. Stage 5 writes the steps again.
+  revoked or an account deactivated is authorized again. The authorization by itself is Cloud's work
+  (§12.12, item 5), which follows the same steps.
 - The package: `chat-slack` 2 takes 1's place (the title "Slack, as a member of the workspace", the fields
   `user_token` and `signing_secret`, the node's role `member`).
 - A connection package's `reports_connection` stays as it is for now (FINDINGS A-572).
