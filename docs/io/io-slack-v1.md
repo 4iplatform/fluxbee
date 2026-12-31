@@ -1875,6 +1875,11 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
    channel alone; asked again by itself until a yes, and no refusal stops the node; after the yes no
    more asks in that run. Not built: noticing a door closed or lost after the yes (the next start of
    any node of the channel opens it again).
+   **And SY.admin's side (*"si, el edge como las páginas y aperturas de a una"*):** the edge is the
+   installation's public edge, found as a published page's is; opens and closes of doors run one at a
+   time in SY.admin and an ask waits its turn; every ask gets the whole open, with no memory of "already
+   open"; the node's answer is a yes or a refusal. The queue is by channel, not by workspace (one door
+   for a channel in an installation, edge spec §18.2).
 4. **The Slack node's switch:** the member's token, events by the door (Slack's signature, the event's envelope,
    "is this event my ED's", its own posts, a mention read in the text, a sweep for what it missed), the socket's
    code out; the package, SY.deploy's check and the app's definition. Its details talked first, with stage 2's
