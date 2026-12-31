@@ -1431,6 +1431,24 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-571 🔵 [SY.edge's shared door, the router, every channel behind a door] pending, noted (found 2026-12-31 in the talk of the Slack node's switch; read in the code) — A door's call that does not reach a node past the edge's own router is seen by no one
+
+- **What:** the edge answers the provider 200 once its own router took the call's broadcast, or 503
+  `DOOR_SEND_FAILED` when it did not (`docs/edge-ingress-spec-v6.md` §18.11). Past that router nothing is
+  confirmed: a router hands a broadcast to the WAN links it has at that moment (`broadcast_to_wan`,
+  `src/router/mod.rs`), and the one answer a broadcast gets is the entry router's, for its own hop
+  (`GATEWAY_UNAVAILABLE`, `LINK_BUSY`). A hive that is not linked just then gets nothing, and neither the edge
+  nor the node learns of it.
+- **When it happens:** on 8.x the edge is on the ingress and a channel's nodes on a worker, through the hub.
+  While the hub restarts (a deploy, a reboot of the motherbee), a call the provider was answered 200 for is
+  gone: the provider does not send it again, and the node, which kept running, has no sign of a gap. A socket
+  gave one (its loss ended the node's run, and the next run read everything again).
+- **What covers it today:** nothing in the door. A node has to read its provider again by itself (stage 4's
+  point 3 for Slack; Meta's webhooks have no history to read).
+- **A way, not designed:** the edge numbers a door's calls, so a node sees a jump and reads again only then.
+  It needs an order kept between calls handled at once, and a new count at each start of the edge.
+- **Status:** noted. Not built, not talked.
+
 ### A-570 🔵 [SY.admin, the IO skeleton, Cloud] pending, to talk (found 2026-12-31 building the shared door; read in the code) — How a channel's shared door gets asked: its three actions are outside SY.admin's action catalog, and the operator does not see Archi as the path
 
 - **What:** `externalize`, `unexternalize` and `list_externalized` are HTTP routes of SY.admin
