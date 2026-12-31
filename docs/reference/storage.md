@@ -373,9 +373,9 @@ cut off before), and the nodes send them through `storage.usage`.
 
 **When it processes the record, SY.storage decides the tenant** (`decide_usage_tenant`):
 
-| Producer | `tenant_source` | Tenant charged |
+| Producer | `tenant_source` | Tenant in usage history |
 | --- | --- | --- |
-| A node outside `SY.*` | `node` | Its own, according to identity, looked up by its name (`handler_node`) |
+| A node outside `SY.*` | `node` | Its own if the ILK and tenant found by `handler_node` match the record |
 | SY.cognition | `agent` | The one of the agent's ILK (`counterpart_ilk`), according to identity |
 | SY.cognition | `writer` | In a communication with no agent, the one of the writer's ILK (`counterpart_ilk`), according to identity (docs/cognition-hands-v1.md §12.4) |
 | SY.frontdesk.gov | `case` | The case's, as it comes |
@@ -383,7 +383,8 @@ cut off before), and the nodes send them through `storage.usage`.
 | Any | `fallback_root` | The root tenant |
 
 - Identity is read from the motherbee SHM for each record, never from a cache
-  (`identity_tenant`).
+  (`identity_for_usage`). For a node, a mismatch or missing `node_ilk` leaves the original
+  claim unverified with no debit. This also covers late records after a name was reused.
 - If identity does not answer, or does not have that ILK yet, the row fails and the inbox retries
   it. On the last attempt it is stored with the tenant that the record claimed and
   `verified = false`.

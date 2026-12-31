@@ -319,6 +319,8 @@ struct GenericAiNode {
     vault: Option<VaultClient>,
     /// Where each model call's usage record goes (docs/router-stream-v1.md §7.2).
     usage: UsageRecorder,
+    #[cfg(test)]
+    test_model_account: Option<AiAccount>,
     control_plane: Arc<RwLock<ControlPlaneState>>,
     cognitive_definition: Arc<RwLock<CognitiveDefinitionRuntimeState>>,
     /// The runtime version the orchestrator launched it at (`launched_runtime_version`), which it
@@ -1820,9 +1822,13 @@ impl GenericAiNode {
         );
     }
 
-    /// Its own tenant pays for its calls (docs/router-stream-v1.md §7.3); the root tenant, as
-    /// `fallback_root`, only for a node started without `FLUXBEE_NODE_TENANT_ID`.
+    /// The SDK checks the node's own tenant and ILK before every provider attempt.
+    /// Missing identity cannot authorize a provider request.
     fn usage_account(&self, ctx: &BehaviorContext) -> AiAccount {
+        #[cfg(test)]
+        if let Some(account) = &self.test_model_account {
+            return account.clone();
+        }
         AiAccount::charge(
             self.usage.clone(),
             &self.node_name,
@@ -7316,6 +7322,8 @@ async fn run_managed_node(
         thread_state_store,
         vault,
         usage,
+        #[cfg(test)]
+        test_model_account: None,
         control_plane: Arc::new(RwLock::new(state)),
         cognitive_definition: cognitive_definition.clone(),
         runtime_version,
@@ -9621,6 +9629,27 @@ mod tests {
     /// payload the WF did not forward (FINDINGS A-184).
     #[tokio::test]
     async fn a_refusal_on_a_tool_turn_ends_the_run_with_the_fixed_text() {
+        // This provider fixture has no Identity service. Use an authorized account
+        // for the model attempt only. The node still asks Vault for its own key.
+        let account = AiAccount::root(UsageRecorder::disabled(), "SY.admin@motherbee");
+        let (reply, calls) = tool_turn_with_refusing_provider(Some(account)).await;
+        assert_eq!(reply.payload["content"], json!(PROVIDER_FAILURE_TEXT));
+        assert_eq!(
+            calls.len(),
+            1,
+            "one call, with the tools, and none without them after it"
+        );
+        assert!(calls[0].get("tools").is_some(), "{}", calls[0]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_turn_without_identity_stops_before_contacting_the_provider() {
+        let (reply, calls) = tool_turn_with_refusing_provider(None).await;
+        assert_eq!(reply.payload["content"], json!(AI_ACCESS_TEXT));
+        assert!(calls.is_empty());
+    }
+
+    async fn tool_turn_with_refusing_provider(account: Option<AiAccount>) -> (Message, Vec<Value>) {
         const TENANT: &str = "tnt:33333333-3333-4333-8333-333333333333";
         let (base_url, asked) = refusing_provider();
         let (dispatcher, mut vault) = fluxbee_sdk::RouterDispatcherTestHarness::new(
@@ -9628,6 +9657,7 @@ mod tests {
             build_ai_generic_rpc_profile().expect("profile"),
         );
         let mut node = test_node();
+        node.test_model_account = account;
         node.self_tenant_id = Some(TENANT.to_string());
         node.vault = vault_client_for(
             dispatcher,
@@ -9693,14 +9723,7 @@ mod tests {
             .expect("on_message")
             .expect("a reply");
         assert_eq!(reply.payload["type"], json!("text"));
-        assert_eq!(reply.payload["content"], json!(PROVIDER_FAILURE_TEXT));
-        let calls = asked.try_iter().collect::<Vec<_>>();
-        assert_eq!(
-            calls.len(),
-            1,
-            "one call, with the tools, and none without them after it"
-        );
-        assert!(calls[0].get("tools").is_some(), "{}", calls[0]);
+        (reply, asked.try_iter().collect())
     }
     use tokio::sync::RwLock;
 
@@ -9776,6 +9799,7 @@ mod tests {
             thread_state_store: None,
             vault: None,
             usage: UsageRecorder::disabled(),
+            test_model_account: None,
             control_plane: Arc::new(RwLock::new(ControlPlaneState::default())),
             cognitive_definition: Arc::new(RwLock::new(
                 CognitiveDefinitionRuntimeState::unresolved(),

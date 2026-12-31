@@ -13664,6 +13664,12 @@ mod tests {
         }
         assert_eq!(read(acme), Some(AiAccess::Blocked));
         assert_eq!(read(globex), Some(AiAccess::Unlimited));
+        let mut wrong_handler = accounts[0].clone();
+        wrong_handler.node_name = format!("AI.other@{hive}");
+        assert!(matches!(
+            wrong_handler.check_access(),
+            Err(AiSdkError::UsageUnavailable)
+        ));
         for account in &accounts {
             assert!(matches!(
                 account.check_access(),

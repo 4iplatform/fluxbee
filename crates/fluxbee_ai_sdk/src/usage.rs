@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::SecondsFormat;
-use fluxbee_sdk::identity::{find_ilk_by_id_from_hive_id, tenant_ai_access_in_hive_id};
+use fluxbee_sdk::identity::ai_access_for_ilk_in_hive_id;
 use fluxbee_sdk::stream::SUBJECT_STORAGE_USAGE;
 use fluxbee_sdk::usage_limit::AiAccess;
 use fluxbee_sdk::{
@@ -243,20 +243,8 @@ impl AiAccount {
         let Some(ilk_id) = subject else {
             return AiAccess::Unavailable;
         };
-        let Ok(Some(ilk)) = find_ilk_by_id_from_hive_id(hive, ilk_id) else {
-            return AiAccess::Unavailable;
-        };
-        // Use the same attribution as Storage. A stale or mismatched identity is
-        // unavailable until resolved, even if the claimed tenant has no limit.
-        if ilk.tenant_id != self.tenant_id
-            || (self.tenant_source == TenantSource::Node
-                && ilk.handler_node.as_deref() != Some(&self.node_name))
-        {
-            return AiAccess::Unavailable;
-        }
-        tenant_ai_access_in_hive_id(hive, &ilk.tenant_id)
-            .ok()
-            .flatten()
+        let handler = (self.tenant_source == TenantSource::Node).then_some(self.node_name.as_str());
+        ai_access_for_ilk_in_hive_id(hive, &self.tenant_id, ilk_id, handler)
             .unwrap_or(AiAccess::Unavailable)
     }
 

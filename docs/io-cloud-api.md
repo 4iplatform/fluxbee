@@ -1004,7 +1004,9 @@ ran. The returned figures may have changed in the meantime. `revision` orders ch
 access for the installation. It can stay unchanged after a load or a debit.
 
 A malformed request or overflow gives `INVALID_REQUEST`. A missing tenant gives
-`TENANT_NOT_FOUND`. On `USAGE_UNAVAILABLE` retry the same instruction with the same id.
+`TENANT_NOT_FOUND`. After deletion, `remove_usage_limit` can still release an existing
+limit or confirm its removal with the original id. On `USAGE_UNAVAILABLE` retry the same
+instruction with the same id.
 Storage confirms the balance before every worker has necessarily received the change.
 Consumption arrives asynchronously. Calls can cross a limit while the decision propagates.
 See [the design and operational limits](tenant-ai-credit-v1.md).
@@ -1058,10 +1060,10 @@ Record by record (a period without `group_by`, or `since`):
 | `ts` | when the answer arrived (or the node gave up), RFC 3339 UTC, by the node's clock. Periods go by it |
 | `stored_at` | when the hive stored the record. `since` goes by it |
 | `hive`, `node_name`, `node_ilk` | the node that made the call |
-| `tenant_id` | the tenant charged |
+| `tenant_id` | the tenant attributed to this record. See `get_usage_limit` for the charged balance |
 | `tenant_source` | why: `node` (your node), `agent` (the hive's memory, for your agent's conversation), `writer` (the hive's memory of a conversation with no agent, such as people talking through a workflow: the tenant of the person who wrote the turn), `case` (the frontdesk, for your case) |
-| `claimed_tenant_id` | the tenant the node's record named. It differs from `tenant_id` when the hive charged the node's own tenant instead |
-| `verified` | `false` when the hive could not check the tenant against its identity registry and kept the one the record named |
+| `claimed_tenant_id` | the tenant the node named before verification |
+| `verified` | `false` when the hive could not confirm the claim, including an ILK or tenant mismatch for a node. No credit is taken |
 | `counterpart_ilk` | who the call was for: the person your agent answered; your agent, for the hive's memory; the person who wrote the turn, for `writer` |
 | `provider`, `model`, `served_model`, `service_tier` | the provider, the model asked for, the model that answered, and OpenAI's service tier |
 | `kind` | `generate` (one answer) or `function_turn` (one turn of a tool loop) |

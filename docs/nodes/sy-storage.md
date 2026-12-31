@@ -51,8 +51,9 @@ Source: `src/bin/sy_storage.rs`. Data model and table details: [docs/reference/s
 
 Checks on stream records (`stream_rows`): a record's producer must be on the stream's hive; a
 subject must have a handler (cognition's of 0.1.102 and before have none); a usage record must pass
-`check_usage_record`, and one whose tenant cannot be verified is stored on its last attempt
-with the claimed tenant, marked unverified. Unverified records never reduce credit.
+`check_usage_record`. On a node ILK or tenant mismatch, or on the last retry of a failed
+identity lookup, Storage keeps the claimed tenant and marks the record unverified.
+Unverified records never reduce credit.
 
 Storage publishes the complete permission set to `SY.identity@motherbee` with
 `TNT_SET_AI_ACCESS` on startup, on access changes and every ten seconds. The issuance

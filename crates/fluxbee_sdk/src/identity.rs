@@ -1030,13 +1030,53 @@ pub fn tenant_ai_access_in_hive_id(
     hive_id: &str,
     tenant_id: &str,
 ) -> Result<Option<AiAccess>, IdentityShmError> {
+    read_ai_access(hive_id, tenant_id, None)
+}
+
+/// Validate who is asking and read the permission in one SHM snapshot. For a
+/// node's own work the handler must also match. For work on behalf of a person
+/// or an agent only the subject's ILK and tenant are relevant.
+pub fn ai_access_for_ilk_in_hive_id(
+    hive_id: &str,
+    tenant_id: &str,
+    ilk_id: &str,
+    handler_node: Option<&str>,
+) -> Result<AiAccess, IdentityShmError> {
+    let id = parse_prefixed_uuid(ilk_id, "ilk")?.into_bytes();
+    Ok(
+        read_ai_access(hive_id, tenant_id, Some((id, handler_node)))?
+            .unwrap_or(AiAccess::Unavailable),
+    )
+}
+
+fn read_ai_access(
+    hive_id: &str,
+    tenant_id: &str,
+    subject: Option<([u8; 16], Option<&str>)>,
+) -> Result<Option<AiAccess>, IdentityShmError> {
     let name = identity_shm_name_for_hive(hive_id)?;
     let tenant = parse_prefixed_uuid(tenant_id, "tnt")?.into_bytes();
     let reader = open_identity_shm_reader(&name)?;
-    let header = header_ref::<IdentityHeader>(&reader.mmap, reader.layout.header_offset)
+    let (mmap, layout) = (&reader.mmap, &reader.layout);
+    let header = header_ref::<IdentityHeader>(mmap, layout.header_offset)
         .ok_or(IdentityShmError::InvalidShmHeader)?;
-    let access = read_tenant(header, &reader.mmap, &reader.layout, tenant, |entry| {
-        (entry.flags, header._reserved)
+    let access = read_unchanged(header, "AI access", || {
+        if let Some((id, handler)) = subject {
+            let id = canonical_in(used_aliases(header, mmap, layout)?, id);
+            let matches = used_ilks(header, mmap, layout)?.iter().any(|entry| {
+                entry.flags & FLAG_ACTIVE != 0
+                    && entry.ilk_id == id
+                    && entry.tenant_id == tenant
+                    && handler.is_none_or(|node| fixed_str_to_string(&entry.handler_node) == node)
+            });
+            if !matches {
+                return Ok(None);
+            }
+        }
+        Ok(
+            tenant_entry(header, mmap, layout, tenant)?
+                .map(|entry| (entry.flags, header._reserved)),
+        )
     })?;
     Ok(access.map(|(flags, issued)| {
         tenant_ai_access(
@@ -1932,33 +1972,31 @@ fn read_tenant_status_from_region(
     layout: &IdentityRegionLayout,
     tenant_id: [u8; 16],
 ) -> Result<Option<u8>, IdentityShmError> {
-    read_tenant(header, mmap, layout, tenant_id, |entry| entry.status)
+    read_unchanged(header, "tenant", || {
+        Ok(tenant_entry(header, mmap, layout, tenant_id)?.map(|entry| entry.status))
+    })
 }
 
-/// Read the tenant and any accompanying header fields in the same seqlock read.
-fn read_tenant<T>(
+/// Call inside read_unchanged so accompanying ILK and header fields stay consistent.
+fn tenant_entry<'a>(
     header: &IdentityHeader,
-    mmap: &[u8],
+    mmap: &'a [u8],
     layout: &IdentityRegionLayout,
     tenant_id: [u8; 16],
-    project: impl Fn(&TenantEntry) -> T,
-) -> Result<Option<T>, IdentityShmError> {
-    read_unchanged(header, "tenant", || {
-        let max_tenants = usize::min(
-            header.tenant_count as usize,
-            layout.limits.max_tenants as usize,
-        );
-        let tenants = read_slice::<TenantEntry>(
-            mmap,
-            layout.tenant_offset,
-            layout.limits.max_tenants as usize,
-        )
-        .ok_or(IdentityShmError::InvalidShmHeader)?;
-        Ok(tenants[..max_tenants]
-            .iter()
-            .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.tenant_id == tenant_id)
-            .map(&project))
-    })
+) -> Result<Option<&'a TenantEntry>, IdentityShmError> {
+    let max_tenants = usize::min(
+        header.tenant_count as usize,
+        layout.limits.max_tenants as usize,
+    );
+    let tenants = read_slice::<TenantEntry>(
+        mmap,
+        layout.tenant_offset,
+        layout.limits.max_tenants as usize,
+    )
+    .ok_or(IdentityShmError::InvalidShmHeader)?;
+    Ok(tenants[..max_tenants]
+        .iter()
+        .find(|entry| entry.flags & FLAG_ACTIVE != 0 && entry.tenant_id == tenant_id))
 }
 
 fn read_ilk_exists_from_region(

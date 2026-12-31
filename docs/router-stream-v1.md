@@ -1052,20 +1052,20 @@ values is §7.5: for `node` and `agent` it takes the tenant from identity itself
   it (10 × 60 s).
 - **Checks,** on top of the stream's (the producer belongs to the stream's hive):
   - `node_name` must be the producer;
-  - **a node outside `SY.*`** pays its own tenant: SY.storage takes the tenant from the motherbee's
-    identity (the producer's ILK by `handler_node`), not from the record. A record that claims
-    another tenant is stored with the identity's tenant and counted as a mismatch;
+  - **a node outside `SY.*`** pays its own tenant. For A-569, SY.storage finds the producer by
+    `handler_node` in the motherbee's identity and checks both `node_ilk` and `tenant_id`.
+    A mismatch leaves an unverified record with its original claim and no debit.
   - **SY.cognition** (motherbee and worker hives only): the tenant is taken from the
     `counterpart_ilk` (the agent ILK) in identity;
   - **SY.frontdesk.gov** (motherbee only): the case's tenant is taken as recorded;
   - **SY.architect and SY.admin** (motherbee only): the root tenant only;
   - `fallback_root` means the root tenant; any other `SY.*` producer is refused.
 
-  As built, the identity SHM is read for each record (`identity_tenant` in `sy_storage.rs`), so a
-  node name reused by another tenant is never charged from a stale cache.
+  The identity SHM is read for each record (`identity_for_usage` in `sy_storage.rs`). Reusing a
+  node name cannot transfer a delayed debit to its new owner.
 - **When identity never answers** (still unresolved on the last retry: a deleted node, a degraded
   SY.identity): the record is stored with the tenant it claims, `verified = false`, and counted.
-  Spend is never dropped for a lookup.
+  This preserves the history. An unverified record never reduces credit.
 - **Refused records** (a wrong name, a foreign `SY.*`, a malformed or oversized record, a negative
   count) are acked and dropped, and counted. One WARN line every 30 s gives the counts (refused,
   mismatched, unverified); `ops.py health` shows them as `usagerej`.

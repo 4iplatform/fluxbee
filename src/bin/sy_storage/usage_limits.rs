@@ -176,12 +176,35 @@ fn parse_request(msg: &Message) -> Result<UsageLimitRequest, Refusal> {
     .map_err(|reason| ("INVALID_REQUEST", reason))
 }
 
+/// A purged tenant can still occupy a slot in the permission snapshot.
+/// Only an explicit removal of an existing limit (or its retry) can release
+/// that slot. A missing Identity entry alone never changes any balance.
+async fn can_release_absent_tenant(
+    db: &(impl GenericClient + Sync),
+    request: &UsageLimitRequest,
+) -> Result<bool, Refusal> {
+    if request.op != "remove_usage_limit" {
+        return Ok(false);
+    }
+    db.query_one(
+        "SELECT EXISTS (SELECT 1 FROM usage_limits
+                        WHERE tenant_id = $1 AND limit_tokens IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM usage_limit_operations
+                        WHERE tenant_id = $1 AND operation_id = $2)",
+        &[&request.tenant_id, &request.operation_id],
+    )
+    .await
+    .map(|row| row.get(0))
+    .map_err(unavailable)
+}
+
 async fn run(storage: Option<&Storage>, msg: &Message) -> Result<Value, Refusal> {
     let request = parse_request(msg)?;
     let storage = storage.ok_or_else(|| unavailable("no database"))?;
     if fluxbee_sdk::identity::tenant_status_in_hive_id(PRIMARY_HIVE_ID, &request.tenant_id)
         .map_err(unavailable)?
         .is_none()
+        && !can_release_absent_tenant(&storage.client, &request).await?
     {
         return Err(("TENANT_NOT_FOUND", "tenant not found".into()));
     }
@@ -521,6 +544,8 @@ mod tests {
             tenant_id: TENANT.into(),
             verified: true,
         };
+        let remove = request("remove_usage_limit", json!({"operation_id":"remove"}));
+        assert!(!can_release_absent_tenant(&db, &remove).await.unwrap());
         let empty = balance(&db).await;
         assert!(empty["limit_tokens"].is_null());
         assert!(empty["available_tokens"].is_null());
@@ -572,7 +597,6 @@ mod tests {
         assert!(!saved.get::<_, bool>(1));
         assert_eq!(balance(&db).await["used_tokens"], 0);
         let mut paid = call("charged", node, TenantSource::Node, at);
-        paid.tenant_id = OTHER.into(); // The resolved payer wins over the claim.
         let outcome = record_call(&db, &paid, &charge).await?;
         assert!(outcome.inserted && outcome.access_changed);
         let state = snapshot(&db).await?;
@@ -643,9 +667,14 @@ mod tests {
         assert_eq!(restored["used_tokens"], 10);
         assert_eq!(restored["limit_tokens"], 12);
         assert_eq!(restored["available_tokens"], 2);
-        let remove = request("remove_usage_limit", json!({"operation_id":"remove"}));
+        assert!(can_release_absent_tenant(&db, &remove).await.unwrap());
+        assert!(!can_release_absent_tenant(&db, &restore).await.unwrap());
         let (unlimited, changed) = command(&db, &remove).await.unwrap();
         assert!(changed && unlimited["limit_tokens"].is_null());
+        assert!(can_release_absent_tenant(&db, &remove).await.unwrap());
+        assert_eq!(command(&db, &remove).await.unwrap().0["replayed"], true);
+        let another = request("remove_usage_limit", json!({"operation_id":"another"}));
+        assert!(!can_release_absent_tenant(&db, &another).await.unwrap());
         assert_eq!(unlimited["used_tokens"], 10);
         assert!(!snapshot(&db).await?.limited.contains_key(TENANT));
         assert!(command(&db, &set).await.unwrap().0["limit_tokens"].is_null());

@@ -131,7 +131,7 @@ CREATE INDEX IF NOT EXISTS idx_storage_inbox_pending ON storage_inbox(processed_
 
 /// LLM usage records (A-70 stage 3, docs/router-stream-v1.md §7.5), one row per model call:
 /// `claimed_tenant_id` is the tenant the record named, `tenant_id` the one SY.storage charged, and
-/// `verified` is false when identity never answered. A response lands once (`record_id`, and the
+/// `verified` is false when identity could not confirm it. A response lands once (`record_id`, and the
 /// provider's response id where there is one). No foreign key to the tenants, so a purge of one
 /// stays free; nothing is purged from it. `stored_at` is the `now()` of an autocommit insert on the
 /// one shared connection, so it follows commit order: a `since` cursor never passes a row that
@@ -944,7 +944,7 @@ ON CONFLICT (dedupe_key) DO NOTHING
     where
         C: GenericClient + Sync,
     {
-        let charge = decide_usage_tenant(record, last_attempt, identity_tenant)?;
+        let charge = decide_usage_tenant(record, last_attempt, identity_for_usage)?;
         let result = usage_limits::record_call(db, record, &charge).await?;
         if result.access_changed {
             self.access_changed.notify_one();
@@ -1710,25 +1710,28 @@ enum IdentityLookup<'a> {
     Ilk(&'a str),
 }
 
+/// A single read ties the current ILK to its tenant, even when a node name is reused.
+struct UsageIdentity {
+    ilk_id: String,
+    tenant_id: String,
+}
+
 /// The tenant a usage record is stored with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UsageCharge {
     tenant_id: String,
-    /// False when identity never answered and the record keeps the tenant it claims.
+    /// False when identity could not confirm the claim. Keep the row without a debit.
     verified: bool,
 }
 
-/// Decides the tenant a usage record is charged to (§7.5). A node outside `SY.*` pays its own
-/// tenant and SY.cognition its agent's, both as identity holds them (`tenant_of` gives an ILK's
-/// tenant, `None` when identity does not hold it); SY.frontdesk.gov's case tenant is taken as
-/// recorded; `fallback_root`, SY.architect and SY.admin pay with the root tenant, which the ingest
-/// checks held them to. Identity that cannot answer is an error, which the inbox retries; on the
-/// row's last attempt the record keeps the tenant it claims, unverified: spend is never dropped
-/// for a lookup.
+/// Decides the tenant stored with a usage record (§7.5). A node outside `SY.*` must match
+/// its current ILK and tenant to debit credit. Cognition reports the agent's or writer's
+/// tenant, Frontdesk the case's and other system calls the root. An unavailable identity
+/// is retried. The last attempt preserves the claim as unverified.
 fn decide_usage_tenant(
     record: &UsageRecord,
     last_attempt: bool,
-    tenant_of: impl FnOnce(IdentityLookup<'_>) -> Result<Option<String>, StorageError>,
+    resolve: impl FnOnce(IdentityLookup<'_>) -> Result<Option<UsageIdentity>, StorageError>,
 ) -> Result<UsageCharge, StorageError> {
     let role = usage_producer(&record.node_name)
         .ok_or_else(|| format!("{} may not record usage", record.node_name))?;
@@ -1755,39 +1758,52 @@ fn decide_usage_tenant(
             })
         }
     };
-    match tenant_of(lookup) {
-        Ok(Some(tenant_id)) => Ok(UsageCharge {
-            tenant_id,
+    let unverified = || UsageCharge {
+        tenant_id: record.tenant_id.clone(),
+        verified: false,
+    };
+    match resolve(lookup) {
+        // A delayed record may belong to a previous owner of this handler name.
+        // Keep the claim for investigation and the existing unverified WARN,
+        // without charging either the claimant or the new owner.
+        Ok(Some(current))
+            if role == UsageProducer::Node
+                && (record.node_ilk.as_deref() != Some(current.ilk_id.as_str())
+                    || record.tenant_id != current.tenant_id) =>
+        {
+            Ok(unverified())
+        }
+        Ok(Some(current)) => Ok(UsageCharge {
+            tenant_id: current.tenant_id,
             verified: true,
         }),
-        Ok(None) | Err(_) if last_attempt => Ok(UsageCharge {
-            tenant_id: record.tenant_id.clone(),
-            verified: false,
-        }),
+        Ok(None) | Err(_) if last_attempt => Ok(unverified()),
         Ok(None) => Err(format!("identity holds no tenant for {lookup:?} yet").into()),
         Err(err) => Err(err),
     }
 }
 
-/// The tenant of an ILK in the motherbee's identity region, read for each record: never from a
-/// cache, so a node name that another tenant took since is never charged to the old one.
-fn identity_tenant(lookup: IdentityLookup<'_>) -> Result<Option<String>, StorageError> {
-    Ok(match lookup {
+/// Read the motherbee's identity region afresh for each record.
+fn identity_for_usage(lookup: IdentityLookup<'_>) -> Result<Option<UsageIdentity>, StorageError> {
+    let found = match lookup {
         IdentityLookup::HandlerNode(node_name) => {
             fluxbee_sdk::identity::find_ilk_by_handler_node_from_hive_id(
                 PRIMARY_HIVE_ID,
                 node_name,
             )?
-            .map(|(_, ilk)| ilk.tenant_id)
+            .map(|(_, ilk)| ilk)
         }
         IdentityLookup::Ilk(ilk_id) => {
             fluxbee_sdk::identity::list_ilks_from_hive_id(PRIMARY_HIVE_ID)?
                 .ilks
                 .into_iter()
                 .find(|ilk| ilk.ilk_id == ilk_id)
-                .map(|ilk| ilk.tenant_id)
         }
-    })
+    };
+    Ok(found.map(|ilk| UsageIdentity {
+        ilk_id: ilk.ilk_id,
+        tenant_id: ilk.tenant_id,
+    }))
 }
 
 fn truncate_error(input: &str, max_len: usize) -> String {
@@ -3234,21 +3250,52 @@ mod tests {
         assert_eq!(refused, vec!["foreign_sy", "not_producer"]);
     }
 
+    const NODE_ILK: &str = "ilk:55555555-5555-4555-8555-555555555555";
+
     /// An identity that holds `answer` for `expected`, and is asked nothing else.
     fn identity(
         expected: IdentityLookup<'static>,
         answer: Result<Option<&'static str>, &'static str>,
-    ) -> impl FnOnce(IdentityLookup<'_>) -> Result<Option<String>, StorageError> {
+    ) -> impl FnOnce(IdentityLookup<'_>) -> Result<Option<UsageIdentity>, StorageError> {
         move |lookup| {
             assert_eq!(lookup, expected);
+            let id = match lookup {
+                IdentityLookup::HandlerNode(_) => NODE_ILK,
+                IdentityLookup::Ilk(id) => id,
+            };
             answer
-                .map(|tenant| tenant.map(str::to_string))
+                .map(|tenant| {
+                    tenant.map(|tenant| UsageIdentity {
+                        ilk_id: id.to_string(),
+                        tenant_id: tenant.to_string(),
+                    })
+                })
                 .map_err(StorageError::from)
         }
     }
 
-    fn not_asked(_: IdentityLookup<'_>) -> Result<Option<String>, StorageError> {
+    fn not_asked(_: IdentityLookup<'_>) -> Result<Option<UsageIdentity>, StorageError> {
         panic!("identity is not asked for this tenant")
+    }
+
+    #[test]
+    fn a_reused_node_name_cannot_transfer_a_debit_to_its_new_owner() {
+        let node = IdentityLookup::HandlerNode("AI.sales@worker1");
+        let old_ilk = "ilk:66666666-6666-4666-8666-666666666666";
+        for (claimed, ilk, source) in [
+            (OTHER_TENANT, Some(old_ilk), TenantSource::Node),
+            (TENANT, Some(old_ilk), TenantSource::Node),
+            (OTHER_TENANT, Some(NODE_ILK), TenantSource::Node),
+            (TENANT, None, TenantSource::Node),
+            (DEFAULT_ROOT_TENANT_ID, None, TenantSource::FallbackRoot),
+        ] {
+            let mut record = usage_record("AI.sales@worker1", claimed, source);
+            record.node_ilk = ilk.map(str::to_owned);
+            let decided =
+                decide_usage_tenant(&record, false, identity(node, Ok(Some(TENANT)))).unwrap();
+            assert_eq!(decided.tenant_id, claimed);
+            assert!(!decided.verified, "{claimed} {ilk:?}");
+        }
     }
 
     #[test]
@@ -3258,18 +3305,12 @@ mod tests {
             verified,
         };
         let node = IdentityLookup::HandlerNode("AI.sales@worker1");
-        // A tenant's node pays identity's tenant, whatever it claims: a mismatch is stored with
-        // identity's (and counted, `persist_usage`).
-        for (claimed, source) in [
-            (TENANT, TenantSource::Node),
-            (OTHER_TENANT, TenantSource::Node),
-            (DEFAULT_ROOT_TENANT_ID, TenantSource::FallbackRoot),
-        ] {
-            let record = usage_record("AI.sales@worker1", claimed, source);
-            let decided =
-                decide_usage_tenant(&record, false, identity(node, Ok(Some(TENANT)))).unwrap();
-            assert_eq!(decided, charge(TENANT, true), "{claimed}");
-        }
+        let mut record = usage_record("AI.sales@worker1", TENANT, TenantSource::Node);
+        record.node_ilk = Some(NODE_ILK.into());
+        assert_eq!(
+            decide_usage_tenant(&record, false, identity(node, Ok(Some(TENANT)))).unwrap(),
+            charge(TENANT, true),
+        );
         // Identity without the ILK, or unreadable: an error the inbox retries, until the last
         // attempt keeps the claimed tenant, unverified.
         let record = usage_record("AI.sales@worker1", OTHER_TENANT, TenantSource::Node);

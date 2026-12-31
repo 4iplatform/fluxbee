@@ -88,8 +88,10 @@ visible as such. They cannot contribute a known amount.
 
 Use the tenant attributed by Storage. Keep the records for all SY nodes, including
 Cognition and Frontdesk, for cost analysis. The platform absorbs their costs.
-Only verified non-system calls debit the balance. A record left unverified after identity retries stays in the history for investigation. Calls made for a blocked tenant by
-Cognition or Frontdesk still obey its access decision. Archi and the admin's own
+Only verified non-system calls debit the balance. Storage matches both the tenant and
+the ILK of the producer. If a name was reused, the old record cannot debit the new owner.
+Mismatches and unresolved identity lookups remain in history as unverified. Cognition and
+Frontdesk still obey the access decision of the tenant they are serving. Archi and the admin's own
 platform work run under their explicit root account.
 
 The initial rollout never charges old history. A call counts if a limit was in force
@@ -106,7 +108,9 @@ every 10 seconds to repair missed updates. Multiple changes can share one public
 A new maximum which leaves the same access state needs no immediate publication.
 The snapshot must fit a single router frame. Storage reserves room for the envelope and
 refuses a new limited tenant before recording a write that would exceed the bound.
-The default identity capacity of 1,024 tenants fits.
+The default identity capacity of 1,024 tenants fits. Deleting a tenant keeps its limit
+for restoration. An explicit `remove_usage_limit` can release an existing slot even after
+a purge. A retry of that removal remains valid. A missing tenant cannot receive new credit.
 
 The primary accepts only Storage's own system message. The decision lives in memory,
 separate from tenant status and editable settings. Identity is the sole writer of each
@@ -126,8 +130,8 @@ worker could have missed their first limit. These intervals protect the local co
 ## 5. Before a call
 
 Both OpenAI and Anthropic clients check access before creating a call guard, for each
-attempt including retries, schema changes and tool turns. Local reads check the identity
-of the node or the subject of its work and the permission of that tenant. Missing identity
+attempt including retries, schema changes and tool turns. One local seqlock read checks
+the node or subject of the work and the permission of the same tenant. Missing identity
 cannot turn a caller into a root account. An exhausted tenant gets `usage_limit_reached`.
 No provider request or abandoned usage record is generated on either refusal.
 
@@ -163,3 +167,15 @@ caller would need confirmed admission and a durable accounting acknowledgement. 
    from a complete snapshot. Measure propagation delay and overrun on simultaneous calls.
 6. Keep production activation separate from CI. Record the actual checks, release and
    deployment in the project logbook when integrated.
+
+## 7. Database recovery
+
+Keep `llm_usage`, the balance tables, the operation receipts and sequence, and the
+access revision together in backups. Reconcile any missing records and grants with
+Cloud before resuming calls after a restore. Use the original operation ids. An older
+Storage binary can write usage without debiting credit, so reconcile that interval too.
+
+Identity rejects a lower revision. If the database was rewound, keep AI calls paused
+and restart the primary and replica Identity services through the usual release procedure
+after reconciling the database. Confirm a fresh matching snapshot on every hive before
+resuming. Waiting for a clock tick cannot repair a revision mismatch.
