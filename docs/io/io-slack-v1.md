@@ -1850,7 +1850,7 @@ agreed before its code; the edge's part is the spec's §18, already OK'd.
 2. **Slack as a member, checked live** (in parallel with 1): one test app that two members authorize by hand,
    over its socket, so nothing of the edge is needed. The operator's part is the app and the two accounts; each
    thing a check writes in Slack is named and asked first.
-   *DONE 2026-12-31 but for a revocation: the facts are in §12.13.*
+   *DONE 2026-12-31: the facts are in §12.13.*
 3. **The skeleton's part:** the door's data in the contract (with the types of `fluxbee_sdk::shared_door`), the
    call's exact bytes and headers for the channel, `connected` for a channel that is called in, and the
    runtime's version in the `CONFIG_GET` answer (the door's answer names it). Its details talked first.
@@ -1886,6 +1886,7 @@ bot user, the four `message.*` user events and Socket Mode. Two member accounts 
 | The reaction | `reactions.add` as a member: accepted (no event: the app subscribes to none). |
 | Listing its DMs and channels | `users.conversations` as each member: its DMs, no group DM, its two channels. |
 | Finding a member by email | `users.lookupByEmail` as each member: found, a full member. |
+| One member revokes (`auth.revoke` as B, 05:41Z) | **B's token alone dies** (`token_revoked` on every call). A's token goes on (who it is, its lists, finding B), and the app's socket connects as before. No event came: the app subscribes to none for it (`tokens_revoked` exists). |
 
 **What it says for the node's switch (stage 4), to talk there:**
 
@@ -1898,6 +1899,6 @@ bot user, the four `message.*` user events and Socket Mode. Two member accounts 
 - **One event, several EDs:** a line in a channel two EDs are in is one event that both nodes keep, each for
   its ED. That is the shared door's shape (one broadcast, each node keeps what is its own).
 
-**Not tried, said as it is:** a revocation (what one member's `auth.revoke` does to the other's token); group
-DMs (they need a third member); the same over HTTP through the edge's door instead of the socket (stage 4's
+**Not tried, said as it is:** whether an event both saw still comes once B is revoked (no line was written
+after it); group DMs (they need a third member); the same over HTTP through the edge's door instead of the socket (stage 4's
 gate); the app removed or its installer gone.
