@@ -1184,10 +1184,12 @@ const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 // Anthropic requires max_tokens on every request (unlike OpenAI, which treats an absent
 // max_output_tokens as "model default"). The old 1024 default silently truncated every
-// admin/architect turn that left ModelSettings at default (audit A2); 4096 is a safe general
-// ceiling, and truncation is now detected loudly (anthropic_check_truncation) so a caller that
-// still needs more gets an explicit error instead of a corrupted/short completion.
-const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4096;
+// admin/architect turn that left ModelSettings at default (audit A2), and 4096 cut an ED asked
+// for a long text: about 14,000 characters of Spanish (FINDINGS A-574). 8192 is the general
+// ceiling: only the tokens the model writes are paid, and a longer answer would not fit a call's
+// time (MODEL_CALL_TIMEOUT). Truncation is detected loudly (anthropic_check_truncation), so a
+// caller that still needs more gets an explicit error instead of a corrupted/short completion.
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 8192;
 /// How many times a call to either provider is tried, by the rules both advise
 /// (`provider_should_retry`, `provider_retry_delay`).
 const PROVIDER_MAX_ATTEMPTS: usize = 3;
@@ -1495,8 +1497,9 @@ fn anthropic_output_config(output_schema: &OutputSchemaSpec) -> Result<Value> {
 }
 
 /// Detect a silently-truncated Anthropic completion (audit A2): stop_reason="max_tokens" means
-/// the output was cut at the (now 4096) cap. Fail loudly so a caller needing more raises
-/// model_settings.max_output_tokens rather than parsing a truncated tool_use/structured output.
+/// the output was cut at the cap (`ANTHROPIC_DEFAULT_MAX_TOKENS` when the caller set none). Fail
+/// loudly so a caller needing more raises model_settings.max_output_tokens rather than parsing a
+/// truncated tool_use/structured output.
 fn anthropic_check_truncation(value: &Value) -> Result<()> {
     if value.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
         return Err(truncated_answer_error(AiProvider::Anthropic, "max_tokens"));

@@ -102,8 +102,9 @@ pub fn create_function_calling_model(
   request is posted to: `https://api.openai.com/v1/responses` or `https://api.anthropic.com/v1/messages`.
 - **`ModelSettings { temperature, top_p, max_output_tokens }`:**
   - leave `temperature` unset: current models reject it (gpt-5.5 and Claude 5, FINDINGS A-69);
-  - Anthropic needs a token limit on every request, so the SDK sends 4,096 when
-    `max_output_tokens` is unset; OpenAI uses the model's default;
+  - Anthropic needs a token limit on every request, so the SDK sends 8,192 when
+    `max_output_tokens` is unset (4,096 until 0.1.241, FINDINGS A-574); OpenAI uses the
+    model's default;
   - an answer cut at the limit is an error on both providers, plain path and tool turns alike
     (`AiSdkError::Truncated`, `is_truncated_answer`); its usage record says `truncated`.
 - **Each call is retried the same way on both providers** (`send` in `llm.rs`, FINDINGS A-184):

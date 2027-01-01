@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.241** (2026-12-31). Read from the code,
+> Contract as of **fluxbee 0.1.242** (2027-01-02). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2687,7 +2687,8 @@ post '{"op":"list_cloud_actions"}'
 
 ### 0.1.242
 
-No order of yours changes. Two things you read of a Slack connection change ("A Slack connection"):
+No order of yours changes. Two things you read of a Slack connection change ("A Slack
+connection"), and an answer may be longer:
 
 - **A revoked authorization shows at the IO's next call to Slack.** Until now it showed at the
   IO's check every 15 minutes alone. When Slack refuses the token in any call, the IO asks Slack
@@ -2695,6 +2696,10 @@ No order of yours changes. Two things you read of a Slack connection change ("A 
 - **`extensions.channel.read_whole_ms_ago`**, new in a Slack IO's status: how long ago it last
   read all the account's DMs, which is how a message Slack did not bring to the door comes in.
   Null until the first reading after a start.
+- **An answer's output limit is 8,192 tokens, where it was 4,096,** for every AI node on Anthropic
+  whose package sets no `behavior.model_settings.max_output_tokens` (an ED's, the frontdesk's).
+  An ED asked for a long text no longer fails at about 14,000 characters; a call's usage record
+  (`get_usage`) may say up to 8,192 output tokens, and `truncated` is the outcome beyond that.
 
 ### 0.1.241
 

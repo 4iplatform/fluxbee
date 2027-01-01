@@ -123,7 +123,8 @@ EOF
   - `behavior.model`: without it, the hive's for the node's provider (step 2). A model must belong
     to the node's provider;
   - `behavior.model_settings`: `max_output_tokens`. An answer cut at that limit is a
-    `provider_output_truncated` error;
+    `provider_output_truncated` error. Without it, a node on Anthropic asks for 8,192 tokens at
+    the most (4,096 until 0.1.241);
   - `behavior.base_url`: it needs `behavior.provider`, and it must be `https` on that provider's
     host (`api.openai.com` or `api.anthropic.com`);
   - `behavior.multimodal`: `true` by default;
