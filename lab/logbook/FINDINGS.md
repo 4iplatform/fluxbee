@@ -1458,7 +1458,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Fix, small, not designed in detail:** a refused token seen by the DM's tasks asks the login's loop to check
   now (one `auth.test`), so the verdict and its words stay in one place.
 
-### A-574 🔵 [ai.generic, the native ED's package] pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
+### A-574 🔵 [ai.generic, the native ED's package] the cap decided 2027-01-01 and coded for 0.1.242; its second half pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
 
 - **What:** a person asked an ED, by Slack, to give back a text of 14,600 characters whole. The ED's turn ended
   22 s later with `provider_output_truncated` ("The AI's answer hit its token limit and was cut. Raise
@@ -1476,6 +1476,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **To talk, nothing designed:** the output cap the ED's package sets; and whether a cut answer goes back to the
   model once ("too long: shorten it, or give it as a file or a page") in place of the failure. The second is
   about how an ED works, not about what it decides.
+- **The cap, decided (2027-01-01 23:33Z).** Put to the operator: raise the SDK's default to 8,192 tokens inside
+  0.1.242 (one constant, every node on Anthropic that sets none; only the tokens written are paid; not more,
+  because a call has 300 s, `MODEL_CALL_TIMEOUT`), or leave it. The operator: *"si, subí el tope a 8.192"*.
+  Coded on `coa/slack-refused-reading`: `ANTHROPIC_DEFAULT_MAX_TOKENS` 4096 → 8192; the SDK's README, the AI
+  nodes' runbook and Cloud's contract say it. Who takes it: an ED's node, the frontdesk's, SY.admin's two model
+  calls; Archi (32,000) and SY.cognition set their own. No test asserted the old number.
+- **Still to talk, not designed:** whether a cut answer goes back to the model once. It was left out of 0.1.242
+  on purpose: it is about how an ED works, a talk of its own.
 
 ### A-573 🔵 [io.chat.slack as a member, Slack's limits] pending, noted (found 2026-12-31 by read-only calls as two test members) — A member's list of DMs holds a DM for the members who joined, so a whole sweep's cost follows the workspace's size
 
