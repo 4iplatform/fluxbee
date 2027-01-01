@@ -1834,16 +1834,20 @@ Slack: making the app, the authorization and its return are yours.
 | `connecting` | the login passed and the door is not open yet: the status's `extensions.door.last_refusal` says why | itself: the IO asks for its door again |
 | `unreachable` | Slack did not answer | itself |
 
-- **A revoked authorization shows within 15 minutes:** Slack tells the app nothing of it, so the IO
-  asks Slack who it is every 15 minutes, and then reads `auth_failed`, its `detail` saying the
-  authorization was revoked. A valid token put on the key heals it by itself. Nothing written to
-  the ED meanwhile is lost: the IO reads each DM from where it left.
+- **A revoked authorization shows at the IO's next call to Slack, within 15 minutes at the most:**
+  Slack tells the app nothing of it. The IO asks Slack who it is every 15 minutes, and from 0.1.242
+  at once when Slack refuses its token in any call (a message to read, an answer to write); it
+  then reads `auth_failed`, its `detail` saying the authorization was revoked. A valid token put
+  on the key heals it by itself. Nothing written to the ED meanwhile is lost: the IO reads each DM
+  from where it left.
 - **Calls that come and none that passes** (`extensions.door.calls`: `reached` grows, `passed`
   stays): the `signing_secret` is not the app's, or the hive's clock is more than five minutes off.
 - **No call comes** (`connected`, and `reached` does not grow after a person wrote to the ED):
   Slack is not calling the door. The app still runs on Socket Mode, its Request URL was not saved,
   or the ED's account authorized another app than the door's. The ED still answers, late: its IO
-  reads the account's DMs at its start and once an hour.
+  reads the account's DMs at its start and once an hour. From 0.1.242 its status says how long ago
+  it last read them all: `extensions.channel.read_whole_ms_ago` (null until the first reading
+  after a start).
 - **One door for the workspace's EDs:** a call reaches every Slack connection of the installation
   and passes the check in each; the one whose account it is takes it. So `reached` and `passed`
   grow on every ED's connection when anyone writes to one of them.

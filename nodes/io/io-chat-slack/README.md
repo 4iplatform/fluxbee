@@ -60,9 +60,12 @@ address: the node learns it once logged in.
    Another account's is noted in `slack.db`, and what the door brings of it is dropped from then
    on with no call and no log line, counted (`events_of_other_accounts`).
 5. **A token that stops working** says nothing by the door (an authorization revoked, an account
-   deactivated), so `auth.test` runs again every 15 minutes: `token_revoked` or `account_inactive`
-   ends `listen` as a refused login, and the skeleton waits for a new credential, or the node's
-   config given again.
+   deactivated), so `auth.test` runs again every 15 minutes, and at once when Slack refuses the
+   token in any other call of the node's (a reading, a send, a reaction): `token_revoked` or
+   `account_inactive` ends `listen` as a refused login, and the skeleton waits for a new
+   credential, or the node's config given again. `auth.test` is the one judge: a call refused
+   for a permission of its own, with a token `auth.test` still takes, leaves the connection as
+   it is.
 6. **What the door did not bring** is read from the DMs themselves (item 13): at each start, each
    hour, and when a message comes of a DM not read for ten minutes.
 
@@ -199,8 +202,10 @@ address: the node learns it once logged in.
 `extensions.channel`: `workspace` (its name), `checked_ms_ago` (the last `auth.test` that went
 well), `events_set_aside` (Slack's calls that are no message someone wrote in a DM),
 `events_of_other_accounts` (the messages of DMs of other accounts of the workspace, dropped),
-`conversations` (the DMs it keeps a mark of) and `read_again` (the messages a reading brought that
-no event had). No Slack id: the skeleton's `extensions.ich` names the node's channel by its ICH. A
+`conversations` (the DMs it keeps a mark of), `read_again` (the messages a reading brought that
+no event had) and `read_whole_ms_ago` (how long ago this process last ended a reading of all the
+account's DMs with none left waiting; null until its first one, which a start runs within its
+first minutes). No Slack id: the skeleton's `extensions.ich` names the node's channel by its ICH. A
 store that cannot be opened is its `last_error`, `store_unavailable`. The door is the skeleton's to
 say, in `extensions.door`: whether it is open, the last refusal, and the calls that reached the
 node and passed its check.

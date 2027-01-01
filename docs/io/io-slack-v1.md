@@ -2047,6 +2047,8 @@ nowhere else.
 - At the login the node reads the token's permissions and refuses a token short of them, naming the missing
   ones, before it tells its address. The list is the definition's own.
 - The check every 15 minutes stays: a revocation or a deactivated account sends nothing by the door.
+  From 0.1.242 the same check also runs at once when Slack refuses the token in any other call of the
+  node's, so a refused token is said by the first call refused (A-575).
 - A refused login waits for a new credential.
 - An ED that had a bot gets another address: its connection is removed and deployed again, nothing migrated.
 
@@ -2119,7 +2121,8 @@ nowhere else.
 - **Point 4, nothing migrated.** The store's shape changed: the file a node kept as a bot is emptied at its
   first start as a member.
 - **The status** (`extensions.channel`): `workspace`, `checked_ms_ago`, `events_set_aside`,
-  `events_of_other_accounts`, `conversations`, `read_again`. No Slack id.
+  `events_of_other_accounts`, `conversations`, `read_again`, and from 0.1.242 `read_whole_ms_ago` (how long
+  ago the process last ended a whole reading of the account's DMs; A-576). No Slack id.
 
 **Checked live, read-only (2026-12-31 17:19Z, as two test members):** a member asked for a DM of another
 account gets `channel_not_found` from `conversations.info` and from `conversations.history` (seven of seven),
@@ -2159,9 +2162,10 @@ app. The record is in `lab/logbook/2026-12-31.md` and `lab/logbook/2027-01-01.md
   login (its own delay).
 - **When Slack does not call the door** the node reads `connected` with no call passed, and the ED still
   answers from the readings at a start and each hour: the gate saw two such messages come in. The status
-  does not say when the DMs were last read whole (A-576).
-- **As built against what was agreed:** a call Slack refuses for the token does not turn the connection to
-  `auth_failed`; the 15-minute check alone does (A-575).
+  did not say when the DMs were last read whole (A-576): from 0.1.242 it does, in `read_whole_ms_ago`.
+- **As built against what was agreed:** in 0.1.241 a call Slack refuses for the token did not turn the
+  connection to `auth_failed`; the 15-minute check alone did (A-575). From 0.1.242 a refused call has the node
+  ask `auth.test` at once, and its verdict is the connection's.
 - **The lab's lesson:** two test apps had one name, and the accounts authorized one while the operator set up
   the other. An authorization is checked by the `app_id` of Slack's answer, and the app's pages are named by
   their App ID before any hand step is asked.

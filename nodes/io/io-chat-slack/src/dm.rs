@@ -101,6 +101,8 @@ pub struct Dms {
     read_again: AtomicU64,
     /// The messages the door brought of DMs of other accounts of the workspace: dropped.
     others: AtomicU64,
+    /// When this instance last ended a reading of all the account's DMs with none left waiting.
+    whole_at: Mutex<Option<Instant>>,
     /// The messages whose files Slack did not give for the moment, each with how many readings
     /// found it so.
     file_tries: Mutex<HashMap<String, u32>>,
@@ -220,6 +222,7 @@ impl Dms {
             own: Mutex::new(HashSet::new()),
             read_again: AtomicU64::new(0),
             others: AtomicU64::new(0),
+            whole_at: Mutex::new(None),
             file_tries: Mutex::new(HashMap::new()),
         }
     }
@@ -251,6 +254,15 @@ impl Dms {
         data.insert(
             "events_of_other_accounts".to_string(),
             json!(self.others.load(Ordering::Relaxed)),
+        );
+        // How long ago the account's DMs were last read whole: what the door did not bring comes
+        // in by that reading. Null until this instance ended its first one.
+        let whole_at = *self.whole_at.lock().unwrap_or_else(PoisonError::into_inner);
+        data.insert(
+            "read_whole_ms_ago".to_string(),
+            json!(
+                whole_at.map(|at| Instant::now().saturating_duration_since(at).as_millis() as u64)
+            ),
         );
         (!self.store.available()).then(|| ChannelProblem {
             code: "store_unavailable".to_string(),
@@ -284,7 +296,7 @@ impl Dms {
                 // read again, the next whole reading says it.
                 Job::Whole(began) => {
                     if agenda.is_empty() {
-                        self.store.whole(&Ts::at_second(began));
+                        self.whole(began);
                     }
                 }
                 Job::Again(channel, after) if after.is_zero() => {
@@ -293,6 +305,13 @@ impl Dms {
                 Job::Again(channel, after) => agenda.add(&channel, after),
             }
         }
+    }
+
+    /// A reading of all the account's DMs that began at `began` ended with none left waiting:
+    /// the file keeps where the next one reads from, and the status says when this one ended.
+    fn whole(&self, began: u64) {
+        self.store.whole(&Ts::at_second(began));
+        *self.whole_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
     /// Reads the windows' words, for as long as its run of `listen` goes on.
@@ -1239,6 +1258,29 @@ mod tests {
         assert_eq!(dms.whose("D8").await, Whose::Other);
         assert_eq!(dms.whose("D8").await, Whose::Other);
         assert!(!dms.is_own("D8"));
+    }
+
+    #[tokio::test]
+    async fn the_status_says_how_long_ago_the_dms_were_last_read_whole() {
+        let Some(dms) = dms("dm-whole-status", Some("T0123")) else {
+            return;
+        };
+        let mut data = Map::new();
+        dms.status(&mut data);
+        assert_eq!(
+            data["read_whole_ms_ago"],
+            Value::Null,
+            "no whole reading yet"
+        );
+        dms.whole(1_800_000_000);
+        let mut data = Map::new();
+        dms.status(&mut data);
+        assert!(data["read_whole_ms_ago"].is_u64(), "{data:?}");
+        assert_eq!(
+            dms.store.whole_until().map(|until| until.secs()),
+            Some(1_800_000_000),
+            "and the file keeps where the next one reads from"
+        );
     }
 
     #[tokio::test]

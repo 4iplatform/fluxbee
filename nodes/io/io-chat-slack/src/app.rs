@@ -12,7 +12,9 @@
 //! not bring is read from the DMs themselves, at the node's start and each hour (`dm`). The ED
 //! writes first in a DM the node opens, to a person by their address in Slack or, with none, to
 //! the member Slack answers for by their email (§10, `first`). An authorization revoked and an
-//! account deactivated say nothing by the door, so `auth.test` runs again every 15 minutes.
+//! account deactivated say nothing by the door, so `auth.test` runs again every 15 minutes, and
+//! at once when Slack refuses the token in any call of the node's: its verdict is the
+//! connection's.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -84,6 +86,8 @@ enum Event {
     /// One of the run's tasks ended.
     Ended(Result<&'static str, JoinError>),
     Check,
+    /// Slack refused the token in a call of the node's.
+    Refused,
 }
 
 #[async_trait]
@@ -175,6 +179,8 @@ impl Channel for Slack {
             SWEEP
         });
         let mut checking: Pending<Login> = None;
+        // A refusal seen while a check is on its way may be newer than it: checked once more.
+        let mut again = false;
         let start = tokio::time::Instant::now();
         let mut check = tokio::time::interval_at(start + CHECK_EVERY, CHECK_EVERY);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -184,6 +190,7 @@ impl Channel for Slack {
                 checked = finish(&mut checking) => Event::Checked(checked),
                 Some(ended) = tasks.join_next() => Event::Ended(ended),
                 _ = check.tick() => Event::Check,
+                _ = self.web.token_refused() => Event::Refused,
             };
             match event {
                 Event::Call(Some(call)) => self.call(&io, call, &queue, &me)?,
@@ -198,6 +205,9 @@ impl Channel for Slack {
                         Err(other) => tracing::warn!(error = %other.why(),
                             "auth.test did not answer: the node goes on, and it is asked again later"),
                     }
+                    if std::mem::take(&mut again) {
+                        checking = Some(self.check());
+                    }
                 }
                 // Each goes on for as long as the run does, so one that ended failed: listen
                 // starts again.
@@ -211,9 +221,19 @@ impl Channel for Slack {
                 }
                 Event::Check => {
                     if checking.is_none() {
-                        let web = self.web.clone();
-                        let token = self.token.clone();
-                        checking = Some(Box::pin(async move { web.auth_test(&token).await }));
+                        checking = Some(self.check());
+                    }
+                }
+                // `auth.test` says whether the token is refused, and in which words: a call
+                // refused for a permission of its own leaves the connection as it is.
+                Event::Refused => {
+                    tracing::info!(
+                        "Slack refused the member's token in a call: it is asked who the node is now"
+                    );
+                    if checking.is_none() {
+                        checking = Some(self.check());
+                    } else {
+                        again = true;
                     }
                 }
             }
@@ -252,6 +272,13 @@ impl Channel for Slack {
 }
 
 impl Slack {
+    /// `auth.test` on its way: who the node is, when its token is still taken.
+    fn check(&self) -> Pin<Box<dyn Future<Output = Login> + Send>> {
+        let web = self.web.clone();
+        let token = self.token.clone();
+        Box::pin(async move { web.auth_test(&token).await })
+    }
+
     /// A call of the door. One the app's signing secret did not sign is dropped without a word:
     /// every node of the channel gets every call, another workspace's app's too. Slack's is
     /// counted as passed; a message someone wrote in a DM goes to the worker that takes the
@@ -506,6 +533,7 @@ mod tests {
         assert_eq!(status["conversations"], 0);
         assert_eq!(status["read_again"], 0);
         assert!(status["checked_ms_ago"].is_null());
+        assert!(status["read_whole_ms_ago"].is_null());
         assert!(status.get("workspace").is_none());
         // Nothing of the socket the node had before.
         assert!(status.get("renewals").is_none() && status.get("connected_ms_ago").is_none());

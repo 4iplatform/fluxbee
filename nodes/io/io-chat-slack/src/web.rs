@@ -8,12 +8,15 @@
 //! (§11): read from where Slack keeps them, with the token, and what Slack says of a file
 //! (`files.info`); and written in Slack's three steps: the address its bytes go to
 //! (`files.getUploadURLExternal`), the bytes, and the share with its text
-//! (`files.completeUploadExternal`).
+//! (`files.completeUploadExternal`). A call Slack refuses for the token is told to whoever waits
+//! for it (`token_refused`): the node's login asks Slack who it is at once (§12.14).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use io_skeleton::anyhow;
 use io_skeleton::serde_json::{json, Value};
+use tokio::sync::Notify;
 
 use crate::ts::Ts;
 
@@ -195,6 +198,9 @@ pub struct Web {
     /// not give with a redirect to its sign-in page (checked live, §11), and the token goes to no
     /// address the node did not choose.
     files: reqwest::Client,
+    /// Told when Slack refuses the token in a call that is not `auth.test`: every copy of the
+    /// client shares it, and one telling is kept for whoever waits next.
+    refused: Arc<Notify>,
 }
 
 impl Web {
@@ -205,7 +211,25 @@ impl Web {
             .timeout(FILE_TIME)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self { http, files })
+        Ok(Self {
+            http,
+            files,
+            refused: Arc::new(Notify::new()),
+        })
+    }
+
+    /// Waits until Slack refused the token in a call of the node's. `auth.test` is the judge of
+    /// a token and tells nothing here: whoever waits asks it.
+    pub async fn token_refused(&self) {
+        self.refused.notified().await;
+    }
+
+    /// A call's result, as it came: one Slack refused for the token is told (`token_refused`).
+    fn told<T>(&self, result: Result<T, Trouble>) -> Result<T, Trouble> {
+        if matches!(result, Err(Trouble::Refused(_))) {
+            self.refused.notify_one();
+        }
+        result
     }
 
     /// Who the node is (`auth.test`), and the permissions Slack says its token holds: the answer's
@@ -465,8 +489,11 @@ impl Web {
         token: &str,
         form: &[(&str, &str)],
     ) -> Result<Value, Trouble> {
-        let (answer, _) = self.answer(method, token, form).await?;
-        Ok(answer)
+        self.told(
+            self.answer(method, token, form)
+                .await
+                .map(|(answer, _)| answer),
+        )
     }
 
     /// A call's answer and, beside it, the permissions Slack says the token holds, when it says
@@ -884,5 +911,35 @@ mod tests {
             whoami(&json!({"ok": true, "team_id": "T0123"})),
             Err(Trouble::Unreachable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_call_refused_for_the_token_is_told_once_and_no_other_trouble_is() {
+        let Ok(web) = Web::new() else {
+            return;
+        };
+        let told = |web: &Web| {
+            let web = web.clone();
+            async move {
+                tokio::time::timeout(Duration::from_millis(50), web.token_refused())
+                    .await
+                    .is_ok()
+            }
+        };
+        // What is no refusal tells nothing.
+        assert_eq!(web.told(Ok(1)), Ok(1));
+        let _ = web.told::<()>(Err(Trouble::Unreachable("down".to_string())));
+        let _ = web.told::<()>(Err(Trouble::Wait(Duration::from_secs(3))));
+        let _ = web.told::<()>(Err(Trouble::Answered {
+            method: "chat.postMessage",
+            error: "channel_not_found".to_string(),
+        }));
+        assert!(!told(&web).await);
+        // A refusal is kept for whoever waits next, by any copy of the client; several make one.
+        let copy = web.clone();
+        let _ = copy.told::<()>(Err(Trouble::Refused("no".to_string())));
+        let _ = copy.told::<()>(Err(Trouble::Refused("no".to_string())));
+        assert!(told(&web).await);
+        assert!(!told(&web).await, "told once");
     }
 }
