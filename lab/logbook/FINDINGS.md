@@ -1431,6 +1431,25 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-574 🔵 [ai.generic, the native ED's package] pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
+
+- **What:** a person asked an ED, by Slack, to give back a text of 14,600 characters whole. The ED's turn ended
+  22 s later with `provider_output_truncated` ("The AI's answer hit its token limit and was cut. Raise
+  behavior.model_settings.max_output_tokens."), and the IO told the person with its fixed notice (29 characters),
+  33 s after the message. Nothing of the answer went out.
+- **Read in the code:** `ANTHROPIC_DEFAULT_MAX_TOKENS` is 4096 (`crates/fluxbee_ai_sdk/src/llm.rs`), used when a
+  node's `behavior.model_settings.max_output_tokens` is not set; the native ED's package (`plain-ed`) sets none.
+  A cut answer is an error by design and not retried: the same request gets the same cut
+  (`ai_node_runner.rs`, `is_truncated_answer`). So an ED writes at most about 4,096 tokens in one answer, some
+  14,000 characters of Spanish.
+- **Effect:** a long deliverable asked of an ED in a message (a guide, a document given back whole) fails with
+  no partial text, and the ED does not try again shorter or by a file or a page. A second effect: the Slack
+  node's cut of an answer over 12,000 bytes into parts can hardly happen live under that cap; it stays proven by
+  its tests alone (as in 0.1.236's gate).
+- **To talk, nothing designed:** the output cap the ED's package sets; and whether a cut answer goes back to the
+  model once ("too long: shorten it, or give it as a file or a page") in place of the failure. The second is
+  about how an ED works, not about what it decides.
+
 ### A-573 🔵 [io.chat.slack as a member, Slack's limits] pending, noted (found 2026-12-31 by read-only calls as two test members) — A member's list of DMs holds a DM for the members who joined, so a whole sweep's cost follows the workspace's size
 
 - **What:** `users.conversations` (`types=im`) as a member lists a DM for Slackbot, for its own notes and for
