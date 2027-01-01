@@ -1431,6 +1431,33 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-576 🔵 [io.chat.slack as a member] pending, small, with A-575 (found 2027-01-01 in 0.1.241's gate; read in the code) — A whole reading of the account's DMs leaves no trace in the status or the log
+
+- **What:** the gate could tell that a node's hourly reading ran only by reading `whole_until` in the node's
+  own store on the hive (a copy of `slack.db`). The status has no field for it and a reading that ends well
+  logs nothing (`dm.rs`, `sweep` and `sweep_once` log a trouble alone).
+- **Effect:** the reading is how a message the door did not bring comes in (the gate saw it bring two). An
+  operator or Cloud cannot see that it runs, nor when it last did.
+- **Fix, small:** the status says how long ago the account's DMs were last read whole, beside
+  `checked_ms_ago`; no log line for each reading.
+
+### A-575 🔵 [io.chat.slack as a member] pending, small, for the next release of the Slack node (found 2027-01-01 in 0.1.241's gate; read in the code) — A Slack call refused for the member's token does not change the connection: only the 15-minute login check does
+
+- **What:** the gate loaded a valid member token, the node logged in (00:28:38Z) and the account revoked the
+  token 8 s later. The node's reading at its start (00:29:16Z) was refused by Slack (`token_revoked`) and the
+  node logged a warning ("the account's DMs could not be listed: they are asked for again within the hour…").
+  Its connection went on saying `connected` until its next login check.
+- **Against what was agreed:** stage 4's text says a token Slack refuses "is seen by the check every 15 minutes
+  or the first call refused" (`docs/io/io-slack-v1.md` §12.14, points 4 and 5).
+- **Read in the code:** `refuse(io, why)`, which turns the connection to `auth_failed`, is called from the login
+  and from the periodic check alone (`app.rs`). In the DM's paths a `Trouble::Refused` waits `REFUSED_WAIT`
+  (300 s) for a reading and answers `Sent::Later` for a send (`dm.rs`): nothing tells the login's loop.
+- **Effect:** for up to 15 minutes after a revocation (or a deactivated account) the status and Cloud read
+  `connected` while every call to Slack is refused. Nothing is lost: what came in that time is read from its
+  mark once a new token is loaded.
+- **Fix, small, not designed in detail:** a refused token seen by the DM's tasks asks the login's loop to check
+  now (one `auth.test`), so the verdict and its words stay in one place.
+
 ### A-574 🔵 [ai.generic, the native ED's package] pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
 
 - **What:** a person asked an ED, by Slack, to give back a text of 14,600 characters whole. The ED's turn ended

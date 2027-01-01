@@ -2128,5 +2128,40 @@ permissions in `x-oauth-scopes` (the definition's 16 and `identify`, which Slack
 DMs holds a DM for the members who joined, with Slack's notice in it, so a whole sweep's cost follows the
 workspace's size (FINDINGS A-573), and those notices are no message the node takes.
 
-**Not checked live yet, said as it is:** a file uploaded as a member; Slack's verification of the door's
-address; events over HTTP through the door.
+**Not checked live when this was written:** a file uploaded as a member; Slack's verification of the door's
+address; events over HTTP through the door. All three were checked live in the release's gate (§12.15).
+
+### 12.15 Stage 4's gate, live: the facts (2026-12-31 to 2027-01-01)
+
+Release 0.1.241 on 8.x, two EDs of tenant pruebas as members of the test workspace behind one door and one
+app. The record is in `lab/logbook/2026-12-31.md` and `lab/logbook/2027-01-01.md`; what it leaves for the design:
+
+- **Proven live, as point 6 listed:** the door asked at a node's start and its address in `cd_get`; Slack taking
+  the address and calling it; a DM to each ED, both nodes checking the call and one taking it; Markdown and the
+  reaction; a file each way; writing first; a false signature and an old call; a token short of permissions; a
+  message written while the node is stopped; the hourly reading on both nodes with its cost; a revocation seen
+  at the 15-minute check and healed by a new token; 20 nodes asking for a door at once.
+- **Not seen live:** an answer over 12,000 bytes in parts. The ED's turn failed on its model's output cap
+  before any text went out (A-574), so the cut of a long answer stays proven by the node's tests.
+- **Slack's own facts, new:**
+  - A text of 14,624 characters written by the Web API arrives as **four messages** of about 4,000 characters
+    with the same second. The skeleton's silence wait gathers them: the ED got one message of four parts.
+  - A message a member writes through the app carries `bot_id` and `app_id`, though Slack shows it as the
+    member's. Stage 6 must not take `bot_id` for a program.
+  - An account that authorizes the same app again gets the same token.
+  - An app's socket answers `hello` to its app-level token whether or not Socket Mode delivers its events:
+    a `hello` proves nothing. Only an event seen on the socket, or a call at the door, tells where Slack sends.
+  - Only the ED's account authorizes the app. The person who writes needs no authorization: Slack sends the
+    DM's event on behalf of the ED's account.
+- **Times:** Slack's call at the edge about 1 s after the message; the reaction within 4.4 s; the message to the
+  ED 10 s after the call (`SILENCE_DEFAULT_S`); the ED's turn 1.6 s; the answer in Slack 12 s after the message.
+  A new credential is taken in one to two seconds; a node's reading at its start runs 20 to 42 s after its
+  login (its own delay).
+- **When Slack does not call the door** the node reads `connected` with no call passed, and the ED still
+  answers from the readings at a start and each hour: the gate saw two such messages come in. The status
+  does not say when the DMs were last read whole (A-576).
+- **As built against what was agreed:** a call Slack refuses for the token does not turn the connection to
+  `auth_failed`; the 15-minute check alone does (A-575).
+- **The lab's lesson:** two test apps had one name, and the accounts authorized one while the operator set up
+  the other. An authorization is checked by the `app_id` of Slack's answer, and the app's pages are named by
+  their App ID before any hand step is asked.

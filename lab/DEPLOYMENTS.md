@@ -22,7 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.241** | 2026-12-31 | `88992ae5` | motherbee + spokes; the IO skeleton, SY.admin, SY.deploy and io.chat.slack: a channel's node asks for its shared door, and the Slack node is the ED as a member of the workspace (`chat-slack` 2), stages 3 and 4 of io.slack's switch | ✅ live 22:02Z. Standing EDs 9/9, smoke 24/24, five shared trees equal, files and page passed, Cloud's door 200; the old Slack connection (the bot's) read `auth_failed` as expected and was removed. The gate live with Slack: in progress (see the entry) | `pre-0-1-241` (VMs 100–103) or 0.1.240 |
+| **0.1.241** | 2026-12-31 | `88992ae5` | motherbee + spokes; the IO skeleton, SY.admin, SY.deploy and io.chat.slack: a channel's node asks for its shared door, and the Slack node is the ED as a member of the workspace (`chat-slack` 2), stages 3 and 4 of io.slack's switch | ✅ live 22:02Z. Standing EDs 9/9, smoke 24/24, five shared trees equal, files and page passed, Cloud's door 200; the old Slack connection (the bot's) read `auth_failed` as expected and was removed. The gate live with Slack PASSED (2027-01-01 00:45Z UTC): two EDs as members behind one door and one app; every step that writes in Slack passed; not seen live: an answer over 12,000 bytes in parts; found A-574, A-575, A-576 | `pre-0-1-241` (VMs 100–103) or 0.1.240 |
 | **0.1.240** | 2026-12-30 | `024cc531` | motherbee + spokes; SY.edge, SY.admin and the SDK: the shared door (edge spec §18), stage 1 of io.slack's switch to a member | ✅ live 01:48Z (2026-12-31 UTC). The door's gate 69/70 (the one failed was the gate's own expectation), Cloud's door 200 before and after. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed | `pre-0-1-240` (VMs 100–103) or 0.1.239 |
 | **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
 | **0.1.238** | 2026-12-30 | `847095c1` | motherbee + spokes, A-568 shared dist directory retirement and stamp checks | ✅ live 21:13Z. NFS delivered all five trees and the four base runtimes. Cloud, mail 9/9, smoke 24/24, IO 6/6, attachments and public page passed | `pre-0-1-238` holds mixed 0.1.237 core / 0.1.236 worker runtimes. Shared store outside snapshots |
@@ -284,14 +284,42 @@
   answered 404, Archi 401. Health counters zero since the deploy. No panic in the timeline.
   IOs 5 of 6: the sixth is Laura Gate's Slack connection of the bot, which the new node
   refuses as expected (below).
-- **The gate, live with Slack** In progress: see the logbook of 2026-12-31. Proven so far,
-  with no step in Slack: the old Slack node relaunched on the new binary asked for its
-  channel's door and SY.admin opened it on `SY.edge@ingress1` 2.4 s after the node
-  registered; the door answers Slack's address check from outside (200, 0.67 s, the
-  challenge given back); the node of the bot's credential says `auth_failed` naming the
-  missing `user_token`; a token short of six permissions is refused naming the six, and
-  identity gets no channel from it; 20 throwaway nodes asking in the same second all got a
-  yes, the last after 5.3 s.
+- **The gate, live with Slack** PASSED, 2026-12-31 22:02Z to 2027-01-01 00:45Z (the logbooks of
+  both days). Two EDs of tenant pruebas as members of the test workspace, Laura Gate on
+  "Slack Test 2" and Tania Acuerdo on "Slack Test 3", behind ONE door and ONE app (the
+  operator's); the person who writes is "Slack Test".
+  - **The door:** the old Slack node relaunched on the new binary asked for its channel's door
+    and SY.admin opened it on `SY.edge@ingress1` 2.4 s after the node registered; it answers
+    Slack's address check (200, 0.67 s); `cd_get` shows it beside each node with the address
+    `get_channel_door` gives; Slack took the address and calls it. 20 throwaway nodes asking in
+    the same second all got a yes, the last after 5.3 s.
+  - **The login:** the bot's old credential reads `auth_failed` naming the missing `user_token`; a
+    token short of six permissions is refused naming the six, and identity gets no channel from
+    it; a new credential is taken by the running node in one to two seconds; a connection ordered
+    with its credential there is `connected` 10.9 s after the order's step began.
+  - **One app, one door:** each call of Slack passed the signature check in both nodes; the node
+    whose account it is took it, the other dropped it as another account's. A false signature and
+    a call signed ten minutes before reached both nodes and passed in none.
+  - **The ED as a member:** a DM answered with Markdown, the reaction put and taken off (answers
+    12.0 s and 12.3 s after the message, 10 s of them the skeleton's silence wait, the ED's turn
+    1.6 s); a PDF each way; writing first, asked by a mail (7.4 s after it).
+  - **Catching up:** a message written with the node stopped was answered 57 s after its start;
+    two messages the door never brought (Slack had sent them elsewhere) came in at the start's
+    reading; the hourly reading ran on both nodes, each at its own minute (:38 and :20), and
+    costs 6 readings a node today.
+  - **A revocation:** the node said `auth_failed` 899 s after it, with words for the person who
+    heals it, and was `connected` again by itself once a valid token was loaded; a control DM was
+    answered after it.
+  - **Not seen live:** an answer over 12,000 bytes going out in parts (the ED's turn failed on
+    its output cap, A-574); the ten-minute re-read (its tests alone, as planned).
+  - **What went wrong on the way, none of it the product's:** two test apps of one name; the
+    operator's hand steps went to the second while the accounts had authorized the first, so for
+    a while Slack called no door. My wrong take of which app was in use; the gate moved to the
+    operator's app.
+  - **Found:** A-574 (an ED's output cap fails a long answer), A-575 (a refused call does not
+    change the connection until the 15-minute check), A-576 (a whole reading leaves no trace in
+    the status or the log). Health counters zero; the Slack nodes' six warnings are the gate's
+    own steps; no error, no panic.
 - **Rollback** `pre-0-1-241` on VMs 100 through 103 (0.1.240), or the previous package via
   `apt install fluxbee=0.1.240` on the motherbee and the installation update. The snapshots
   replaced `pre-0-1-240` and exclude shared storage. The Slack door is open on the edge

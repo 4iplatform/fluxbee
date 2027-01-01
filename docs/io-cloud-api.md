@@ -1818,8 +1818,12 @@ Slack: making the app, the authorization and its return are yours.
      the same address.
   4. Have the ED's own Slack account authorize the app, with the definition's user permissions;
      take Slack's return on your page, trade its code, and check that the account that authorized
-     is the ED's.
-  5. `put_token` the two fields on the connection's key. The IO logs in by itself.
+     is the ED's and that the app Slack names in its answer (`app_id`) is the one whose Request URL
+     is the door: two apps of one name in a workspace are told apart by that alone. Only the ED's
+     account authorizes the app; a person who writes to the ED authorizes nothing.
+  5. `put_token` the two fields on the connection's key. The IO logs in by itself, in one to two
+     seconds; an order sent with the credential already there reads `connected` about ten seconds
+     after it.
 - **Its states** are a connection's (the table above), with Slack's meaning:
 
 | state | what | how it heals |
@@ -1831,9 +1835,18 @@ Slack: making the app, the authorization and its return are yours.
 | `unreachable` | Slack did not answer | itself |
 
 - **A revoked authorization shows within 15 minutes:** Slack tells the app nothing of it, so the IO
-  asks Slack who it is every 15 minutes, and then reads `auth_failed`.
+  asks Slack who it is every 15 minutes, and then reads `auth_failed`, its `detail` saying the
+  authorization was revoked. A valid token put on the key heals it by itself. Nothing written to
+  the ED meanwhile is lost: the IO reads each DM from where it left.
 - **Calls that come and none that passes** (`extensions.door.calls`: `reached` grows, `passed`
   stays): the `signing_secret` is not the app's, or the hive's clock is more than five minutes off.
+- **No call comes** (`connected`, and `reached` does not grow after a person wrote to the ED):
+  Slack is not calling the door. The app still runs on Socket Mode, its Request URL was not saved,
+  or the ED's account authorized another app than the door's. The ED still answers, late: its IO
+  reads the account's DMs at its start and once an hour.
+- **One door for the workspace's EDs:** a call reaches every Slack connection of the installation
+  and passes the check in each; the one whose account it is takes it. So `reached` and `passed`
+  grow on every ED's connection when anyone writes to one of them.
 - **What it does today:** the DMs of the ED's account. It takes a person's messages and files,
   writes the ED's answers, and the ED may write first to a member of the workspace. Channels, group
   DMs and threads are not in yet.
