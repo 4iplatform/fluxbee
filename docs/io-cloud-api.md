@@ -2685,6 +2685,17 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.242
+
+No order of yours changes. Two things you read of a Slack connection change ("A Slack connection"):
+
+- **A revoked authorization shows at the IO's next call to Slack.** Until now it showed at the
+  IO's check every 15 minutes alone. When Slack refuses the token in any call, the IO asks Slack
+  who it is at once and reads `auth_failed`, with the same `detail` as before.
+- **`extensions.channel.read_whole_ms_ago`**, new in a Slack IO's status: how long ago it last
+  read all the account's DMs, which is how a message Slack did not bring to the door comes in.
+  Null until the first reading after a start.
+
 ### 0.1.241
 
 - **A connection whose channel is called in shows its door** (§5.9, "An ED's connections"): the
@@ -3676,6 +3687,20 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.241** (2026-12-31 22:02Z to 2027-01-01 00:45Z). In a test tenant, two EDs as members of a
+test Slack workspace, behind one door and one Slack app. Each connection opened the channel's door
+by itself (2.4 s after its IO registered) and `cd_get` showed its address (0.8 s), the same for
+both. An order with its credential already there read `connected` 10.9 s after `cd_deploy`
+answered (1.0 s); a credential put later was taken in one to two seconds (`put_token` 0.7 s to
+1.2 s). A DM to each ED: Slack's call reached the installation about 1 s after the message, both
+connections counted it as reached and passed, one took it, and the ED's answer was in Slack 12 s
+to 14 s after the message. A call with a false signature and one ten minutes old reached both
+connections and passed in neither. A token short of six permissions read `auth_failed` naming
+the six. A revoked authorization read `auth_failed` 899 s after the revocation, and a valid token
+put on the key healed it by itself. Messages written while Slack was not calling the door, and
+one written while the IO was stopped, were answered from the IO's reading of the DMs at its
+start.
 
 **0.1.239** (2026-12-30, 21:47Z). In the same test tenant the median of three
 `list_nodes` requests over public HTTPS went from 3,045.2 ms on 0.1.238 to 1,461.1 ms

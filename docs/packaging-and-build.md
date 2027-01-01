@@ -266,7 +266,8 @@ curl -sS -X POST http://127.0.0.1:8080/hives/motherbee/vault/secrets \
 # curl -sS -X PUT http://127.0.0.1:8080/installation/ai -H 'content-type: application/json' \
 #   -d '{"ai":{"default_provider":"anthropic","providers":{"anthropic":{"model":"claude-sonnet-5-5"}}},"expected_version":1}'
 
-# Slack tokens for an IO.slack binding (its tenant launches it): resource_type "slack", value {app_token, bot_token}.
+# Slack credential of an ED's Slack connection (io.chat.slack, the ED as a member of its workspace;
+# Fluxbee Cloud loads it under the connection's key): resource_type "slack", value {user_token, signing_secret}.
 ```
 
 **Architect (Archi):** `http://127.0.0.1:3000` on the motherbee · **Admin API:** `http://127.0.0.1:8080`.
