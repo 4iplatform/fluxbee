@@ -2319,3 +2319,51 @@ vamos con ese orden, arrancá con los DMs de grupo"*.
 - **Method:** each part's details are put and OK'd before its code; every step of a gate that writes in Slack
   is asked first. Part 2 needs a disposable token: a test account authorizes the first test app again.
 - **The talk's six points are decided:** stage 6 is designed; nothing of it is built.
+
+### 12.17 Stage 6, part 1: group DMs. Its eleven details, OK'd 2027-01-02
+
+The operator: *"si, arrancá el código de la parte 1 con los once detalles"*. Release 0.1.243.
+
+**The Slack node (what is Slack's own):**
+
+1. **What it takes:** a group DM's messages, by the reading a DM's take (text, files, a program's); no edit, no
+   deletion, nothing of its own.
+2. **Whose it is:** the door brings the event once to every node of the workspace; each asks Slack once whether
+   its account is in that conversation (`conversations.info` with the member's token, a DM's own call) and
+   notes for good the ones that are not its own.
+3. **The conversation:** the whole group DM is one thread for all its writers, as a mail with several people
+   (the skeleton's kind `Channel`). The answer goes by the DM's way, unchanged: the main flow, in parts when
+   long, with its files.
+4. **Who writes:** each person by the writer's door, as in a DM. Another ED's account is that ED: identity holds
+   each ED's Slack address as an identifier of its ILK in the installation's scope (read in the code).
+5. **What was missed:** group DMs are in the reading at a start and each hour; one reading more for each group
+   DM an hour.
+6. **The store changes shape:** the file is emptied at the node's first start on the version, as in 0.1.241;
+   nothing is carried over.
+7. **The status** gains `group_dms`, how many group DMs the node follows; Cloud's doc takes it with the
+   release.
+
+**The skeleton (general, for every IO):**
+
+8. **A fact of a conversation: who else reads it.** The channel says how many and up to 10 names as its medium
+   shows them, never an address; it travels in the message's metadata. The mail node does not say it in this
+   part: mail's behaviour does not change.
+9. **The head is the skeleton's, once for a window.** The message a turn answers comes with no line of who wrote
+   it (a mail names them in its own text); in a conversation of several it is needed. One fixed line at the
+   start of the window's text, made of the facts: `[Ana Pérez writes. Others in this conversation: Pedro Gómez,
+   Tania Acuerdo.]`. Against the node writing it on every message, which a writer's three messages in a row
+   would repeat.
+10. **"Who writes is another agent" when identity says so.** The skeleton reads the writer's ILK in identity's
+    shared memory and dropped its type; the sender's kind said `agent` only when the medium's node marked it.
+    With it, an ED that reads another ED in a group DM reads the true fact in the line that exists (A-549), and
+    no text is added; it serves mail too. Put to the operator as touching what an ED knows of another ED (a
+    fact, not a rule); OK'd.
+
+**The ED's side (the AI SDK):**
+
+11. **The cases a turn reads** (§12.4, decided 2026-12-30): in a conversation others read, that conversation's
+    cases alone are shown whole; the writer's other open cases go to the map, a line each. No new fixed text.
+
+**The gate, live:** a group DM of "Slack Test" and the two EDs; how many turns each ED spends when they read
+each other is measured, and a back and forth is reported as a finding, never mended with rules. Every step that
+writes in Slack is asked first. Three commits, a CI each: the skeleton, the AI SDK, the Slack node.
