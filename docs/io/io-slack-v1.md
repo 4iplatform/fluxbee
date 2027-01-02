@@ -2206,3 +2206,17 @@ menciones y sus hilos, sigamos (a)"*.
   thread of the ED's: one where it was named or where it wrote.
 - The rest of the channel does not reach it. That cuts no conversation of the ED's: in the ones it is in, it gets
   every message and decides. §12.2's first line stands, now for a member.
+
+**Point 2, group DMs. Decided 2027-01-02.** Put with an example (a person opens a group DM with another person
+and an ED; three messages, two of them saying the ED's name with no Slack mention, as people write there): (a) a
+group DM is a DM with several people, every message reaches the ED; (b) as a channel, only what names the ED with
+a mention, which in the example is nothing. The operator: *"si, en un DM de grupo le llegan todos, sigamos"*.
+
+- Every message of a group DM the ED's account is in reaches the ED, whoever wrote it, with the head saying who
+  is in it and who writes; the ED decides on each (`no_answer`).
+- The whole group DM is one conversation, answered in its main flow, as a DM is (§2 item 7's rule for a DM). In
+  the skeleton that is the kind `Channel` (a conversation as one thread), which exists and no IO uses yet.
+- Carried from what is decided: two EDs in one group DM read each other (§12.5); a group DM is read by others,
+  so the turn shows whole that conversation's cases alone (§12.4).
+- Never tried live: a group DM needs three accounts, and the test workspace has them now.
+
