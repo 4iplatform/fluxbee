@@ -2215,7 +2215,9 @@ a mention, which in the example is nothing. The operator: *"si, en un DM de grup
 - Every message of a group DM the ED's account is in reaches the ED, whoever wrote it, with the head saying who
   is in it and who writes; the ED decides on each (`no_answer`).
 - The whole group DM is one conversation, answered in its main flow, as a DM is (§2 item 7's rule for a DM). In
-  the skeleton that is the kind `Channel` (a conversation as one thread), which exists and no IO uses yet.
+  the skeleton that is the kind `Channel` (a conversation as one thread), the one the mail node uses for a mail's
+  thread. (Corrected 2027-01-02: this said no IO used it; the kind no IO uses yet is `Thread`, a thread inside a
+  conversation, which a channel's thread will be.)
 - Carried from what is decided: two EDs in one group DM read each other (§12.5); a group DM is read by others,
   so the turn shows whole that conversation's cases alone (§12.4).
 - Never tried live: a group DM needs three accounts, and the test workspace has them now.
@@ -2234,8 +2236,10 @@ thread's limit as put, which they did not object to.
 - **A mention at a channel's top level:** the last 10 top-level messages of the channel before it, each with who
   wrote it and when. The mention opens the ED's thread at that message, as §2 item 7 says.
 - **Where it goes:** in the head of the message the ED reads, once, at that first turn; what is written in the
-  thread after it arrives message by message. The skeleton has no head of a message yet (read 2027-01-02): it is
-  this stage's work, the one item 9 already listed for "who reads this conversation".
+  thread after it arrives message by message. The head is the node's own text at the start of what it hands
+  over, as the mail node writes a mail's (`nodes/io/io-email-imap/src/arrival.rs`: `From`, `Date`, `Subject`,
+  `To`): nothing of the skeleton is needed for it. (Corrected 2027-01-02: this said the skeleton lacked a head
+  and that it was this stage's work.)
 - **Cost:** one reading of Slack for each first mention (`conversations.replies` or `conversations.history`),
   against the app's allowance in its workspace, shared by its EDs (over 50 a minute for an app that lives where
   it was made, §3).
