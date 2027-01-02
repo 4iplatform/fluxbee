@@ -2294,3 +2294,28 @@ dos pendientes anotados, sigamos"*.
 - **Out, 5: what is no written conversation** (huddles, canvases, lists, reminders, scheduled messages, pins),
   and the ED editing or deleting what it wrote, making channels or inviting people.
 - **What the node does with what is out:** it sets it aside and counts it in its status, as today.
+
+**Point 6, the build's order and its gate. Decided 2027-01-02.** Put as three parts, each its release with its
+live gate, from the simplest to the most complex, against the alternative of channels first (what matters most
+would come a release earlier, with the largest part first and the shared pieces untried). The operator: *"si,
+vamos con ese orden, arrancá con los DMs de grupo"*.
+
+1. **Part 1, group DMs (release 0.1.243).** The Slack node takes a group DM's messages, writes the head (who is
+   in it, who writes), answers in the main flow and reads group DMs in its whole reading. On the ED's side, a
+   conversation others read shows whole its own cases alone (§12.4, decided 2026-12-30, not built): a general
+   fact of the skeleton ("others read this conversation"), of use to mail after. Gate: a group DM of "Slack
+   Test" and the two EDs, the first time two EDs read each other by Slack (measured: no back and forth); and the
+   check still owed of an answer over 12,000 bytes in parts.
+2. **Part 2, channels (release 0.1.244), the largest.** The mention read in the text, the ED's threads kept in
+   the node's store, what came before in the head (point 3), the answer inside the thread, the reading of its
+   threads again, a channel shared with another workspace set aside. Gate, in the test channel: a mention at the
+   top level and in a thread already going; a follow-up in the thread with no mention; what must not arrive (no
+   mention, `@channel`); a stranger through the frontdesk inside the thread; two EDs in one thread; a private
+   channel.
+3. **Part 3, the ED posts in a channel (release 0.1.245, A-566).** The skeleton's fourth way to open, the
+   node's lookup and post, the tool's third destination with its card rewritten. Gate: asked by DM to post; a
+   wrong channel name; an answer in the post's thread.
+
+- **Method:** each part's details are put and OK'd before its code; every step of a gate that writes in Slack
+  is asked first. Part 2 needs a disposable token: a test account authorizes the first test app again.
+- **The talk's six points are decided:** stage 6 is designed; nothing of it is built.
