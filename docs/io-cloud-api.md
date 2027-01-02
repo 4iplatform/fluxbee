@@ -1787,8 +1787,11 @@ for that door by itself each time it starts; you open nothing.
   Read `extensions.door.last_refusal`, and `cd_get` again.
 - `open: null` with an `error`, and an `error_code` when the read was refused: the door was not
   read this time (it has up to 3 s after the statuses). Read `cd_get` again.
-- The address's last part is the door's key, unguessable on purpose: handle the address as you
-  handle a credential, and keep it out of logs. The hive keeps it in no record of the deployment.
+- The address's last part is the door's key, unguessable on purpose. It is no credential: every
+  IO drops a call that does not carry the provider's signature, so whoever learns the address can
+  only send calls that are dropped, within the edge's load limits. Do not publish it; nothing
+  more is asked. The hive keeps the key in its vault and the address in no record of the
+  deployment.
 - `cd_list` and `cd_tree` show the status's `extensions.door` and no address.
 
 **A Slack connection** (`chat-slack` 2, from 0.1.241). The ED is a member of the customer's Slack

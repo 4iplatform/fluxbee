@@ -2174,3 +2174,35 @@ app. The record is in `lab/logbook/2026-12-31.md` and `lab/logbook/2027-01-01.md
 - **The lab's lesson:** two test apps had one name, and the accounts authorized one while the operator set up
   the other. An authorization is checked by the `app_id` of Slack's answer, and the app's pages are named by
   their App ID before any hand step is asked.
+
+### 12.16 Stage 6: channels, threads and group DMs (the talk, from 2027-01-02)
+
+The operator opened it with 0.1.242's close (*"segui resolviendo los problemas que quedan y despues vamos por
+etpa 6"*). Chat only; a point at a time; nothing is built until each part's details are OK'd.
+
+**Where it starts.** What was decided for channels was decided for the agent app, and the ED is a member since
+0.1.241:
+
+- **Kept:** §2 item 7 (in a channel a Slack thread is one conversation; the ED follows its threads with no
+  mention; the node keeps which threads are the ED's; a mention in a thread that began without the ED brings what
+  came before), item 9 as §12.5 left it (an invitation is enough; the head of the text says who reads it), §12.3
+  (the frontdesk asks in the thread), §12.4 (in a thread others read, the turn shows whole that thread's cases
+  alone), and §12.5's rule for every IO (every message of a conversation the ED is in is delivered, whoever wrote
+  it; whether the ED answers is the ED's).
+- **What the member changes:** Slack sends a member every message of every channel its account is in (live,
+  2026-12-15 and §12.13), a mention is read in the text (no event of its own), and the node as built sets aside
+  and counts everything that is not in a DM (`event.rs`, read 2027-01-02).
+- **The points, from the outside in:** (1) what reaches the ED of a channel; (2) group DMs; (3) how much of what
+  came before goes with a first mention, and its cost; (4) the ED writes first to a channel (FINDINGS A-566);
+  (5) what stays out; (6) the build's order and its gate.
+
+**Point 1, what reaches the ED of a channel. Decided 2027-01-02.** Put with an example (a channel with an ED and
+two people, 60 messages in a day, 3 of them naming the ED): (a) the mentions and the ED's threads reach it, the
+rest of the channel does not; (b) the whole channel reaches it, as it does a person, and it decides on each (up to
+60 turns of the model a day in that channel, most of them to answer nothing). The operator: *"si, le llegan las
+menciones y sus hilos, sigamos (a)"*.
+
+- A message of a channel reaches the ED when it names the ED (its account's mention in the text) or is in a
+  thread of the ED's: one where it was named or where it wrote.
+- The rest of the channel does not reach it. That cuts no conversation of the ED's: in the ones it is in, it gets
+  every message and decides. §12.2's first line stands, now for a member.
