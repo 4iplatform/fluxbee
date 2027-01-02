@@ -6210,7 +6210,7 @@ mod tests {
         }
         let turn = cases_turn_block(&store, zone(), now, &group).unwrap();
         let block = &turn.block;
-        assert_eq!(turn.whole, [here.clone()]);
+        assert_eq!(turn.whole, std::slice::from_ref(&here));
         assert!(!block.contains("Your other cases with"), "{block}");
         assert!(
             block.contains(&format!(
