@@ -2268,3 +2268,25 @@ canal por su nombre, sigamos"*: (a), as stage 6's last part.
 - **Left for the build's details:** the word for a place in the tool (`channel` there already means the medium);
   how the name is matched (the `#`, letter case, a private channel).
 - **Left for point 5:** writing first to a group DM, one that exists or a new one.
+
+**Point 5, what stays out of stage 6. Decided 2027-01-02.** Put as two lists: what was decided before and holds
+for channels and group DMs as it does for a DM, and five things proposed to stay out, with the two a person would
+notice named (a reaction as an answer, a group DM started by the ED). The operator: *"si, quedan afuera con los
+dos pendientes anotados, sigamos"*.
+
+- **Decided before, kept:** edited and deleted messages are not taken, the ED keeps what it read (§9 part 3,
+  detail 9); a channel the account was not invited to is out, and the ED does not join by itself (the app asks
+  for no permission to join); Slackbot's notices never reach the ED; a file in a thread is in, by §11's
+  mechanism.
+- **Out, 1: the ED writing first to a group DM,** one that exists or a new one. In a group DM the ED answers.
+  FINDINGS A-578.
+- **Out, 2: `@channel`, `@here` and a user group's mention do not name the ED.** Only its own account's mention
+  does (point 1); otherwise each of them would wake every ED of the channel, a model turn each.
+- **Out, 3: people's reactions.** The app holds `reactions:write` alone and asks for no reaction event; reading
+  them changes the app's definition, and every ED already connected would authorize again. FINDINGS A-577.
+- **Out, 4: a channel shared with another workspace (Slack Connect), the whole channel.** §12.2 left out "people
+  of another workspace"; the whole channel is out so that the ED never reads a thread with holes (ours seen,
+  theirs not). How the node knows a channel is shared is a detail of the build.
+- **Out, 5: what is no written conversation** (huddles, canvases, lists, reminders, scheduled messages, pins),
+  and the ED editing or deleting what it wrote, making channels or inviting people.
+- **What the node does with what is out:** it sets it aside and counts it in its status, as today.

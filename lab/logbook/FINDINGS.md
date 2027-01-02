@@ -26,9 +26,14 @@ no change required
 ### IO (the skeleton, io.email.imap, the blob store, and what the next channel IOs take)
 
 - The Slack IO's switch to a member, one app per workspace (docs/io/io-slack-v1.md §12.12, 2026-12-30):
-  stage 1, the edge's shared door, is live in 0.1.240 (2026-12-31) and gated on 8.x; stage 2 (Slack as a
-  member, checked live on one shared test app) is in setup with the operator; then the skeleton's part and
-  the node's switch (one release), an ED's authorization of the app, channels and threads (A-566).
+  stages 1 to 4 are live (the edge's shared door 0.1.240; the skeleton's part and the node as a member
+  0.1.241; two fixes 0.1.242, 2027-01-02) and gated on 8.x; stage 5, an ED's authorization of the app, is
+  Cloud's; stage 6 (channels, threads, group DMs, and the ED's first message to a channel, A-566) closes
+  the node's scope: its talk is open (§12.16; points 1 to 5 decided 2027-01-02), nothing of it built.
+- A-577 🔵 A person's reaction on a message never reaches the ED (an "ok" given as a thumbs-up leaves its
+  case waiting): the app holds no permission to read reactions; out of stage 6 (2027-01-02).
+- A-578 🔵 The ED does not write first to a group DM (one that exists or a new one): a group DM has no
+  name to call it by; out of stage 6 (2027-01-02).
 - A-570 🔵 How a channel's shared door gets asked: its three actions are outside SY.admin's catalog, and
   the operator does not see Archi as the path (2026-12-31); to talk with the skeleton's part.
 - A-563 🔵 No line in an IO node's log says that an answer went to its medium (the skeleton's outbound
@@ -1430,6 +1435,36 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-578 🔵 [io.chat.slack as a member, AI SDK, IO skeleton] pending, left out of stage 6 by the operator 2027-01-02 (from the talk on stage 6, point 5; read in the code and in the app's definition) — The ED does not write first to a group DM, one that exists or a new one
+
+- **What:** stage 6 lets the ED answer in a group DM its account is in (every message of it reaches the ED,
+  `docs/io/io-slack-v1.md` §12.16 point 2) and write first to a person (a DM) or to a channel by its name
+  (point 4, A-566). A group DM has neither: it has no name a person would say, and a new one is opened by a list
+  of people. The ED's write-first tool and the skeleton's open name one person or one place.
+- **Effect:** an ED that has to tell several people at once writes a DM to each, or posts in a channel; it
+  cannot start "a conversation with Ana and Pedro" by itself.
+- **What it would take:** a destination that is a list of people in `case_write` and in the skeleton's open
+  (general for every medium with group conversations), and in the Slack node `conversations.open` with the
+  users (the scope `mpim:write` is asked already: the app's definition holds it). The case's people and whom
+  it is told to (A-486's rule) with several people in one conversation.
+- **Decided:** out of stage 6. The operator (2027-01-02): *"si, quedan afuera con los dos pendientes anotados,
+  sigamos"*. Its own talk when it comes.
+
+### A-577 🔵 [io.chat.slack as a member, Slack's permissions, Cloud] pending, left out of stage 6 by the operator 2027-01-02 (from the talk on stage 6, point 5; read in the app's definition) — A person's reaction on a message never reaches the ED
+
+- **What:** people answer in Slack with a reaction (a thumbs-up for "yes", a check for "done"). The app asks for
+  the four `message.*` events on behalf of its members and holds `reactions:write` alone (the ED's own "eyes");
+  it has no `reactions:read` and no `reaction_added` event, so a reaction on a message of the ED's, or on any
+  other, is never sent to the door.
+- **Effect:** an ED that asked "do you confirm Monday?" and got a thumbs-up reads nothing: its case stays
+  waiting for an answer until the person writes one or an alarm of the case fires.
+- **What it would take:** the scope and the event added to the app's definition, which is Cloud's (stage 5), so
+  **every ED already connected authorizes the app again**; in the Slack node, the reaction taken as a message of
+  its conversation (which message it is on, who gave it, the emoji's name as a word); nothing of what a reaction
+  means is decided (the ED reads it as it reads a text).
+- **Decided:** out of stage 6, noted for the next time the app's permissions are touched for another reason.
+  The operator (2027-01-02): *"si, quedan afuera con los dos pendientes anotados, sigamos"*.
 
 ### A-576 🟢 LIVE 0.1.242 (2027-01-02) [io.chat.slack as a member] (found 2027-01-01 in 0.1.241's gate; read in the code) — A whole reading of the account's DMs leaves no trace in the status or the log
 
