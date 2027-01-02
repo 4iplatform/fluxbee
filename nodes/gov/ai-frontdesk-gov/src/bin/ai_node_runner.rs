@@ -7649,6 +7649,7 @@ mod tests {
             channel: Some("email".to_string()),
             takes_answer: true,
             sender_name: Some("Jane Secret".to_string()),
+            others_read: false,
         }
     }
 

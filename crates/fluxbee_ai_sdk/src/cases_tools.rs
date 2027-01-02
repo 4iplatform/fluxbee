@@ -1018,7 +1018,10 @@ fn persons_cases_heading(held_as: &[(&str, bool)]) -> String {
 /// (`CaseStore::sweep`). Then, whole and in this order:
 /// - on a task's due turn, its case;
 /// - the open cases of the turn's conversation;
-/// - the open cases of its person in other conversations;
+/// - the open cases of its person in other conversations, unless others read the turn's
+///   conversation (`CapabilityConversation::others_read`; docs/io/io-slack-v1.md §12.4, §12.17
+///   detail 11): in a group conversation those stay in the map, a line each, with the map's mark
+///   and its rule, and `case_tell` writes to their own conversation;
 ///
 /// up to `CASES_TURN_WHOLE` of the last two. Then, but on a task's due turn, the closed cases its
 /// message may go on with (`CaseStore::closed_of`), one line each, up to `CASES_CLOSED_SHOWN`. Then
@@ -1044,6 +1047,11 @@ pub fn cases_turn_block(
         .and_then(|conversation| conversation.person_ilk.as_deref())
         .map(str::trim)
         .filter(|ilk| !ilk.is_empty());
+    // A conversation others read shows whole its own cases alone.
+    let others_read = origin
+        .conversation
+        .as_ref()
+        .is_some_and(|conversation| conversation.others_read);
     let mut whole: Vec<(Shown, Case)> = Vec::new();
     let mut seen: Vec<CaseId> = Vec::new();
     if let Some(id) = &origin.due_case {
@@ -1070,7 +1078,7 @@ pub fn cases_turn_block(
         }
     }
     for id in &of_person {
-        if !seen.contains(id) {
+        if !others_read && !seen.contains(id) {
             seen.push(id.clone());
             candidates.push((Shown::Person, id.clone()));
         }
@@ -3788,6 +3796,7 @@ mod tests {
             ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
             takes_answer: true,
             sender_name: None,
+            others_read: false,
         }
     }
 
@@ -3854,6 +3863,7 @@ mod tests {
             ich: Some("ich:laura-chat".to_string()),
             takes_answer: true,
             sender_name: None,
+            others_read: false,
         }
     }
 
@@ -6190,6 +6200,30 @@ mod tests {
             )),
             "{block}"
         );
+
+        // The same turn in a conversation others read (docs/io/io-slack-v1.md §12.17, detail 11):
+        // its own cases alone are whole, and Pedro's other case is a line of the map, marked as
+        // the person writing's, under the map's rule.
+        let mut group = mail_origin();
+        if let Some(conversation) = group.conversation.as_mut() {
+            conversation.others_read = true;
+        }
+        let turn = cases_turn_block(&store, zone(), now, &group).unwrap();
+        let block = &turn.block;
+        assert_eq!(turn.whole, [here.clone()]);
+        assert!(!block.contains("Your other cases with"), "{block}");
+        assert!(
+            block.contains(&format!(
+                "\n\nYour other open cases (3, the soonest alarm first):\n{TOLD_TO_ITS_PEOPLE}\n"
+            )),
+            "{block}"
+        );
+        assert!(!block.contains(IN_NONE_OF_THEM), "{block}");
+        let line = block
+            .lines()
+            .find(|line| line.starts_with(&format!("- {elsewhere} · ")))
+            .expect("Pedro's other case is a line of the map");
+        assert!(line.ends_with(WITH_THE_PERSON_WRITING), "{line}");
 
         // On the due turn of the stock's alarm, in no conversation: its case first, whole.
         let due = TurnOrigin {
