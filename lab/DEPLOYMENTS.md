@@ -22,7 +22,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.242** | 2027-01-01 | `97e5407b` | motherbee + spokes; io.chat.slack and the AI SDK: a call Slack refuses for the token turns the connection at once (A-575), the status says when the DMs were last read whole (A-576), an answer's default output limit is 8,192 tokens (A-574) | ✅ live 00:10Z (2027-01-02 UTC). Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed, Cloud's door 200. The gate PASSED: a revoked token read `auth_failed` in 23 s (0.1.241: 899 s); `read_whole_ms_ago` in both Slack nodes; an answer of 6,964 output tokens came whole | `pre-0-1-242` (VMs 100–103) or 0.1.241 |
+| **0.1.243** | 2027-01-02 | `8dd9a268` | motherbee + spokes; the IO skeleton, the AI SDK, the AI node and io.chat.slack: the group DMs of an ED's Slack account are taken, one conversation each, and a message says who else reads its conversation (stage 6 of io.slack's switch, part 1) | ✅ live 03:14Z. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed, Cloud's door 200; both Slack nodes connected with their stores made anew (`group_dms` 0). The gate's steps that write in Slack: asked of the operator, not run yet | `pre-0-1-243` (VMs 100–103) or 0.1.242 |
+| **0.1.242** | 2027-01-01 | `97e5407b` | motherbee + spokes; io.chat.slack and the AI SDK: a call Slack refuses for the token turns the connection at once (A-575), the status says when the DMs were last read whole (A-576), an answer's default output limit is 8,192 tokens (A-574) | ✅ live 00:10Z (2027-01-02 UTC). Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed, Cloud's door 200. The gate PASSED: a revoked token read `auth_failed` in 23 s (0.1.241: 899 s); `read_whole_ms_ago` in both Slack nodes; an answer of 6,964 output tokens came whole | 0.1.241 (the snapshot `pre-0-1-242` was dropped at 0.1.243's install) |
 | **0.1.241** | 2026-12-31 | `88992ae5` | motherbee + spokes; the IO skeleton, SY.admin, SY.deploy and io.chat.slack: a channel's node asks for its shared door, and the Slack node is the ED as a member of the workspace (`chat-slack` 2), stages 3 and 4 of io.slack's switch | ✅ live 22:02Z. Standing EDs 9/9, smoke 24/24, five shared trees equal, files and page passed, Cloud's door 200; the old Slack connection (the bot's) read `auth_failed` as expected and was removed. The gate live with Slack PASSED (2027-01-01 00:45Z UTC): two EDs as members behind one door and one app; every step that writes in Slack passed; not seen live: an answer over 12,000 bytes in parts; found A-574, A-575, A-576 | `pre-0-1-241` (VMs 100–103) or 0.1.240 |
 | **0.1.240** | 2026-12-30 | `024cc531` | motherbee + spokes; SY.edge, SY.admin and the SDK: the shared door (edge spec §18), stage 1 of io.slack's switch to a member | ✅ live 01:48Z (2026-12-31 UTC). The door's gate 69/70 (the one failed was the gate's own expectation), Cloud's door 200 before and after. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed | `pre-0-1-240` (VMs 100–103) or 0.1.239 |
 | **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
@@ -250,6 +251,45 @@
 > This ledger starts at **0.1.20** (the first version formally recorded). The earlier
 > versions (0.1.0–0.1.19) were deployed without a ledger; the apt repo on fb-build keeps them
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
+
+---
+
+## 0.1.243 — the group DMs of an ED's Slack account (stage 6 of io.slack's switch, part 1)
+
+- **Date** 2027-01-02, 03:06:54Z to 03:14:10Z (00:06 to 00:14 ART). **Previous version**
+  0.1.242. **Build commit** `8dd9a268` (the working branch's head: a notes commit on the
+  last code commit, `2b4fd7bf`). CI green on each code commit and on the build commit
+  (three jobs, rust-tests 5.8 min; admin-catalog-guard not triggered).
+- **Scope** Motherbee and three spokes (docs/io/io-slack-v1.md §12.16, §12.17).
+  io.chat.slack: a group DM of the ED's account is taken as a DM with several people, one
+  conversation for the whole group, every message delivered whoever wrote it; the node's
+  store changed shape and each Slack node starts as a new one (it reads from its start less
+  two minutes); the status says `extensions.channel.group_dms`. The IO skeleton: a message
+  says who else reads its conversation (a count and up to ten names, never an address), and
+  a window's text starts once with who writes and who else is there. The AI SDK: in a
+  conversation others read, a turn shows whole only that conversation's cases; the writer's
+  other open cases go to the map. The AI node: the exchange's line (FINDINGS A-549) says
+  "another agent" also when identity says who writes is a Digital Executive, as another ED
+  writing through a medium is; no text added. Cloud's doc says 0.1.243's changes.
+- **Delivery** Build 13 min 11 s (02:52:40Z to 03:05:51Z; the AI SDK changed), publish 7 s
+  (it pruned 0.1.233). `ops deploy 0.1.243 --snapshot pre-0-1-243 --drop pre-0-1-242` took
+  436 s: snapshots 277.6 s, apt on the motherbee 53.4 s, SY.admin on the version 35.2 s,
+  spokes answering 9.3 s, the update call 19.2 s, hives on the target 29.2 s, health 7.6 s.
+  Installation update `upd-1798859594075` completed on the four hives (motherbee +4.6 s,
+  egress1 +22.8 s, ingress1 +27.4 s, worker1 +46.1 s). All four at 0.1.243, core ok, hash
+  `6b8d21fbd3d09872`.
+- **Regression checks** Standing EDs 9/9 (the two mails sent during the install each
+  answered once; a new mail answered in 20.3 s and 17.9 s), smoke 24/24 (`AI.smoke0243`),
+  IOs 6/6, the shared store `shared` with its five tree stamps equal on the motherbee and
+  worker1, the files mail with its PDF and Excel, the public page passed, Cloud's door 200.
+  The public root answered 404, Archi 401. Health counters zero since the deploy. No panic
+  in the timeline; its two errors are SY.deploy's known ones on `plain-ed` 6. Both gate
+  EDs' Slack nodes are connected on 0.1.243 with `conversations` 0 and `group_dms` 0: their
+  stores were made anew, as designed.
+- **The gate** Not run yet: every step that writes in Slack (opening the group DM of
+  "Slack Test" and the two EDs' accounts, each message in it) is asked of the operator
+  first (lab/logbook/2027-01-02.md).
+- **Rollback** `pre-0-1-243` on VMs 100 to 103, or 0.1.242 from the apt repo.
 
 ---
 
