@@ -31,6 +31,12 @@ pub const SKELETON_IO_NAMES: [&str; 7] = [
 /// Why an arrival is not taken while the node, or its instance, stops.
 pub(crate) const STOPPED: &str = "stopped";
 
+/// The most people a conversation's other readers are named by (`Others`).
+pub const OTHERS_NAMED_MAX: usize = 10;
+
+/// The longest name a message shows of one of them, in characters.
+const SHOWN_NAME_MAX_CHARS: usize = 80;
+
 /// Who wrote, in the channel's terms. Its address names who, never where: one person writing in two
 /// conversations of a channel has one address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +97,48 @@ impl Writer {
         });
         self
     }
+}
+
+/// Who else reads a conversation, besides who writes and the node's own person: a fact of the
+/// conversation its channel says with an arrival (docs/io/io-slack-v1.md §12.17, details 8 and 9).
+/// The skeleton writes it in the message (`meta.context.io.conversation.others`) and, once for a
+/// window, in the head of its text. Names as the medium shows them; never an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Others {
+    /// How many they are.
+    pub count: u32,
+    /// Up to `OTHERS_NAMED_MAX` of them, by the name the medium shows.
+    pub names: Vec<String>,
+}
+
+impl Others {
+    /// `count` other readers, named by `names` as far as the medium names them: each on one line,
+    /// the empty ones left, the first `OTHERS_NAMED_MAX` kept. They are never fewer than the ones
+    /// named. None when nobody else reads.
+    pub fn new(count: u32, names: &[String]) -> Option<Self> {
+        let names: Vec<String> = names
+            .iter()
+            .map(|name| one_line(name.as_str()))
+            .filter(|name| !name.is_empty())
+            .take(OTHERS_NAMED_MAX)
+            .collect();
+        let count = count.max(names.len() as u32);
+        (count > 0).then_some(Self { count, names })
+    }
+}
+
+/// A name as one line of a message's head: its spaces single, no bracket (the head's own marks),
+/// within `SHOWN_NAME_MAX_CHARS`.
+pub(crate) fn one_line(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words
+        .join(" ")
+        .chars()
+        .filter(|c| !matches!(c, '[' | ']'))
+        .take(SHOWN_NAME_MAX_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Where a message was written: one of the SDK's three kinds of thread.
@@ -181,6 +229,8 @@ pub struct Arrival {
     pub reply: Option<Reply>,
     /// The IO's own data, at the top of `meta.context.io` (stage 2 §3).
     pub data: Map<String, Value>,
+    /// Who else reads its conversation, when others do (`Others`).
+    pub others: Option<Others>,
 }
 
 impl Arrival {
@@ -194,7 +244,15 @@ impl Arrival {
             files: Vec::new(),
             reply: None,
             data: Map::new(),
+            others: None,
         }
+    }
+
+    /// Who else reads its conversation: how many, and the names the medium shows of them
+    /// (`Others::new`). With nobody else, nothing is said.
+    pub fn read_by(mut self, count: u32, names: &[String]) -> Self {
+        self.others = Others::new(count, names);
+        self
     }
 
     /// How to answer it: a kind and an address of the channel's.
@@ -414,6 +472,46 @@ pub struct Went {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// docs/io/io-slack-v1.md §12.17, detail 8: who else reads a conversation is a count and up to
+    /// ten names on one line each; nobody else is nothing said.
+    #[test]
+    fn who_else_reads_a_conversation_is_a_count_and_a_few_names() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let others = Others::new(2, &names(&[" Pedro  Gómez ", "", "Tania\nAcuerdo"])).unwrap();
+        assert_eq!(others.count, 2);
+        assert_eq!(others.names, ["Pedro Gómez", "Tania Acuerdo"]);
+        // Never fewer than the ones named; the first ten are named.
+        let many: Vec<String> = (1..=12).map(|n| format!("P{n}")).collect();
+        let others = Others::new(3, &many).unwrap();
+        assert_eq!(others.count, OTHERS_NAMED_MAX as u32);
+        assert_eq!(others.names.len(), OTHERS_NAMED_MAX);
+        let others = Others::new(214, &many).unwrap();
+        assert_eq!((others.count, others.names.len()), (214, OTHERS_NAMED_MAX));
+        assert_eq!(Others::new(0, &[]), None);
+        assert_eq!(Others::new(0, &names(&[" ", "[]"])), None);
+        // A name is one line, with no mark of the head's, within its length.
+        assert_eq!(one_line(" [Ana]\t Pérez\n"), "Ana Pérez");
+        assert_eq!(one_line(&"x".repeat(200)).chars().count(), 80);
+
+        let arrival = Arrival::new(
+            Writer::person("u-1"),
+            Conversation::channel("g-1"),
+            "m-1",
+            "hi",
+        );
+        assert!(arrival.others.is_none());
+        let arrival = arrival.read_by(1, &names(&["Pedro"]));
+        assert_eq!(
+            arrival.others.map(|others| others.names),
+            Some(names(&["Pedro"]))
+        );
+    }
 
     #[test]
     fn an_arrival_is_built_with_its_reply() {

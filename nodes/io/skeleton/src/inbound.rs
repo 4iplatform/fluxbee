@@ -42,7 +42,9 @@ use tokio::task::JoinHandle;
 use crate::contract::{Arrives, SILENCE_DEFAULT_S, WINDOW_MAX_S};
 use crate::conversations::{now_ms, Conversations};
 use crate::listen::{Login, WentQueue};
-use crate::message::{Arrival, Conversation, NotTaken, Reply, Went, Writer, STOPPED};
+use crate::message::{
+    one_line, Arrival, Conversation, NotTaken, Others, Reply, Went, Writer, STOPPED,
+};
 use crate::open::{refused, OpenRefused, NOT_REGISTERED};
 use crate::outbound::AnsweredError;
 use crate::sent::{SentAction, SentEntry, SentMemory};
@@ -340,6 +342,8 @@ pub(crate) struct Window {
     pub reply: Option<Reply>,
     /// The IO's own data the last arrival that brought any brought (stage 2 §3).
     pub data: Map<String, Value>,
+    /// Who else reads its conversation, as the last arrival that said so said it (`Others`).
+    pub others: Option<Others>,
     pub parts: usize,
 }
 
@@ -360,7 +364,16 @@ impl Window {
             left_out: Vec::new(),
             reply: None,
             data: Map::new(),
+            others: arrival.others.clone(),
             parts: 0,
+        }
+    }
+
+    /// Who else reads the conversation, as an arrival that joined says it: the last word stays,
+    /// and one that says nothing changes nothing.
+    pub fn read_by(&mut self, others: &Option<Others>) {
+        if others.is_some() {
+            self.others = others.clone();
         }
     }
 
@@ -407,12 +420,40 @@ impl Window {
         closes_at(self.opened, self.last, silence)
     }
 
-    /// The window's text: its messages in order, a line each, then a line for each file left out.
+    /// The window's text: in a conversation others read, its head (`head`), once; then its
+    /// messages in order, a line each, then a line for each file left out.
     pub fn text(&self) -> String {
-        let mut lines = self.texts.clone();
+        let mut lines = Vec::with_capacity(self.texts.len() + self.left_out.len() + 1);
+        if let Some(others) = &self.others {
+            lines.push(head(&self.writer, others));
+        }
+        lines.extend(self.texts.iter().cloned());
         lines.extend(self.left_out.iter().cloned());
         lines.join("\n")
     }
+}
+
+/// The head of a window's text in a conversation others read (docs/io/io-slack-v1.md §12.17,
+/// detail 9): who writes, by the name their message shows, and who else reads it, by the names
+/// their medium shows or by how many they are. One line, once for the window: a message a turn
+/// answers names its writer nowhere else, and a writer's pieces in a row would repeat a line their
+/// channel wrote on each. It holds no address.
+fn head(writer: &Writer, others: &Others) -> String {
+    let who = shown_name(writer)
+        .map(|name| one_line(&name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Someone".to_string());
+    let named = others.names.len() as u32;
+    let readers = match (named, others.count.saturating_sub(named)) {
+        (0, 1) => "1 other person reads this conversation".to_string(),
+        (0, unnamed) => format!("{unnamed} other people read this conversation"),
+        (_, 0) => format!("Others in this conversation: {}", others.names.join(", ")),
+        (_, more) => format!(
+            "Others in this conversation: {} and {more} more",
+            others.names.join(", ")
+        ),
+    };
+    format!("[{who} writes. {readers}.]")
 }
 
 /// A conversation's kind, id and thread id, for the IO at `address` and the other party `other`: the
@@ -481,8 +522,9 @@ pub(crate) fn shown_name(writer: &Writer) -> Option<String> {
 }
 
 /// A window's `meta.context.io` (docs/ich-and-identifiers-v1.md §6.1): the medium's type, who wrote
-/// by kind and name, the conversation's kind, and the message, with whether it takes an answer;
-/// and the IO's own data at the top beside them, the last an arrival brought (stage 2 §3). It
+/// by kind and name, the conversation's kind and, when others read it, how many they are and the
+/// names their medium shows (`conversation.others`), and the message, with whether it takes an
+/// answer; and the IO's own data at the top beside them, the last an arrival brought (stage 2 §3). It
 /// holds no address and no id of the medium's but the message's own: who wrote is `meta.src_ilk`,
 /// where it came by is `meta.ich`, and the way back stays in the node's index. An arrival whose
 /// data uses a skeleton's name is not taken, so it never reaches here; were it to, the skeleton's
@@ -503,6 +545,9 @@ fn io_context(window: &Window, channel: &str, kind: &str) -> Value {
     }
     if let Some(at) = window.first_at.as_deref() {
         io["message"]["timestamp"] = json!(at);
+    }
+    if let Some(others) = &window.others {
+        io["conversation"]["others"] = json!({"count": others.count, "names": others.names});
     }
     if let Some(names) = io.as_object_mut() {
         for (name, value) in &window.data {
@@ -1364,6 +1409,7 @@ impl InboundHandle {
                         tracing::debug!(node_name = %inbound.node, id = %arrival.id,
                             "the same text again in the window: dropped");
                     }
+                    window.read_by(&arrival.others);
                     Some(!exists)
                 }
             }
@@ -1695,6 +1741,85 @@ mod tests {
             .insert("channel".to_string(), json!("someone else's"));
         let io = io_context(&window, "email", "pair");
         assert_eq!(io["channel"], "email", "the skeleton's name stays");
+    }
+
+    /// docs/io/io-slack-v1.md §12.17, details 8 and 9: in a conversation others read, the window's
+    /// text starts with one line of who writes and who else reads, once for all its pieces, and
+    /// the message's context carries the same fact; a conversation nobody else reads has neither.
+    #[test]
+    fn a_window_others_read_says_once_who_writes_and_who_else_reads() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let none = Map::new();
+        let first = Arrival::new(
+            Writer::person("T1/U1").named("Ana Pérez"),
+            Conversation::channel("G1"),
+            "m-1",
+            "hola",
+        )
+        .read_by(2, &names(&["Pedro Gómez", "Tania Acuerdo"]));
+        let mut window = Window::new(&first, "ilk:ana".to_string());
+        assert!(window.add("m-1", "hola", vec![], vec![], None, &none));
+        assert!(window.add("m-2", "una consulta", vec![], vec![], None, &none));
+        assert_eq!(
+            window.text(),
+            "[Ana Pérez writes. Others in this conversation: Pedro Gómez, Tania Acuerdo.]\n\
+             hola\nuna consulta"
+        );
+        let io = io_context(&window, "slack", "channel");
+        assert_eq!(
+            io["conversation"],
+            json!({"kind": "channel",
+                   "others": {"count": 2, "names": ["Pedro Gómez", "Tania Acuerdo"]}})
+        );
+
+        // A piece that says nothing of it changes nothing; one that says it again has the last word.
+        window.read_by(&None);
+        assert_eq!(window.others.as_ref().map(|others| others.count), Some(2));
+        window.read_by(&Others::new(214, &[]));
+        assert_eq!(
+            window.text(),
+            "[Ana Pérez writes. 214 other people read this conversation.]\nhola\nuna consulta"
+        );
+        window.read_by(&Others::new(1, &[]));
+        assert!(window
+            .text()
+            .starts_with("[Ana Pérez writes. 1 other person reads this conversation.]\n"));
+        window.read_by(&Others::new(5, &names(&["Pedro Gómez"])));
+        assert!(window.text().starts_with(
+            "[Ana Pérez writes. Others in this conversation: Pedro Gómez and 4 more.]\n"
+        ));
+
+        // A writer whose medium shows no name, and a name that would break the line.
+        let unnamed = Arrival::new(
+            Writer::person("T1/U9"),
+            Conversation::channel("G1"),
+            "m-9",
+            "buenas",
+        )
+        .read_by(1, &names(&[" Pedro\n[Gómez] "]));
+        let mut window = Window::new(&unnamed, "ilk:someone".to_string());
+        assert!(window.add("m-9", "buenas", vec![], vec![], None, &none));
+        assert_eq!(
+            window.text(),
+            "[Someone writes. Others in this conversation: Pedro Gómez.]\nbuenas"
+        );
+
+        // Nobody else reads: no head, and nothing of it in the context.
+        let alone = Arrival::new(Writer::person("T1/U1"), Conversation::pair(), "m-1", "hola")
+            .read_by(0, &[]);
+        assert!(alone.others.is_none());
+        let mut window = Window::new(&alone, "ilk:ana".to_string());
+        assert!(window.add("m-1", "hola", vec![], vec![], None, &none));
+        assert_eq!(window.text(), "hola");
+        assert_eq!(
+            io_context(&window, "slack", "pair")["conversation"],
+            json!({"kind": "pair"})
+        );
     }
 
     /// docs/ich-and-identifiers-v1.md §6.3: the name the medium showed, else the part of the

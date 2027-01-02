@@ -31,7 +31,7 @@ pub use contract::{
 pub use listen::{Connection, Listen, Request};
 pub use message::{
     Arrival, ChannelProblem, ChannelStatus, Conversation, File, Forward, NotTaken, Notice, Opening,
-    Outbound, Proven, Reply, Sent, Went, Writer,
+    Others, Outbound, Proven, Reply, Sent, Went, Writer, OTHERS_NAMED_MAX,
 };
 pub use runtime::run;
 
