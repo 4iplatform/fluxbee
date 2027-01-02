@@ -2368,19 +2368,20 @@ The operator: *"si, arrancá el código de la parte 1 con los once detalles"*. R
 each other is measured, and a back and forth is reported as a finding, never mended with rules. Every step that
 writes in Slack is asked first. Three commits, a CI each: the skeleton, the AI SDK, the Slack node.
 
-**As built (2027-01-02, branch `coa/slack-group-dms`).** Four commits:
+**As built (2027-01-02, branch `coa/slack-group-dms`, on `daily_onworking_coa` since `b6f4e317`).** Four
+commits, named here by their ids on the working branch:
 
-- **The skeleton** (`606a11cf`, details 8 and 9): `Arrival::read_by(count, names)` and the type `Others` (up to
+- **The skeleton** (`d122803d`, details 8 and 9): `Arrival::read_by(count, names)` and the type `Others` (up to
   10 names on one line each, 80 characters, a count never under the names kept); a window keeps the last its
   arrivals said; `Window::text()` starts with the head when others read, `[<writer> writes. Others in this
   conversation: <names>.]`, with "and N more" past the names and "N other people read this conversation" with
   no name; the message carries `conversation.others` (`count`, `names`). A conversation nobody else reads says
   nothing: mail and a DM are as before.
-- **The AI SDK** (`f14744c0`, and `b71d8fd7` for a Clippy line of its test; detail 11):
+- **The AI SDK** (`44fa07d9`, and `338b3d92` for a Clippy line of its test; detail 11):
   `CapabilityConversation::others_read`, read from `conversation.others`, so a task's due turn reads it too;
   `cases_turn_block` then shows whole that conversation's cases alone, and the writer's other open cases are
   lines of the map, marked as the person writing's.
-- **The Slack node** (`aaf5cd15`, details 1 to 7): an event of `channel_type` `mpim` is a piece that says it is
+- **The Slack node** (`aac256f2`, details 1 to 7): an event of `channel_type` `mpim` is a piece that says it is
   a group DM's; whose it is by `conversations.info`, as a DM; the arrival is of the conversation kind
   `channel`, its id the group DM, answered by the kind `dm`; who else reads it from `conversations.members`
   (kept an hour in memory) and `users.info`, the writer and the node's own account left out, a deactivated
