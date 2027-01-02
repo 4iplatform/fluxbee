@@ -2367,3 +2367,44 @@ The operator: *"si, arrancá el código de la parte 1 con los once detalles"*. R
 **The gate, live:** a group DM of "Slack Test" and the two EDs; how many turns each ED spends when they read
 each other is measured, and a back and forth is reported as a finding, never mended with rules. Every step that
 writes in Slack is asked first. Three commits, a CI each: the skeleton, the AI SDK, the Slack node.
+
+**As built (2027-01-02, branch `coa/slack-group-dms`).** Four commits:
+
+- **The skeleton** (`606a11cf`, details 8 and 9): `Arrival::read_by(count, names)` and the type `Others` (up to
+  10 names on one line each, 80 characters, a count never under the names kept); a window keeps the last its
+  arrivals said; `Window::text()` starts with the head when others read, `[<writer> writes. Others in this
+  conversation: <names>.]`, with "and N more" past the names and "N other people read this conversation" with
+  no name; the message carries `conversation.others` (`count`, `names`). A conversation nobody else reads says
+  nothing: mail and a DM are as before.
+- **The AI SDK** (`f14744c0`, and `b71d8fd7` for a Clippy line of its test; detail 11):
+  `CapabilityConversation::others_read`, read from `conversation.others`, so a task's due turn reads it too;
+  `cases_turn_block` then shows whole that conversation's cases alone, and the writer's other open cases are
+  lines of the map, marked as the person writing's.
+- **The Slack node** (`aaf5cd15`, details 1 to 7): an event of `channel_type` `mpim` is a piece that says it is
+  a group DM's; whose it is by `conversations.info`, as a DM; the arrival is of the conversation kind
+  `channel`, its id the group DM, answered by the kind `dm`; who else reads it from `conversations.members`
+  (kept an hour in memory) and `users.info`, the writer and the node's own account left out, a deactivated
+  account not counted; the readings list `types=im,mpim`; `slack.db` is of shape 3 (`dms.is_group`; a group DM
+  has no writer of its own, and the word of a window of one names the group DM by its conversation); the status
+  gains `group_dms`, and `conversations` counts DMs and group DMs.
+
+Choices of the build inside the details, each reported to the operator: `conversations` stays the count of every
+conversation kept, `group_dms` the group DMs among them; who is in a group DM is asked of Slack once an hour at
+most; a group DM's message waits while Slack cannot be asked who is in it, and is left alone when Slack answers
+and does not say (as a message whose writer Slack does not say).
+
+Read live before the build (read-only, the three test accounts): `users.conversations` with `types=im,mpim`
+answers with the permissions the app holds; the test workspace holds no group DM yet, so a group DM's entry
+(`is_mpim`) and `conversations.members` are checked by the gate.
+
+**Detail 10 was NOT built: its mechanism as put does nothing (found in the code while building).** The line an
+ED reads (A-549, `exchange_prompt_block` in the AI node) says "another agent" between EDs inside Fluxbee, or
+when a recent turn's writer kind is `agent`. That kind is SY.cognition's, which takes it from identity's facts
+(`fluxbee_sdk::message_writer::IlkFacts::kind()`): an ILK of type `human` is a `person`, and a Digital
+Executive's ILK is a `human` marked `virtual`. So an ED that writes through a medium (Slack, mail) reads as a
+person there, and the skeleton's `sender.kind` feeds nothing of that line (the AI side reads it for a journal
+hint alone). Two more facts: the line shows only with a pace fact (from the ED's fifth answer in a run), and
+the AI node already tells an ED in identity's directory for its structure (`org_chart.rs`: `is_ed:
+ilk.is_virtual`). Where the OK'd behaviour belongs, if built: the AI node's own line, asking identity's
+directory whether who writes now is a Digital Executive. Put to the operator before any code: it is the ED's
+side (A-557's area), and not the mechanism that was OK'd.
