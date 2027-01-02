@@ -454,6 +454,7 @@ mod tests {
             channel: Some("email".to_string()),
             takes_answer: true,
             sender_name: None,
+            others_read: false,
         }
     }
 

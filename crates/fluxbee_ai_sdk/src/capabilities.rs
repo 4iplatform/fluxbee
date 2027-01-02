@@ -253,6 +253,13 @@ pub struct CapabilityConversation {
     /// copied on.
     #[serde(default)]
     pub takes_answer: bool,
+    /// Whether others read the conversation besides its person and the ED, as its IO node wrote of
+    /// the message it came with (`meta.context.io.conversation.others`; docs/io/io-slack-v1.md
+    /// §12.17, detail 8): a group conversation. A turn in it shows whole that conversation's cases
+    /// alone (`cases_turn_block`); a case and a task keep it with their conversation, so the turn
+    /// a task is due in reads the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub others_read: bool,
     /// The name the medium shows for the person, which a door's `registration_request` may carry:
     /// the frontdesk offers it to the person it registers (docs/registration-by-capability-v1.md
     /// §6, detail 8). Never an address. A turn's conversation has none (`of_turn`), so no case and
@@ -274,8 +281,8 @@ impl CapabilityConversation {
     /// (`screen_registration_result`), the conversation it carries; on any other message, the
     /// message's own: its thread (`meta.thread_id`), its sender (`meta.src_ilk`), the
     /// node it came through (`routing.src_l2_name`, as the router stamped it), the ICH it came by
-    /// (`meta.ich`) and, from `meta.context.io`, its `channel` and whether its message takes an
-    /// answer, as the IO wrote them. A
+    /// (`meta.ich`) and, from `meta.context.io`, its `channel`, whether its message takes an
+    /// answer and whether others read the conversation, as the IO wrote them. A
     /// message between EDs (docs/digital-executive-v1-layer-3.md, step 3) is in a conversation of
     /// the channel `internal`, with the other ED's conscious as its node. None without a thread or
     /// a node.
@@ -303,6 +310,9 @@ impl CapabilityConversation {
                 .and_then(|io| io.pointer("/message/takes_answer"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            others_read: io
+                .and_then(|io| io.pointer("/conversation/others"))
+                .is_some_and(Value::is_object),
             sender_name: None,
         })
     }
@@ -1851,6 +1861,7 @@ mod tests {
             channel: Some("whatsapp".to_string()),
             takes_answer: true,
             sender_name: None,
+            others_read: false,
         }
     }
 
@@ -1891,6 +1902,21 @@ mod tests {
             CapabilityConversation::of_turn(&person_message()),
             Some(conversation())
         );
+        // A conversation others read, as its IO wrote of it (docs/io/io-slack-v1.md §12.17): the
+        // conversation keeps the fact, on the wire only when it is so, and one kept before reads
+        // as read by nobody else.
+        let mut group = person_message();
+        if let Some(context) = group.meta.context.as_mut() {
+            context["io"]["conversation"] =
+                json!({"kind": "channel", "others": {"count": 2, "names": ["Pedro", "Tania"]}});
+        }
+        let group = CapabilityConversation::of_turn(&group).expect("a conversation");
+        assert!(group.others_read);
+        assert_eq!(serde_json::to_value(&group).unwrap()["others_read"], true);
+        let kept = serde_json::to_value(conversation()).unwrap();
+        assert!(kept.get("others_read").is_none(), "{kept}");
+        let read: CapabilityConversation = serde_json::from_value(kept).unwrap();
+        assert!(!read.others_read);
         // Without the IO's context or a person: null on the wire, as the contract says.
         let mut bare = person_message();
         bare.meta.context = None;

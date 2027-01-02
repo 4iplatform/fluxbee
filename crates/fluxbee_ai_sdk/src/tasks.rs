@@ -388,6 +388,7 @@ mod tests {
             ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
             takes_answer: true,
             sender_name: None,
+            others_read: false,
         }
     }
 

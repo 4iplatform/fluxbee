@@ -355,6 +355,12 @@ Juan and tells him in A (`case_tell`). Before this, nothing said so.
   - then, the open cases of the person writing (by their ILK) in other conversations. A case kept under an
     ILK that identity merged into theirs is theirs too, and its heading says that the name it keeps is this
     same person's (docs/ich-and-identifiers-v1.md §11.2).
+    **Not in a conversation others read** (a Slack group DM; [io-slack-v1](io/io-slack-v1.md) §12.4 and
+    §12.17, detail 11; since 0.1.243): there only that conversation's cases are whole, and the person's cases
+    of other conversations are lines of the map below, marked `with the person writing`. The fact is the
+    conversation's, as its IO wrote it (`meta.context.io.conversation.others`), and a case and a task keep it
+    with their conversation, so the turn a task is due in reads the same. `case_tell` writes to such a case's
+    own conversation.
 - **Your open cases:** all the others, one line each: the id, what it is about, whom it is for, and
   its next alarm.
   - Soonest alarm first, up to 10, and how many more.
