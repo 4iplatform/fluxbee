@@ -3693,6 +3693,15 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.242** (2027-01-02, 00:17Z to 00:22Z). In the same test tenant. A Slack connection whose
+account revoked its authorization read `auth_failed` 23 s after the revocation, at the IO's
+first call to Slack after it, with the same `detail` as before; a valid token put on the key
+(`put_token` 1.1 s) healed it in 1.9 s. Both Slack connections' status showed
+`extensions.channel.read_whole_ms_ago`: null right after a start, a number once the reading at
+the start ended (29 s to 47 s after the login). An ED asked by mail for a text of 15,670
+characters back whole answered 36 s later with all of it: `get_usage` shows that call with 6,964
+output tokens and `outcome` `ok` (up to 0.1.241 it was cut at 4,096 and the turn failed).
+
 **0.1.241** (2026-12-31 22:02Z to 2027-01-01 00:45Z). In a test tenant, two EDs as members of a
 test Slack workspace, behind one door and one Slack app. Each connection opened the channel's door
 by itself (2.4 s after its IO registered) and `cd_get` showed its address (0.8 s), the same for

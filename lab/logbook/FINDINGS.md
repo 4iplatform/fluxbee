@@ -1431,7 +1431,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-576 🔵 [io.chat.slack as a member] pending, small, with A-575 (found 2027-01-01 in 0.1.241's gate; read in the code) — A whole reading of the account's DMs leaves no trace in the status or the log
+### A-576 🟢 LIVE 0.1.242 (2027-01-02) [io.chat.slack as a member] (found 2027-01-01 in 0.1.241's gate; read in the code) — A whole reading of the account's DMs leaves no trace in the status or the log
 
 - **What:** the gate could tell that a node's hourly reading ran only by reading `whole_until` in the node's
   own store on the hive (a copy of `slack.db`). The status has no field for it and a reading that ends well
@@ -1440,8 +1440,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   operator or Cloud cannot see that it runs, nor when it last did.
 - **Fix, small:** the status says how long ago the account's DMs were last read whole, beside
   `checked_ms_ago`; no log line for each reading.
+- **Fixed in 0.1.242, checked live (2027-01-02 00:17Z):** `extensions.channel.read_whole_ms_ago`, null until the
+  process's first whole reading. Both Slack nodes show it after the install (their reading at the start ended
+  29 s and 47 s after the login); after a new start it read null, then a number 33 s after the node connected.
+  The key's name is mine, by `checked_ms_ago`'s pattern, said to the operator before the install.
 
-### A-575 🔵 [io.chat.slack as a member] pending, small, for the next release of the Slack node (found 2027-01-01 in 0.1.241's gate; read in the code) — A Slack call refused for the member's token does not change the connection: only the 15-minute login check does
+### A-575 🟢 LIVE 0.1.242 (2027-01-02) [io.chat.slack as a member] (found 2027-01-01 in 0.1.241's gate; read in the code) — A Slack call refused for the member's token does not change the connection: only the 15-minute login check does
 
 - **What:** the gate loaded a valid member token, the node logged in (00:28:38Z) and the account revoked the
   token 8 s later. The node's reading at its start (00:29:16Z) was refused by Slack (`token_revoked`) and the
@@ -1457,8 +1461,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   mark once a new token is loaded.
 - **Fix, small, not designed in detail:** a refused token seen by the DM's tasks asks the login's loop to check
   now (one `auth.test`), so the verdict and its words stay in one place.
+- **Fixed in 0.1.242, checked live (2027-01-02 00:18Z):** the Web API client tells any call refused for the token
+  (`Web::token_refused`, `web.rs`), and the listen loop asks `auth.test` then (`app.rs`); a call refused for a
+  permission while the login passes leaves the connection as it is. Live, on a spare token revoked right after
+  the node's login: `auth_failed` 23 s after the revocation (0.1.241: 899 s), at the node's first refused call,
+  with the periodic check's words; the good token back healed it in 1.9 s.
 
-### A-574 🔵 [ai.generic, the native ED's package] the cap decided 2027-01-01 and coded for 0.1.242; its second half pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
+### A-574 🔵 [ai.generic, the native ED's package] the cap LIVE 0.1.242 (2027-01-02): 8,192 tokens; its second half pending, to talk (found 2027-01-01 in 0.1.241's gate live with Slack; read in the code) — An ED asked for a text longer than its output cap fails the turn, and its person reads the failure notice alone
 
 - **What:** a person asked an ED, by Slack, to give back a text of 14,600 characters whole. The ED's turn ended
   22 s later with `provider_output_truncated` ("The AI's answer hit its token limit and was cut. Raise
@@ -1482,6 +1491,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   Coded on `coa/slack-refused-reading`: `ANTHROPIC_DEFAULT_MAX_TOKENS` 4096 → 8192; the SDK's README, the AI
   nodes' runbook and Cloud's contract say it. Who takes it: an ED's node, the frontdesk's, SY.admin's two model
   calls; Archi (32,000) and SY.cognition set their own. No test asserted the old number.
+- **The cap, checked live (2027-01-02 00:20Z):** a lab contact mailed the standing ED a numbered text of 15,670
+  characters asking for it back whole: the answer came 36 s later with its 70 lines, and the call's usage record
+  says 6,964 output tokens, `ok`. That text, dense in numbers, took 2.25 characters a token (prose took about
+  3.4): the cap holds about 18,000 characters of such a text, about 28,000 of prose.
 - **Still to talk, not designed:** whether a cut answer goes back to the model once. It was left out of 0.1.242
   on purpose: it is about how an ED works, a talk of its own.
 

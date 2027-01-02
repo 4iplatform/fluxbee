@@ -2166,6 +2166,11 @@ app. The record is in `lab/logbook/2026-12-31.md` and `lab/logbook/2027-01-01.md
 - **As built against what was agreed:** in 0.1.241 a call Slack refuses for the token did not turn the
   connection to `auth_failed`; the 15-minute check alone did (A-575). From 0.1.242 a refused call has the node
   ask `auth.test` at once, and its verdict is the connection's.
+- **0.1.242, checked live (2027-01-02 00:17Z to 00:19Z):** a spare token of the account, revoked right after
+  the node's login with it, read `auth_failed` 23 s after the revocation (899 s in 0.1.241), at the node's first
+  refused call (its reading at the start, 20 s after the login), with the periodic check's words; the good token
+  back healed it in 1.9 s. `read_whole_ms_ago` is null after a start and a number once the reading at the start
+  ended (29 s to 47 s after the login, on the two nodes).
 - **The lab's lesson:** two test apps had one name, and the accounts authorized one while the operator set up
   the other. An authorization is checked by the `app_id` of Slack's answer, and the app's pages are named by
   their App ID before any hand step is asked.

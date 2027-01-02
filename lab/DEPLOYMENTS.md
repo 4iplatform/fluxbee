@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.242** | 2027-01-01 | `97e5407b` | motherbee + spokes; io.chat.slack and the AI SDK: a call Slack refuses for the token turns the connection at once (A-575), the status says when the DMs were last read whole (A-576), an answer's default output limit is 8,192 tokens (A-574) | ✅ live 00:10Z (2027-01-02 UTC). Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed, Cloud's door 200. The gate PASSED: a revoked token read `auth_failed` in 23 s (0.1.241: 899 s); `read_whole_ms_ago` in both Slack nodes; an answer of 6,964 output tokens came whole | `pre-0-1-242` (VMs 100–103) or 0.1.241 |
 | **0.1.241** | 2026-12-31 | `88992ae5` | motherbee + spokes; the IO skeleton, SY.admin, SY.deploy and io.chat.slack: a channel's node asks for its shared door, and the Slack node is the ED as a member of the workspace (`chat-slack` 2), stages 3 and 4 of io.slack's switch | ✅ live 22:02Z. Standing EDs 9/9, smoke 24/24, five shared trees equal, files and page passed, Cloud's door 200; the old Slack connection (the bot's) read `auth_failed` as expected and was removed. The gate live with Slack PASSED (2027-01-01 00:45Z UTC): two EDs as members behind one door and one app; every step that writes in Slack passed; not seen live: an answer over 12,000 bytes in parts; found A-574, A-575, A-576 | `pre-0-1-241` (VMs 100–103) or 0.1.240 |
 | **0.1.240** | 2026-12-30 | `024cc531` | motherbee + spokes; SY.edge, SY.admin and the SDK: the shared door (edge spec §18), stage 1 of io.slack's switch to a member | ✅ live 01:48Z (2026-12-31 UTC). The door's gate 69/70 (the one failed was the gate's own expectation), Cloud's door 200 before and after. Standing EDs 9/9, smoke 24/24, IOs 6/6, five shared trees equal, files and page passed | `pre-0-1-240` (VMs 100–103) or 0.1.239 |
 | **0.1.239** | 2026-12-30 | `4935649e` | motherbee + spokes, filter the node inventory by tenant before systemd and router checks | ✅ live 21:46Z. Same 19 nodes, median 1,461.1 ms from 3,045.2 ms. Cloud read checks passed. All five NFS trees matched, smoke 24/24, standing EDs 9/9, IOs 6/6, files and page passed | `pre-0-1-239` (VMs 100–103) or 0.1.238 |
@@ -251,6 +252,52 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.242 — a refused Slack call turns the connection; the whole reading in the status; the output limit at 8,192
+
+- **Date** 2027-01-02, 00:03:03Z to 00:10:33Z (2027-01-01, 21:03 to 21:10 ART).
+  **Previous version** 0.1.241. **Build commit** `97e5407b`. The branch
+  `coa/slack-refused-reading` (two code commits and one of docs) rebased unchanged onto the
+  notes' head; CI green on the Slack fixes' commit and again on the build commit (three
+  jobs, rust-tests 5.9 min; admin-catalog-guard not triggered).
+- **Scope** Motherbee and three spokes. io.chat.slack: a call Slack refuses for the member's
+  token (a reading, an answer, a reaction) has the node ask `auth.test` at once, and that
+  verdict is the connection's, where the 15-minute check alone gave it (A-575); the status
+  says `extensions.channel.read_whole_ms_ago`, how long ago the account's DMs were last read
+  whole (A-576). The AI SDK: the default output limit sent to Anthropic is 8,192 tokens,
+  where it was 4,096 (A-574, the operator's decision of 2027-01-01 23:33Z): every node that
+  sets none takes it (an ED's, the frontdesk's, SY.admin's two model calls). Cloud's doc,
+  the Slack doc, the SDK's README and the AI nodes' runbook say them.
+- **Delivery** Build 12 min 51 s (2027-01-01 23:48:53Z to 00:01:44Z; the AI SDK changed),
+  publish 8 s (it pruned 0.1.232). `ops deploy 0.1.242 --snapshot pre-0-1-242 --drop
+  pre-0-1-241` took 450 s: snapshots 281.4 s, apt on the motherbee 63.0 s, SY.admin on the
+  version 32.6 s, spokes answering 8.1 s, the update call 26.5 s, hives on the target
+  25.8 s, health 4.7 s. Installation update `upd-1798848571542` completed on the four hives
+  (motherbee +4.2 s, egress1 +18.1 s, ingress1 +33.4 s, worker1 +51.1 s). All four at
+  0.1.242, core ok, hash `35bad0a9c0668058`.
+- **Regression checks** Standing EDs 9/9 (the two mails sent during the install each
+  answered once; a new mail answered in 17.7 s and 14.9 s), smoke 24/24 (`AI.smoke0242`),
+  IOs 6/6, the shared store `shared` with its five tree stamps equal on the motherbee and
+  worker1, the files mail with its PDF and Excel, public page 5/5, Cloud's door 200. The
+  public root answered 404, Archi 401. Health counters zero since the deploy. No panic in
+  the timeline; its two errors are SY.deploy's known ones on `plain-ed` 6.
+- **The gate** PASSED, 00:17Z to 00:22Z (lab/logbook/2027-01-02.md).
+  - **A refused call (A-575):** on Tania Acuerdo's Slack connection, a spare token of her
+    account was loaded, the node logged in with it, and the account revoked it. The node said
+    `auth_failed` 23 s after the revocation (0.1.241: 899 s), at its first refused call (its
+    reading at the start, 20 s after the login), with the same words as the periodic check.
+    The good token back healed it in 1.9 s.
+  - **The whole reading (A-576):** both Slack nodes' status has `read_whole_ms_ago`; it is
+    null after a start and a number once the reading at the start ended (29 s to 47 s after
+    the login).
+  - **The output limit (A-574):** a lab contact mailed the standing ED a numbered text of
+    15,670 characters and asked for it back whole. The answer came 36 s later with the 70
+    lines; the call wrote 6,964 output tokens, outcome `ok`. On 0.1.241 the same kind of
+    request was cut at 4,096 and the turn failed.
+  - **Not seen live:** a Slack answer over 12,000 bytes in parts; the ten-minute re-read.
+- **Rollback** `pre-0-1-242` on VMs 100 through 103 (0.1.241), or the previous package via
+  `apt install fluxbee=0.1.241` on the motherbee and the installation update. The snapshots
+  replaced `pre-0-1-241` and exclude shared storage. Nothing stored changed shape.
 
 ## 0.1.241 — a channel's node asks for its door; the Slack node as a member
 
