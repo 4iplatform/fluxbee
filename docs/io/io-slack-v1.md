@@ -2220,3 +2220,25 @@ a mention, which in the example is nothing. The operator: *"si, en un DM de grup
   so the turn shows whole that conversation's cases alone (§12.4).
 - Never tried live: a group DM needs three accounts, and the test workspace has them now.
 
+**Point 3, what the ED reads of what came before at a first mention. Decided 2027-01-02.** Two cases, put
+together. In a thread that was already going, §2 item 7 decided that the node gives what came before and left the
+limit to the build: put as the thread's first message and the last 20 before the mention (20 is cognition's
+window and a pass's, `COGNITION_RECENT_TURNS`, `PASS_TURNS_MAX`). At a channel's top level, not talked before,
+with an example (two lines of two people on an order and a date, then a third that names the ED and says neither):
+(a) the last 10 top-level messages of the channel before the mention go with it; (b) nothing goes, and the ED has
+to ask. The operator: *"tenemos que pasarla la info (a)"*. My reading, mine: (a) for the top level, and the
+thread's limit as put, which they did not object to.
+
+- **A first mention in a thread already going:** the thread's first message and its last 20 before the mention,
+  each with who wrote it and when; when there were more, a line says how many were left out.
+- **A mention at a channel's top level:** the last 10 top-level messages of the channel before it, each with who
+  wrote it and when. The mention opens the ED's thread at that message, as §2 item 7 says.
+- **Where it goes:** in the head of the message the ED reads, once, at that first turn; what is written in the
+  thread after it arrives message by message. The skeleton has no head of a message yet (read 2027-01-02): it is
+  this stage's work, the one item 9 already listed for "who reads this conversation".
+- **Cost:** one reading of Slack for each first mention (`conversations.replies` or `conversations.history`),
+  against the app's allowance in its workspace, shared by its EDs (over 50 a minute for an app that lives where
+  it was made, §3).
+- **Not a decision of the talk, brought with the build's details:** how often the node reads the ED's threads
+  again for what the door did not bring.
+
