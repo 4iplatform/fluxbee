@@ -157,15 +157,17 @@ const SLACKS_OWN: &[&str] = &[
     "rate_limited",
 ];
 
-/// One of the account's DMs, as `users.conversations` lists it.
+/// One of the account's DMs or group DMs, as `users.conversations` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dm {
-    /// The DM, as Slack names it.
+    /// The DM or the group DM, as Slack names it.
     pub channel: String,
-    /// The other side's user.
+    /// The other side's user. Empty for a group DM, which has several.
     pub user: String,
     /// The other side's account is deactivated.
     pub closed: bool,
+    /// A group DM: a DM of several people (docs/io/io-slack-v1.md §12.17).
+    pub group: bool,
 }
 
 /// A page of a list, and the cursor of its next page when there is one.
@@ -272,9 +274,9 @@ impl Web {
         its(self.call("conversations.info", token, &form).await)
     }
 
-    /// A page of the account's DMs (`users.conversations`, `types=im`).
+    /// A page of the account's DMs and group DMs (`users.conversations`, `types=im,mpim`).
     pub async fn dms(&self, token: &str, cursor: Option<&str>) -> Result<Page<Dm>, Trouble> {
-        let mut form = vec![("types", "im"), ("limit", PAGE)];
+        let mut form = vec![("types", "im,mpim"), ("limit", PAGE)];
         if let Some(cursor) = cursor {
             form.push(("cursor", cursor));
         }
@@ -284,6 +286,14 @@ impl Web {
             .map(|channels| channels.iter().filter_map(dm).collect())
             .unwrap_or_default();
         Ok((dms, next_cursor(&answer)))
+    }
+
+    /// The users in a group DM of the account's (`conversations.members`), the account among
+    /// them. One page: Slack lets a group DM hold nine people.
+    pub async fn members(&self, token: &str, channel: &str) -> Result<Vec<String>, Trouble> {
+        let form = [("channel", channel), ("limit", PAGE)];
+        let answer = self.call("conversations.members", token, &form).await?;
+        Ok(members(&answer))
     }
 
     /// A page of what a DM holds after `oldest`, the newest first (`conversations.history`; the
@@ -596,7 +606,8 @@ fn next_cursor(answer: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// One of `users.conversations`'s DMs, read.
+/// One of `users.conversations`'s DMs or group DMs, read. A DM names its other side; a group DM
+/// is marked as one (`is_mpim`) and names nobody. None for what is neither.
 fn dm(channel: &Value) -> Option<Dm> {
     let text = |name: &str| {
         channel[name]
@@ -605,11 +616,29 @@ fn dm(channel: &Value) -> Option<Dm> {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
+    let group = channel["is_mpim"].as_bool() == Some(true);
     Some(Dm {
         channel: text("id")?,
-        user: text("user")?,
+        user: if group { String::new() } else { text("user")? },
         closed: channel["is_user_deleted"].as_bool() == Some(true),
+        group,
     })
+}
+
+/// `conversations.members`'s answer, read: the users it names.
+fn members(answer: &Value) -> Vec<String> {
+    answer["members"]
+        .as_array()
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|user| !user.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `conversations.info`'s answer, read: the account is in the conversation, or it is not.
@@ -757,6 +786,7 @@ mod tests {
                 {"id": "D1", "user": "U1", "is_im": true},
                 {"id": "D2", "user": "U2", "is_user_deleted": true},
                 {"id": "D3"},
+                {"id": "G1", "is_mpim": true, "is_im": false, "name": "mpdm-ana--pedro--laura-1"},
             ],
             "response_metadata": {"next_cursor": "abc="}});
         let dms: Vec<Dm> = answer["channels"]
@@ -771,15 +801,30 @@ mod tests {
                 Dm {
                     channel: "D1".to_string(),
                     user: "U1".to_string(),
-                    closed: false
+                    closed: false,
+                    group: false
                 },
                 Dm {
                     channel: "D2".to_string(),
                     user: "U2".to_string(),
-                    closed: true
+                    closed: true,
+                    group: false
+                },
+                // A group DM names nobody: it is one by Slack's mark.
+                Dm {
+                    channel: "G1".to_string(),
+                    user: String::new(),
+                    closed: false,
+                    group: true
                 },
             ]
         );
+        // The users of a group DM, as Slack names them; an answer with none names nobody.
+        assert_eq!(
+            members(&json!({"ok": true, "members": ["U1", " U2 ", "", 7, "U0BOT"]})),
+            ["U1", "U2", "U0BOT"]
+        );
+        assert!(members(&json!({"ok": true})).is_empty());
         assert_eq!(next_cursor(&answer), Some("abc=".to_string()));
         assert_eq!(
             next_cursor(&json!({"response_metadata": {"next_cursor": ""}})),

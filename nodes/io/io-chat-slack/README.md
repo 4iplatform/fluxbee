@@ -9,8 +9,10 @@ design is [docs/io/io-slack-v1.md](../../../docs/io/io-slack-v1.md) (the switch 
 **Stage 4 of the switch** (io-slack-v1 §12.14): one Slack app serves a workspace, each ED of it is
 a member whose own Slack account authorized the app, and one node runs for each ED. The node takes
 the messages of the DMs of its account and writes the ED's answers there; the ED may write first
-in a DM (io-slack-v1 §10). Channels, group DMs, threads, edits and deletions come with stage 6:
-until then every such event is set aside and counted, and **the node is not complete**.
+in a DM (io-slack-v1 §10). **Stage 6, part 1** (io-slack-v1 §12.16, §12.17): the group DMs its
+account is in are taken too. Channels and threads come with stage 6's next parts: until then every
+such event is set aside and counted, and **the node is not complete**. An edit or a deletion is
+never taken (§12.16, point 5).
 
 ## Its contract
 
@@ -58,7 +60,9 @@ address: the node learns it once logged in.
    took a message of it or opened it). One it never met is asked of Slack once with its own token
    (`conversations.info`, which answers `channel_not_found` for a DM of two other members).
    Another account's is noted in `slack.db`, and what the door brings of it is dropped from then
-   on with no call and no log line, counted (`events_of_other_accounts`).
+   on with no call and no log line, counted (`events_of_other_accounts`). A group DM is told the
+   same way: each node of an ED that is in it takes it, and every other node notes it as not its
+   own.
 5. **A token that stops working** says nothing by the door (an authorization revoked, an account
    deactivated), so `auth.test` runs again every 15 minutes, and at once when Slack refuses the
    token in any other call of the node's (a reading, a send, a reaction): `token_revoked` or
@@ -145,6 +149,30 @@ address: the node learns it once logged in.
     reason in words. When the first parts of a long text went and the share fails, the ED is told
     how many parts went and that no file did.
 
+## A group DM
+
+A DM of several people goes the way a DM goes (io-slack-v1 §12.17), with these differences:
+
+- **Every message of it reaches the ED,** whoever of the group wrote it, and nobody has to name the
+  ED. Each writer goes by the writer's door, so another ED's account is that ED.
+- **One conversation for the whole group:** an arrival of the conversation kind `channel`, its id
+  the group DM, so every writer's messages fall in one thread, each writer in their own window.
+  The answer goes in the group DM's main flow, by the kind `dm`, as a DM's does.
+- **Who else reads it:** the arrival says how many are in the group DM beside the writer and the
+  node's own account, and the names Slack shows for them (`Arrival::read_by`). The skeleton writes
+  it once at the head of the window's text and in the message's `conversation.others`, never an
+  address. Slack is asked who is in a group DM once an hour at most (`conversations.members`), and
+  who each is as for any writer (`users.info`, kept an hour). A deactivated account is not
+  counted; one Slack does not tell of for the moment is counted with no name. While Slack cannot
+  be asked who is in it, the message waits and its group DM is read again later; when Slack
+  answers and does not say, the message is left alone.
+- **The readings** of what the door did not bring (item 13) list the group DMs with the DMs
+  (`users.conversations`, `types=im,mpim`): one call for each, at each start and each hour.
+- **In `slack.db`** a group DM is kept with no writer of its own. The file's shape changed with
+  it: a file of the shape before is emptied at the first start, and the node reads nothing older
+  than that start less two minutes, as one made anew.
+- **The ED does not write first in one** (FINDINGS A-578).
+
 ## The ED writes first
 
 16. **`open(address)`:** the skeleton asks for a conversation with a person, by their address in the
@@ -173,7 +201,9 @@ address: the node learns it once logged in.
 - A reading of the account's DMs makes one call for each DM Slack lists, at each start and each
   hour. Slack lists a DM for the members who joined the workspace too, with its own notice in it,
   so the cost follows the workspace's size, not how many people write to the ED (FINDINGS A-573).
-- Channels, group DMs, threads, edits and deletions are set aside until stage 6.
+- Channels and threads are set aside until stage 6's next parts. The ED does not write first in a
+  group DM (FINDINGS A-578), and a person's reaction to a message never reaches it (FINDINGS
+  A-577).
 - A message of a DM the node never met, while Slack cannot be asked whose it is, waits and is
   asked about again; when Slack answers and does not say, it is left to the next reading of the
   account's DMs.
@@ -200,9 +230,10 @@ address: the node learns it once logged in.
 ## Its status
 
 `extensions.channel`: `workspace` (its name), `checked_ms_ago` (the last `auth.test` that went
-well), `events_set_aside` (Slack's calls that are no message someone wrote in a DM),
-`events_of_other_accounts` (the messages of DMs of other accounts of the workspace, dropped),
-`conversations` (the DMs it keeps a mark of), `read_again` (the messages a reading brought that
+well), `events_set_aside` (Slack's calls that are no message someone wrote in a DM or a group DM),
+`events_of_other_accounts` (the messages of DMs and group DMs of other accounts of the workspace,
+dropped), `conversations` (the DMs and group DMs it keeps a mark of), `group_dms` (how many of
+them are group DMs), `read_again` (the messages a reading brought that
 no event had) and `read_whole_ms_ago` (how long ago this process last ended a reading of all the
 account's DMs with none left waiting; null until its first one, which a start runs within its
 first minutes). No Slack id: the skeleton's `extensions.ich` names the node's channel by its ICH. A
@@ -216,13 +247,13 @@ node and passed its check.
 | --- | --- |
 | `src/app.rs` | the channel: the contract, `listen`'s loop, the status |
 | `src/dm.rs` | a DM's way through the node: whose it is, the worker that takes each message, the windows' words, the readings of what the door did not bring, the answer |
-| `src/event.rs` | what a message is: one someone wrote in a DM, or one left alone |
+| `src/event.rs` | what a message is: one someone wrote in a DM or a group DM, or one left alone |
 | `src/files.rs` | a message's files: which are read from Slack, their bounds, the line for one that is not |
 | `src/first.rs` | the ED writes first: the DM opened with a person, and a member found by their email |
 | `src/people.rs` | who a user is: their address, their name, and their email when Slack answers for it |
 | `src/text.rs` | a text in and out: Slack's codes as words, a long answer in parts |
 | `src/mark.rs` | a DM's progress: its mark, and what is owed beyond it |
-| `src/store.rs` | `slack.db`: each DM's progress, the messages met, the DMs of other accounts, up to when its DMs were read |
+| `src/store.rs` | `slack.db`: each DM's and each group DM's progress, the messages met, the DMs of other accounts, up to when its DMs were read |
 | `src/ts.rs` | a message's `ts`: its id and its time |
 | `src/web.rs` | the Web API calls, a file's bytes, and a refused token in words a person acts on |
 | `src/sign.rs` | a call's signature, checked with the app's signing secret |
