@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.242** (2027-01-02). Read from the code,
+> Contract as of **fluxbee 0.1.243** (2027-01-02). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1417,7 +1417,7 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 |---|---|---|---|
 | `plain-ed` | `executive` | `7` | the ED: its names, its system mailbox's name and its personality (below). From 0.1.224 in place of `6`: an order of an older version answers `SOURCE_NOT_FOUND` |
 | `email-imap` | `connection` | `2` | from 0.1.189: a customer's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
-| `chat-slack` | `connection` | `2` | from 0.1.241, in place of `1`: an ED as a member of a Slack workspace, with a Slack account of its own. One Slack app serves the workspace, every ED of it authorizes that app, and one `io.chat.slack` runs for each ED ("A Slack connection", below). It takes the messages of the account's DMs and writes the ED's answers; channels and threads are not in yet. Not to offer yet: a release will say when. An order of version `1` answers `SOURCE_NOT_FOUND` |
+| `chat-slack` | `connection` | `2` | from 0.1.241, in place of `1`: an ED as a member of a Slack workspace, with a Slack account of its own. One Slack app serves the workspace, every ED of it authorizes that app, and one `io.chat.slack` runs for each ED ("A Slack connection", below). It takes the messages of the account's DMs, and from 0.1.243 of the group DMs it is in, and writes the ED's answers; channels and threads are not in yet. Not to offer yet: a release will say when. An order of version `1` answers `SOURCE_NOT_FOUND` |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
 connection package: the email's first, and Slack's from 0.1.219 (from 0.1.241 the ED is a member
@@ -1854,9 +1854,14 @@ Slack: making the app, the authorization and its return are yours.
 - **One door for the workspace's EDs:** a call reaches every Slack connection of the installation
   and passes the check in each; the one whose account it is takes it. So `reached` and `passed`
   grow on every ED's connection when anyone writes to one of them.
-- **What it does today:** the DMs of the ED's account. It takes a person's messages and files,
-  writes the ED's answers, and the ED may write first to a member of the workspace. Channels, group
-  DMs and threads are not in yet.
+- **What it does today:** the DMs of the ED's account, and from 0.1.243 the group DMs it is in. It
+  takes a person's messages and files, writes the ED's answers, and the ED may write first to a
+  member of the workspace, in a DM. In a group DM every message reaches the ED, whoever of the
+  group wrote it, and the ED reads who else is in it; it does not write first in one. Channels and
+  threads are not in yet.
+- **Its status counts its conversations:** `extensions.channel.conversations`, the DMs and group
+  DMs it took a message of, and from 0.1.243 `extensions.channel.group_dms`, how many of them are
+  group DMs.
 
 **Removing one:** `cd_remove` with the connection's `deployment_id`. Its IO is retired, its identity
 kept, marked; its channel ends, and the address it wrote on the ED goes with it: the mailbox is free
@@ -2687,6 +2692,19 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.243
+
+No order of yours changes, and a Slack connection needs nothing new: the app's definition already
+asks for a group DM's permissions and events.
+
+- **A Slack connection takes the group DMs its ED's account is in** ("A Slack connection"). Every
+  message of one reaches the ED, and its answer goes in the group DM.
+- **`extensions.channel.group_dms`**, new in a Slack IO's status: how many of its conversations
+  are group DMs. `conversations` counts DMs and group DMs.
+- **Each Slack IO starts as a new one at this update:** the file where it keeps how far it read
+  each conversation changed its shape and is emptied. It reads each conversation from its start on
+  0.1.243, less two minutes; nothing older is read again.
 
 ### 0.1.242
 
