@@ -12,6 +12,11 @@
 //! first (§10), the node opens the DM,
 //! or finds the member by their email (`first`), and the ED's message goes as an answer does.
 //!
+//! A group DM, a DM of several people, goes the same way (§12.17): every message of it reaches the
+//! ED, whoever of the group wrote it; the whole group DM is one conversation for all its writers,
+//! each in their own window; its messages say who else reads it, by the names Slack shows; and the
+//! ED's answer goes in its main flow. The ED does not write first in one.
+//!
 //! One worker takes every message, one at a time, so a DM's messages keep their order: `intake`.
 //! `words` reads the windows' words. What the door did not bring is caught up three ways (§12.14
 //! point 3): `sweep` asks for a reading of each of the account's DMs after a wait at the run's
@@ -76,6 +81,8 @@ const LATE_MAX_S: u64 = 900;
 const MET_KEPT_S: u64 = 30 * 24 * 60 * 60;
 /// The users a text names whose names are asked of Slack, at most.
 const NAMES_MAX: usize = 10;
+/// How long who is in a group DM is kept before Slack is asked again.
+const MEMBERS_KEPT: Duration = Duration::from_secs(60 * 60);
 /// The pace of the parts of a long answer.
 const PART_PACE: Duration = Duration::from_millis(1100);
 /// How many readings of a message wait for a file Slack does not give for the moment. At the
@@ -97,6 +104,11 @@ pub struct Dms {
     /// The DMs this instance knows to be the account's: Slack listed them, said so, or the node
     /// opened them or keeps them.
     own: Mutex<HashSet<String>>,
+    /// The conversations this instance knows to be group DMs: Slack listed them so, a call of the
+    /// door said so, or the file keeps them so. A history says nothing of its conversation's kind.
+    groups: Mutex<HashSet<String>>,
+    /// Who is in each group DM, as Slack last said, and when.
+    members: Mutex<HashMap<String, (Vec<String>, Instant)>>,
     /// The messages a reading brought that no event had brought.
     read_again: AtomicU64,
     /// The messages the door brought of DMs of other accounts of the workspace: dropped.
@@ -220,6 +232,8 @@ impl Dms {
             me: Mutex::new(None),
             read: Mutex::new(HashMap::new()),
             own: Mutex::new(HashSet::new()),
+            groups: Mutex::new(HashSet::new()),
+            members: Mutex::new(HashMap::new()),
             read_again: AtomicU64::new(0),
             others: AtomicU64::new(0),
             whole_at: Mutex::new(None),
@@ -247,6 +261,7 @@ impl Dms {
     /// What the status says of the DMs, and the store's trouble when it has one.
     pub fn status(&self, data: &mut Map<String, Value>) -> Option<ChannelProblem> {
         data.insert("conversations".to_string(), json!(self.store.count()));
+        data.insert("group_dms".to_string(), json!(self.store.groups()));
         data.insert(
             "read_again".to_string(),
             json!(self.read_again.load(Ordering::Relaxed)),
@@ -343,9 +358,9 @@ impl Dms {
         }
     }
 
-    /// One reading of all the account's DMs: each that Slack lists is the account's, and is asked
-    /// to be read at a pace, one call each. One the worker read in the last ten minutes is not
-    /// read twice.
+    /// One reading of all the account's DMs, its group DMs among them: each that Slack lists is
+    /// the account's, and is asked to be read at a pace, one call each. One the worker read in the
+    /// last ten minutes is not read twice.
     async fn sweep_once(&self, run: &Run) -> Swept {
         self.store
             .forget_eyes(&Ts::at_second(now().saturating_sub(MET_KEPT_S)));
@@ -369,6 +384,9 @@ impl Dms {
             tries = 0;
             for dm in dms {
                 self.own_set().insert(dm.channel.clone());
+                if dm.group {
+                    self.group(&dm.channel);
+                }
                 if dm.closed || dm.user == SLACKBOT {
                     continue;
                 }
@@ -529,6 +547,9 @@ impl Dms {
     /// A message a call of the door brought.
     async fn event(&self, run: &Run, piece: &Piece, agenda: &mut Agenda) {
         let channel = piece.channel.as_str();
+        if piece.group {
+            self.group(channel);
+        }
         // Its DM is read again soon: it comes with that reading, in its order.
         if agenda.holds(channel) {
             return;
@@ -652,12 +673,13 @@ impl Dms {
         let mut held: BTreeSet<Ts> = BTreeSet::new();
         // The messages this reading goes through that the door's event did not bring.
         let mut caught = 0u32;
+        let group = self.is_group(channel);
         for message in messages.iter().rev() {
             let ts = message["ts"].as_str().and_then(Ts::read);
             if let Some(ts) = &ts {
                 held.insert(ts.clone());
             }
-            match event::message(message, channel, &run.me.user_id) {
+            match event::message(message, channel, group, &run.me.user_id) {
                 Read::Piece(piece) => {
                     let (settled, owed) = self.known(channel, &piece.ts);
                     if settled {
@@ -729,8 +751,9 @@ impl Dms {
     }
 
     /// Takes a person's message: who wrote it, its text as words, its files read from Slack, and
-    /// the hand-off to the skeleton, where it waits in its writer's window. It is owed from here
-    /// until its window's word comes.
+    /// the hand-off to the skeleton, where it waits in its writer's window. One of a group DM is
+    /// the group DM's, one conversation for all its writers, and says who else reads it (§12.17).
+    /// It is owed from here until its window's word comes.
     async fn take(&self, run: &Run, piece: &Piece) -> Taken {
         let (channel, ts) = (piece.channel.as_str(), &piece.ts);
         let asked = self
@@ -759,7 +782,28 @@ impl Dms {
             self.pass(channel, ts, "a deactivated account's");
             return Taken::Done;
         }
-        self.store.dm(channel, &person.address);
+        let others = if piece.group {
+            self.store.group(channel);
+            match self.others_of(run, channel, &piece.user).await {
+                Ok(others) => Some(others),
+                // Slack answered, and does not say who: asked again it would say the same.
+                Err(trouble) if trouble.error().is_some() && !trouble.passes() => {
+                    tracing::warn!(error = %trouble.why(),
+                        "Slack does not say who is in a group DM: its message is left alone");
+                    self.pass(channel, ts, "Slack does not say who is in its group DM");
+                    return Taken::Done;
+                }
+                Err(trouble) => {
+                    tracing::warn!(error = %trouble.why(),
+                        "who is in a group DM could not be asked of Slack: it is read again later");
+                    self.store.progress(channel, |dm| dm.owe(ts));
+                    return Taken::Later(wait_of(&trouble));
+                }
+            }
+        } else {
+            self.store.dm(channel, &person.address);
+            None
+        };
         let brought = match self.files_of(piece).await {
             Ok(brought) => brought,
             Err(wait) => {
@@ -775,9 +819,18 @@ impl Dms {
         if let Some(email) = &person.email {
             writer = writer.proven("email", email);
         }
-        let mut arrival = Arrival::new(writer, Conversation::pair(), ts.as_str(), &text)
+        // A DM is the pair's; a group DM is one conversation, whoever of it writes.
+        let conversation = if piece.group {
+            Conversation::channel(channel)
+        } else {
+            Conversation::pair()
+        };
+        let mut arrival = Arrival::new(writer, conversation, ts.as_str(), &text)
             .reply(REPLY_KIND, channel)
             .at(&ts.utc());
+        if let Some((count, names)) = &others {
+            arrival = arrival.read_by(*count, names);
+        }
         for file in brought.files {
             arrival = arrival.file(file);
         }
@@ -854,7 +907,7 @@ impl Dms {
     /// The word of a window: its messages reached the ED, never will, or did not for the moment.
     async fn word(&self, run: &Run, went: Went) {
         let ids: Vec<Ts> = went.ids.iter().filter_map(|id| Ts::read(id)).collect();
-        let Some(channel) = self.store.channel_of(&went.from) else {
+        let Some(channel) = self.channel_of(&went) else {
             tracing::warn!(
                 messages = ids.len(),
                 "the word of a window names a writer whose DM the node does not know: its mark \
@@ -969,6 +1022,91 @@ impl Dms {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Where a window's messages were written: a group DM is its conversation itself, and a DM is
+    /// its writer's.
+    fn channel_of(&self, went: &Went) -> Option<String> {
+        match &went.conversation {
+            Conversation::Channel { id } => Some(id.clone()),
+            _ => self.store.channel_of(&went.from),
+        }
+    }
+
+    /// Who else reads a group DM beside the node's account and the message's writer `user`: how
+    /// many, and the names Slack shows for them (§12.17, detail 8). A deactivated account reads
+    /// nothing; one Slack does not tell of for the moment is counted with no name.
+    async fn others_of(
+        &self,
+        run: &Run,
+        channel: &str,
+        user: &str,
+    ) -> Result<(u32, Vec<String>), Trouble> {
+        let members = self.members_of(channel).await?;
+        let (mut count, mut names) = (0u32, Vec::new());
+        for member in readers(&members, user, &run.me.user_id) {
+            let asked = self
+                .people
+                .of(&self.web, &self.token, &run.me.team_id, member)
+                .await;
+            match asked {
+                Ok(person) if person.gone => {}
+                Ok(person) => {
+                    count += 1;
+                    if let Some(name) = person.name {
+                        names.push(name);
+                    }
+                }
+                Err(trouble) => {
+                    count += 1;
+                    tracing::debug!(error = %trouble.why(),
+                        "Slack did not give the name of someone of a group DM");
+                }
+            }
+        }
+        Ok((count, names))
+    }
+
+    /// Who is in a group DM, the account among them: as Slack said within the hour, or asked of
+    /// Slack (`conversations.members`).
+    async fn members_of(&self, channel: &str) -> Result<Vec<String>, Trouble> {
+        let kept = self
+            .members_set()
+            .get(channel)
+            .filter(|(_, at)| at.elapsed() < MEMBERS_KEPT)
+            .map(|(members, _)| members.clone());
+        if let Some(members) = kept {
+            return Ok(members);
+        }
+        let members = self.web.members(&self.token, channel).await?;
+        self.members_set()
+            .insert(channel.to_string(), (members.clone(), Instant::now()));
+        Ok(members)
+    }
+
+    fn members_set(&self) -> MutexGuard<'_, HashMap<String, (Vec<String>, Instant)>> {
+        self.members.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a conversation is a group DM, as this instance knows or the file keeps.
+    fn is_group(&self, channel: &str) -> bool {
+        if self.groups_set().contains(channel) {
+            return true;
+        }
+        let kept = self.store.is_group(channel);
+        if kept {
+            self.group(channel);
+        }
+        kept
+    }
+
+    /// A conversation is a group DM: Slack listed it so, or a call of the door said so.
+    fn group(&self, channel: &str) {
+        self.groups_set().insert(channel.to_string());
+    }
+
+    fn groups_set(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn is_own(&self, channel: &str) -> bool {
         self.own_set().contains(channel)
     }
@@ -982,6 +1120,18 @@ impl Dms {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Those of a group DM's `members` who read a message beside its writer and the node's own
+/// account.
+fn readers<'a>(
+    members: &'a [String],
+    writer: &'a str,
+    own: &'a str,
+) -> impl Iterator<Item = &'a String> {
+    members
+        .iter()
+        .filter(move |member| member.as_str() != writer && member.as_str() != own)
 }
 
 /// A message whose DM Slack could not be asked about comes back to the worker after a wait. With
@@ -1171,6 +1321,7 @@ mod tests {
         };
         let piece = Piece {
             channel: "D1".to_string(),
+            group: false,
             user: "U1".to_string(),
             ts: Ts::read("1700000000.000100").expect("a ts"),
             text: "hola".to_string(),
@@ -1258,6 +1409,51 @@ mod tests {
         assert_eq!(dms.whose("D8").await, Whose::Other);
         assert_eq!(dms.whose("D8").await, Whose::Other);
         assert!(!dms.is_own("D8"));
+    }
+
+    /// docs/io/io-slack-v1.md §12.17, details 3, 5 and 7: a group DM is known by what Slack or the
+    /// file said, counted in the status, and the word of a window of it names the group DM.
+    #[tokio::test]
+    async fn a_group_dm_is_known_counted_and_named_by_its_windows_word() {
+        let Some(dms) = dms("dm-group", Some("T0123")) else {
+            return;
+        };
+        assert!(!dms.is_group("G1"), "never met");
+        dms.group("G1");
+        assert!(
+            dms.is_group("G1"),
+            "Slack listed it so, or a call of the door said so"
+        );
+        // Kept once a message of it is taken: another instance of the node reads it so.
+        dms.store.group("G2");
+        assert!(dms.is_group("G2") && !dms.is_group("D1"));
+        dms.store.dm("D1", "T0123/U1");
+        let mut data = Map::new();
+        dms.status(&mut data);
+        assert_eq!(data["conversations"], 2);
+        assert_eq!(data["group_dms"], 1);
+        // A window's word: a group DM's names the group DM, a DM's its writer.
+        let word = |conversation: Conversation| Went {
+            from: "T0123/U1".to_string(),
+            conversation,
+            ids: vec!["1700000000.000100".to_string()],
+            reached: Ok(()),
+        };
+        assert_eq!(
+            dms.channel_of(&word(Conversation::channel("G2")))
+                .as_deref(),
+            Some("G2")
+        );
+        assert_eq!(
+            dms.channel_of(&word(Conversation::pair())).as_deref(),
+            Some("D1"),
+            "the same writer's own DM"
+        );
+        // Who else reads a message of it: its members but its writer and the node's account.
+        let members = ["U1", "U2", "U0BOT", "U3"].map(String::from);
+        let others: Vec<&String> = readers(&members, "U1", "U0BOT").collect();
+        assert_eq!(others, ["U2", "U3"]);
+        assert_eq!(readers(&members[..1], "U1", "U0BOT").count(), 0);
     }
 
     #[tokio::test]

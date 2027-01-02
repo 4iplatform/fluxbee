@@ -5,10 +5,11 @@
 //! token with `auth.test`, which says who the account is in its workspace and which permissions
 //! the token holds, and refuses one short of the definition's. Slack calls the door on SY.edge,
 //! which hands every call to every node of the channel: the node takes the ones the app's signing
-//! secret signed (`sign`) and drops the rest without a word. A message in a DM of the account is
-//! taken (`dm`), a program's as anyone's, and the ED's answer goes in that DM; one in a DM of
-//! another account of the workspace is another node's, dropped and counted; any other event is
-//! set aside and counted in the status: channels and threads come with stage 6. What the door did
+//! secret signed (`sign`) and drops the rest without a word. A message in a DM of the account, or
+//! in a group DM it is in (§12.17), is taken (`dm`), a program's as anyone's, and the ED's answer
+//! goes in that DM; one in a DM of another account of the workspace is another node's, dropped and
+//! counted; any other event is set aside and counted in the status: channels and threads come
+//! with stage 6's next parts. What the door did
 //! not bring is read from the DMs themselves, at the node's start and each hour (`dm`). The ED
 //! writes first in a DM the node opens, to a person by their address in Slack or, with none, to
 //! the member Slack answers for by their email (§10, `first`). An authorization revoked and an
@@ -68,7 +69,7 @@ struct State {
     workspace: Option<String>,
     /// The last `auth.test` that went well: the login's, then one every 15 minutes.
     checked_at: Option<Instant>,
-    /// Calls of Slack's set aside: whatever is no message someone wrote in a DM.
+    /// Calls of Slack's set aside: whatever is no message someone wrote in a DM or a group DM.
     events: u64,
 }
 
@@ -327,8 +328,8 @@ fn door() -> DoorDeclaration {
     }
 }
 
-/// What a call of Slack's brings: a message someone wrote in a DM, or why it is none the node
-/// takes. `own_user` is the node's own account.
+/// What a call of Slack's brings: a message someone wrote in a DM or a group DM, or why it is
+/// none the node takes. `own_user` is the node's own account.
 fn brings(body: &[u8], own_user: &str) -> Read {
     let Ok(body) = serde_json::from_slice::<Value>(body) else {
         return Read::Not("its body is no JSON");
@@ -477,7 +478,15 @@ mod tests {
             call(json!({"type": "event_callback", "event": own})),
             Read::Not("its own")
         );
-        // A channel's message: stage 6's.
+        // A group DM's message is taken as a DM's, and says it is one's (§12.17).
+        let mut several = message.clone();
+        several["channel_type"] = json!("mpim");
+        several["channel"] = json!("G1");
+        match call(json!({"type": "event_callback", "event": several})) {
+            Read::Piece(piece) => assert!(piece.group && piece.channel == "G1"),
+            other => panic!("a person's message in a group DM: {other:?}"),
+        }
+        // A channel's message: stage 6's next part.
         let mut channel = message.clone();
         channel["channel_type"] = json!("channel");
         assert_eq!(
@@ -531,6 +540,7 @@ mod tests {
         assert_eq!(status["events_set_aside"], 0);
         assert_eq!(status["events_of_other_accounts"], 0);
         assert_eq!(status["conversations"], 0);
+        assert_eq!(status["group_dms"], 0);
         assert_eq!(status["read_again"], 0);
         assert!(status["checked_ms_ago"].is_null());
         assert!(status["read_whole_ms_ago"].is_null());

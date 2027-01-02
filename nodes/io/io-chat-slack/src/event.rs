@@ -1,7 +1,8 @@
 //! What a message of Slack's is to the node (docs/io/io-slack-v1.md §9, part 3): a message someone
-//! wrote in a DM, or one the node leaves alone. The same reading serves an event that came by the
-//! channel's door and a message read again from a DM's history. Whose DM it is, the node's account
-//! or another's of the workspace, is told later (`dm`).
+//! wrote in a DM or in a group DM (a DM of several people, §12.17), or one the node leaves alone.
+//! The same reading serves an event that came by the channel's door and a message read again from
+//! a conversation's history. Whose it is, the node's account or another's of the workspace, is
+//! told later (`dm`).
 
 use io_skeleton::serde_json::Value;
 
@@ -10,11 +11,13 @@ use crate::ts::Ts;
 /// Slackbot's user, in every workspace: it writes an account Slack's own notices, in a DM.
 pub const SLACKBOT: &str = "USLACKBOT";
 
-/// A message someone wrote in a DM, before the node knows who they are.
+/// A message someone wrote in a DM or a group DM, before the node knows who they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
-    /// The DM, as Slack names it.
+    /// The DM or the group DM, as Slack names it.
     pub channel: String,
+    /// It was written in a group DM.
+    pub group: bool,
     /// Who wrote, as Slack names them in their workspace.
     pub user: String,
     pub ts: Ts,
@@ -55,27 +58,29 @@ pub enum Read {
     Not(&'static str),
 }
 
-/// An event of the Events API: a person's message in a DM, or why it is not one. `own_user` is
-/// the node's own account.
+/// An event of the Events API: a person's message in a DM or a group DM, or why it is not one.
+/// `own_user` is the node's own account.
 pub fn event(event: &Value, own_user: &str) -> Read {
     if event["type"].as_str() != Some("message") {
         return Read::Not("no message");
     }
-    if event["channel_type"].as_str() != Some("im") {
-        return Read::Not("not in a DM");
-    }
+    let group = match event["channel_type"].as_str() {
+        Some("im") => false,
+        Some("mpim") => true,
+        _ => return Read::Not("not in a DM"),
+    };
     match text(event, "channel") {
-        Some(channel) => message(event, &channel, own_user),
+        Some(channel) => message(event, &channel, group, own_user),
         None => Read::Not("it names no conversation"),
     }
 }
 
-/// A message of the DM `channel`, as an event or a history gives it: one someone wrote, or why it
-/// is not. A program's message that names its account is anyone's (§12.14 point 1: no medium's
-/// category cuts what reaches the ED); one that names no account, as an old integration's, has
-/// nobody to tell or to answer, and is left. Slackbot's notices alone are set aside by their
-/// writer.
-pub fn message(message: &Value, channel: &str, own_user: &str) -> Read {
+/// A message of the DM `channel`, a group DM when `group`, as an event or a history gives it: one
+/// someone wrote, or why it is not. A program's message that names its account is anyone's
+/// (§12.14 point 1: no medium's category cuts what reaches the ED); one that names no account, as
+/// an old integration's, has nobody to tell or to answer, and is left. Slackbot's notices alone
+/// are set aside by their writer.
+pub fn message(message: &Value, channel: &str, group: bool, own_user: &str) -> Read {
     match message["subtype"].as_str() {
         // Written by someone: plain, with a file, a thread's reply also sent to the conversation,
         // `/me`, a program's.
@@ -109,6 +114,7 @@ pub fn message(message: &Value, channel: &str, own_user: &str) -> Read {
     }
     Read::Piece(Piece {
         channel: channel.to_string(),
+        group,
         user,
         ts,
         text: written.to_string(),
@@ -166,6 +172,7 @@ mod tests {
             panic!("a piece");
         };
         assert_eq!(piece.channel, "D1");
+        assert!(!piece.group);
         assert_eq!(piece.user, "U1");
         assert_eq!(piece.ts.as_str(), "1700000000.000100");
         assert_eq!(piece.text, "hola");
@@ -180,6 +187,36 @@ mod tests {
             json!({"subtype": "bot_message", "bot_id": "B1"}),
         ] {
             assert!(matches!(event(&dm(extra), BOT), Read::Piece(_)));
+        }
+    }
+
+    /// docs/io/io-slack-v1.md §12.17, detail 1: a group DM's message is read as a DM's is, and
+    /// says it is a group DM's.
+    #[test]
+    fn a_persons_message_in_a_group_dm_is_taken_and_says_so() {
+        let several = |extra: Value| {
+            let mut made = dm(extra);
+            made["channel_type"] = json!("mpim");
+            made["channel"] = json!("G1");
+            made
+        };
+        let Read::Piece(piece) = event(&several(json!({})), BOT) else {
+            panic!("a piece");
+        };
+        assert_eq!(piece.channel, "G1");
+        assert!(piece.group);
+        assert_eq!(piece.user, "U1");
+        // Its own, an edit and whatever is no person's are left there as in a DM.
+        for (extra, why) in [
+            (json!({"user": BOT}), "its own"),
+            (json!({"subtype": "message_changed"}), "an edit"),
+            (json!({"subtype": "mpim_join"}), "no message of a person's"),
+        ] {
+            assert_eq!(
+                event(&several(extra.clone()), BOT),
+                Read::Not(why),
+                "{extra}"
+            );
         }
     }
 
@@ -269,11 +306,17 @@ mod tests {
     fn a_message_of_a_dms_history_is_read_the_same() {
         let kept = json!({"type": "message", "user": "U1", "ts": "1700000000.000100",
                           "text": "hola", "blocks": []});
-        let Read::Piece(piece) = message(&kept, "D9", BOT) else {
+        let Read::Piece(piece) = message(&kept, "D9", false, BOT) else {
             panic!("a piece");
         };
         assert_eq!(piece.channel, "D9");
+        assert!(!piece.group);
         let own = json!({"type": "message", "user": BOT, "ts": "1700000000.000200", "text": "sí"});
-        assert_eq!(message(&own, "D9", BOT), Read::Not("its own"));
+        assert_eq!(message(&own, "D9", false, BOT), Read::Not("its own"));
+        // A group DM's history says nothing of its kind: the node tells the reading.
+        let Read::Piece(piece) = message(&kept, "G9", true, BOT) else {
+            panic!("a piece");
+        };
+        assert!(piece.group);
     }
 }

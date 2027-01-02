@@ -1,6 +1,7 @@
 //! What the node must find again after a restart (docs/io/io-slack-v1.md §2 item 11, §9), in a
-//! SQLite file of its own directory, as io.email.imap keeps its index: each DM with its writer and
-//! its progress (its mark, and the messages owed or done beyond it), the messages the skeleton
+//! SQLite file of its own directory, as io.email.imap keeps its index: each DM with its writer,
+//! each group DM (which has several writers, and none of its own: §12.17), each with its progress
+//! (its mark, and the messages owed or done beyond it), the messages the skeleton
 //! took, each with the window it went in and whether it still carries the `eyes` reaction, the
 //! DMs it knows to be another account's of its workspace (§12.14: the channel's door brings every
 //! node every call), and up to when every DM of the account was read. It goes with the node; a
@@ -26,12 +27,13 @@ use crate::ts::Ts;
 /// The file, in the node's own directory.
 const FILE: &str = "slack.db";
 /// The shape of its tables. A file of another shape is emptied: no data is carried over.
-const SHAPE: i64 = 2;
+const SHAPE: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dms (
-    channel TEXT PRIMARY KEY,
-    writer  TEXT NOT NULL,
-    mark    TEXT
+    channel  TEXT PRIMARY KEY,
+    writer   TEXT NOT NULL,
+    mark     TEXT,
+    is_group INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dms_by_writer ON dms (writer);
 CREATE TABLE IF NOT EXISTS pending (
@@ -109,12 +111,47 @@ impl Store {
         self.lock().conn.is_some()
     }
 
-    /// How many DMs are kept.
+    /// How many conversations are kept: DMs and group DMs.
     pub fn count(&self) -> u64 {
         self.read("its DMs", |conn| {
             conn.query_row("SELECT COUNT(*) FROM dms", [], |row| row.get::<_, i64>(0))
         })
         .map_or(0, |count| u64::try_from(count).unwrap_or(0))
+    }
+
+    /// How many of them are group DMs.
+    pub fn groups(&self) -> u64 {
+        self.read("its group DMs", |conn| {
+            conn.query_row("SELECT COUNT(*) FROM dms WHERE is_group = 1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .map_or(0, |count| u64::try_from(count).unwrap_or(0))
+    }
+
+    /// A group DM: kept once, with no writer of its own, its progress untouched.
+    pub fn group(&self, channel: &str) {
+        self.write("a group DM", |conn| {
+            conn.execute(
+                "INSERT INTO dms (channel, writer, is_group) VALUES (?1, '', 1)
+                 ON CONFLICT (channel) DO UPDATE SET writer = '', is_group = 1",
+                params![channel],
+            )
+        });
+    }
+
+    /// Whether the file keeps a conversation as a group DM.
+    pub fn is_group(&self, channel: &str) -> bool {
+        self.read("a group DM", |conn| {
+            conn.query_row(
+                "SELECT 1 FROM dms WHERE channel = ?1 AND is_group = 1",
+                params![channel],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .flatten()
+        .is_some()
     }
 
     /// A DM whose writer is not known yet: kept, so its progress is. One already kept stays as it
@@ -191,11 +228,12 @@ impl Store {
         kept
     }
 
-    /// The DM of a writer, by their address in the channel.
+    /// The DM of a writer, by their address in the channel. A group DM is nobody's: the word of
+    /// a window of one names the group DM itself.
     pub fn channel_of(&self, writer: &str) -> Option<String> {
         self.read("a writer's DM", |conn| {
             conn.query_row(
-                "SELECT channel FROM dms WHERE writer = ?1",
+                "SELECT channel FROM dms WHERE writer = ?1 AND is_group = 0",
                 params![writer],
                 |row| row.get::<_, String>(0),
             )
@@ -606,6 +644,40 @@ pub(crate) mod tests {
             2,
             "another account's DM is none of the node's"
         );
+    }
+
+    /// docs/io/io-slack-v1.md §12.17, details 3, 6 and 7: a group DM is kept with no writer of its
+    /// own, counted apart, and never found as a writer's DM.
+    #[test]
+    fn a_group_dm_is_kept_with_no_writer_and_counted_apart() {
+        let dir = dir("groups");
+        {
+            let store = Store::open(&dir);
+            store.dm("D1", "T1/U1");
+            assert!(!store.is_group("G1") && !store.holds("G1"));
+            // Known before its kind was kept, as a message whose writer Slack could not say yet.
+            store.know("G1");
+            store.progress("G1", |dm| dm.owe(&ts("1700000000.000100")));
+            assert!(!store.is_group("G1"));
+            store.group("G1");
+            store.group("G1");
+            store.group("G2");
+            assert!(store.is_group("G1") && store.holds("G1"));
+            assert!(!store.is_group("D1"));
+            assert_eq!((store.count(), store.groups()), (3, 2));
+            // One of its writers has a DM of their own: the DM is theirs, the group DM nobody's.
+            assert_eq!(store.channel_of("T1/U1").as_deref(), Some("D1"));
+            assert_eq!(store.channel_of(""), None);
+        }
+        let store = Store::open(&dir);
+        assert!(store.is_group("G1") && store.is_group("G2"));
+        assert_eq!((store.count(), store.groups()), (3, 2));
+        assert_eq!(
+            store.progress("G1", |dm| dm.owed().cloned().collect::<Vec<_>>()),
+            vec![ts("1700000000.000100")],
+            "what it owed stays owed"
+        );
+        assert_eq!(store.channel_of(""), None);
     }
 
     #[test]
