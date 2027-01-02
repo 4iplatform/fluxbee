@@ -288,7 +288,9 @@ and `conversation.kind: pair`. No id of Slack's is in it.
 3. **`entrypoint` goes,** for `meta.ich` says it. The ED keeps with a conversation its thread, the person's ILK,
    the node, the ICH and the medium's type.
 4. **`conversation` keeps its `kind`** (a direct message, or a channel's thread, which the ED acts by) and loses
-   its `id`.
+   its `id`. When others read the conversation (a Slack group DM), it says so: `others: {count, names}`, how
+   many they are and up to 10 names as the medium shows them, never an address
+   ([io-slack-v1](io/io-slack-v1.md) §12.17, detail 8; since 0.1.243).
 5. **`channel` stays:** the medium's type, the same word as an identifier's type and an ICH's.
 
 The readers: SY.storage, SY.cognition and Archi keep and show `ich:<uuid>`. The model that tags a conversation

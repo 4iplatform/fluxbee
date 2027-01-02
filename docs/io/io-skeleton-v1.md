@@ -486,6 +486,14 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     window.
   - When it closes, the window goes as **one** message: its texts in order, a line each, and all its
     files.
+  - **In a conversation others read, its text starts with a head, once** (the operator, 2027-01-02;
+    [io-slack-v1](io-slack-v1.md) §12.17, details 8 and 9). A channel says with an arrival who else
+    reads its conversation (`Arrival::read_by`: how many, and up to 10 names as its medium shows them,
+    never an address); the skeleton writes one line before the window's texts, who writes and who
+    else reads: `[Ana Pérez writes. Others in this conversation: Pedro Gómez, Tania Acuerdo.]`, or
+    `[… 214 other people read this conversation.]` when they are not named. The message a turn
+    answers names its writer nowhere else, and only the skeleton can say something once for a
+    window. A conversation nobody else reads has no head.
   - A node that stops closes its windows at once, and they go (row 12).
   - The silence shows in `CONFIG_GET` and in the status (`extensions.silence_seconds`).
   - **Its channel is told what became of it** (`Listen::went`, a `Went`): the ids of the arrivals
@@ -587,6 +595,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   The IO's own data goes at the top, beside these names ([stage 2](io-skeleton-v1-stage-2.md) §3):
   never one of them, at most 8 KiB serialized, and in a window the last data an arrival brought.
   The skeleton never reads it; a reader with a contract for a name does (today `notice`, the AI).
+  When others read the conversation, `conversation.others` says it: `{count, names}`, the fact the
+  head is made of (above), which the ED's side reads for the cases a turn shows
+  ([io-slack-v1](io-slack-v1.md) §12.17, detail 11).
 - **The trace:** the IO's entry says `message`, and how many parts it joined.
 - **No frontdesk:** a writer without a complete identity is the router's matter (R7).
 
