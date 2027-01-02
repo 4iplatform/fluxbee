@@ -935,6 +935,16 @@ impl OrgChartSource {
         (self.ilks)().map(|snapshot| snapshot.ilks)
     }
 
+    /// Whether identity says now that the ILK `ilk` is a Digital Executive: a person's record
+    /// marked virtual, of any tenant, with a position in a legal entity or with none. Anyone else
+    /// is not: a person, a machine, an ILK identity does not hold.
+    pub fn is_digital_executive(&self, ilk: &str) -> std::result::Result<bool, String> {
+        let wanted = key(ilk);
+        Ok(self.ilks()?.iter().any(|held| {
+            held.is_virtual && held.ilk_type.trim() == "human" && key(&held.ilk_id) == wanted
+        }))
+    }
+
     /// The structure as identity names it now, with its people. A file not on this hive yet, or
     /// whose bytes are not the ones its name says, leaves the last one read in force.
     pub fn read(&self) -> std::result::Result<OrgChartRead, String> {
@@ -1684,6 +1694,48 @@ pub(crate) mod tests {
             .to_string();
         std::fs::write(dir.join(format!("legal-{uuid}_{hash16}.json")), bytes).unwrap();
         hash16
+    }
+
+    /// A Digital Executive is told from a person by identity's record alone, with a position
+    /// in the structure or with none, whatever the case of the ILK asked.
+    #[test]
+    fn the_source_says_whether_an_ilk_is_a_digital_executive() {
+        let dir = std::env::temp_dir().join(format!("org-chart-{}", uuid::Uuid::new_v4()));
+        let mut ilks = vec![
+            ilk(LAURA, "Laura Sur", true),
+            ilk(PEDRO, "Pedro Prueba", false),
+        ];
+        // A machine marked virtual is no Digital Executive.
+        let mut machine = ilk(CLIENT, "A workflow", true);
+        machine.ilk_type = "agent".to_string();
+        ilks.push(machine);
+        let snapshot = IdentityIlkSnapshot { seq: 1, ilks };
+        let source = OrgChartSource::new(
+            dir.clone(),
+            None,
+            Arc::new(move || Ok(snapshot.clone())),
+            Arc::new(|| Ok(IdentityDirectory::default())),
+        );
+        assert_eq!(source.is_digital_executive(LAURA), Ok(true));
+        assert_eq!(
+            source.is_digital_executive(&format!(" {} ", LAURA.to_ascii_uppercase())),
+            Ok(true)
+        );
+        assert_eq!(source.is_digital_executive(PEDRO), Ok(false));
+        assert_eq!(source.is_digital_executive(CLIENT), Ok(false));
+        assert_eq!(source.is_digital_executive(GONE), Ok(false));
+
+        // An identity that cannot be read says so: nothing is guessed.
+        let unread = OrgChartSource::new(
+            dir,
+            None,
+            Arc::new(|| Err("no identity here".to_string())),
+            Arc::new(|| Ok(IdentityDirectory::default())),
+        );
+        assert_eq!(
+            unread.is_digital_executive(LAURA),
+            Err("no identity here".to_string())
+        );
     }
 
     #[test]

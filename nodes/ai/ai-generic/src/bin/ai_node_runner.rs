@@ -1098,18 +1098,24 @@ impl AiNode for GenericAiNode {
         );
         // How the exchange goes, for a message this node may leave unanswered (`no_answer`): its
         // pace, and between EDs its matter's count. Facts alone: what a fast or long exchange is,
-        // and what to do with it, the model decides (FINDINGS A-549, A-550).
+        // and what to do with it, the model decides (FINDINGS A-549, A-550). Who writes is
+        // another agent between EDs, and through a medium too when identity says its writer is
+        // a Digital Executive (another ED's Slack account in a group DM, its mailbox).
+        let may_leave_unanswered =
+            self.capabilities.is_some() && behavior_ctx.answer.may_be_left_out();
+        let another_agent_writes = behavior_ctx.origin.between.is_some()
+            || (may_leave_unanswered && self.written_by_an_ed(current_writer_ilk.as_deref()));
         let pace_block = exchange_prompt_block(
             msg.meta.memory_package.as_ref(),
             current_writer_ilk.as_deref(),
-            behavior_ctx.origin.between.is_some(),
+            another_agent_writes,
             behavior_ctx
                 .origin
                 .between
                 .as_ref()
                 .and_then(|turn| self.matter_of(turn)),
             chrono::Utc::now().timestamp_millis(),
-            self.capabilities.is_some() && behavior_ctx.answer.may_be_left_out(),
+            may_leave_unanswered,
         );
         let trace_block = render_trace_prompt_block(msg.meta.context.as_ref());
         let wf_block = render_wf_prompt_block(
@@ -1851,6 +1857,26 @@ impl GenericAiNode {
         let directory = self.capabilities.as_ref()?;
         let ed = self.runtime_load.speaks_as_person()?;
         directory.prompt_block(&ed, beyond).await
+    }
+
+    /// Whether identity says who writes now is a Digital Executive (`OrgChartSource`, the
+    /// identity SHM of the node's hive): the fact the exchange's line needs when another ED
+    /// writes through a medium, where its message arrives as anyone's and the recent turns name
+    /// a virtual person a person (docs/io/io-slack-v1.md §12.17, detail 10). Not so on a node
+    /// that speaks as no person, for a message with no writer, and while identity cannot be read
+    /// (a WARN): the line then says what the turns say.
+    fn written_by_an_ed(&self, writer_ilk: Option<&str>) -> bool {
+        let Some((source, ilk)) = self.org_chart.as_ref().zip(writer_ilk) else {
+            return false;
+        };
+        source.is_digital_executive(ilk).unwrap_or_else(|reason| {
+            tracing::warn!(
+                node_name = %self.node_name,
+                reason = %reason,
+                "identity could not be read: whether who writes is a Digital Executive is not known for this turn"
+            );
+            false
+        })
     }
 
     /// The ED's legal entity's structure for one turn (docs/digital-executive-v1-layer-3.md §8,
@@ -8657,13 +8683,14 @@ const PACE_SHOWN_FROM_ANSWERS: u32 = 5;
 /// word of what to do: stopping is `no_answer`'s card's, and a matter that does not move goes up
 /// by the ED's place in its structure. Only for a message the model may leave unanswered
 /// (`may_leave_unanswered`: an ED's conscious answering a person or another ED), and only when
-/// one of the two facts is to be shown. Who writes now is another agent between EDs
-/// (`between_eds`), or when the recent turns name their kind so; anyone else is a person as far as
-/// identity knows, a machine with no mark among them.
+/// one of the two facts is to be shown. Who writes now is another agent when the node knows it
+/// (`another_agent_writes`: between EDs, or identity says the writer is a Digital Executive), or
+/// when the recent turns name their kind so; anyone else is a person as far as identity knows, a
+/// machine with no mark among them.
 fn exchange_prompt_block(
     package: Option<&MemoryPackage>,
     current_writer_ilk: Option<&str>,
-    between_eds: bool,
+    another_agent_writes: bool,
     matter: Option<MatterCount>,
     now_ms: i64,
     may_leave_unanswered: bool,
@@ -8695,7 +8722,7 @@ fn exchange_prompt_block(
             })
         })
     });
-    let who = if between_eds || writes_as_an_agent {
+    let who = if another_agent_writes || writes_as_an_agent {
         "Who writes to you now is another agent, not a person."
     } else {
         "Who writes to you now is a person, as far as the system knows."
@@ -11317,14 +11344,14 @@ mod tests {
         assert!(shown(at_the_pause).is_none());
     }
 
-    /// Another agent at the other end, by the recent turns' kind of who writes now or between
-    /// EDs, reads as one.
+    /// Another agent at the other end, by the recent turns' kind of who writes now or because
+    /// the node knows it (between EDs, a Digital Executive by identity), reads as one.
     #[test]
     fn the_exchange_says_when_who_writes_now_is_another_agent() {
         let now = epoch_ms("2026-12-23T18:46:04.000Z");
         let by_kind = paced_package(14, 7, "agent");
-        let shown = |writer, between| {
-            exchange_prompt_block(Some(&by_kind), Some(writer), between, None, now, true)
+        let shown = |writer, known| {
+            exchange_prompt_block(Some(&by_kind), Some(writer), known, None, now, true)
                 .expect("a pace")
         };
         let block = shown("ILK:WRITER", false);
@@ -11332,9 +11359,72 @@ mod tests {
         assert!(block.contains("7 of them your answers"));
         assert!(block.ends_with("Who writes to you now is another agent, not a person."));
 
-        // Another writer than the agent the turns name: a person, unless it is between EDs.
+        // Another writer than the agent the turns name: a person, unless the node knows it is
+        // another agent.
         assert!(shown("ilk:other", false).contains("is a person, as far as the system knows"));
         assert!(shown("ilk:other", true).contains("is another agent, not a person"));
+
+        // A Digital Executive is a virtual person: the turns name it a person, and the node
+        // knows it as another agent from identity.
+        let as_a_person = paced_package(14, 7, "person");
+        let read = |known| {
+            exchange_prompt_block(
+                Some(&as_a_person),
+                Some("ilk:writer"),
+                known,
+                None,
+                now,
+                true,
+            )
+            .expect("a pace")
+        };
+        assert!(
+            read(false).ends_with("Who writes to you now is a person, as far as the system knows.")
+        );
+        assert!(read(true).ends_with("Who writes to you now is another agent, not a person."));
+    }
+
+    /// The node asks identity whether who writes now is a Digital Executive: so on a node that
+    /// speaks as a person, for a virtual person's ILK alone; never on a node with no structure
+    /// to read, for a message with no writer, or while identity cannot be read.
+    #[test]
+    fn the_node_knows_a_digital_executive_that_writes_from_identity() {
+        const ED: &str = "ilk:33333333-3333-4333-8333-333333333333";
+        const PERSON: &str = "ilk:44444444-4444-4444-8444-444444444444";
+        let people = |ilks: Vec<IdentityIlkOption>| {
+            let snapshot = fluxbee_sdk::identity::IdentityIlkSnapshot { seq: 1, ilks };
+            Arc::new(OrgChartSource::new(
+                std::env::temp_dir().join(format!("ai-generic-writer-{}", Uuid::new_v4())),
+                None,
+                Arc::new(move || Ok(snapshot.clone())),
+                Arc::new(|| Ok(fluxbee_sdk::identity::IdentityDirectory::default())),
+            ))
+        };
+        let held = |ilk_id: &str, is_virtual: bool| IdentityIlkOption {
+            ilk_id: ilk_id.to_string(),
+            ilk_type: "human".to_string(),
+            handler_node: None,
+            is_virtual,
+            ..sample_agent_ilk()
+        };
+
+        let mut node = test_node();
+        assert!(!node.written_by_an_ed(Some(ED)));
+
+        node.org_chart = Some(people(vec![held(ED, true), held(PERSON, false)]));
+        assert!(node.written_by_an_ed(Some(ED)));
+        assert!(node.written_by_an_ed(Some(&ED.to_ascii_uppercase())));
+        assert!(!node.written_by_an_ed(Some(PERSON)));
+        assert!(!node.written_by_an_ed(Some("ilk:55555555-5555-4555-8555-555555555555")));
+        assert!(!node.written_by_an_ed(None));
+
+        node.org_chart = Some(Arc::new(OrgChartSource::new(
+            std::env::temp_dir().join(format!("ai-generic-writer-{}", Uuid::new_v4())),
+            None,
+            Arc::new(|| Err("no identity here".to_string())),
+            Arc::new(|| Ok(fluxbee_sdk::identity::IdentityDirectory::default())),
+        )));
+        assert!(!node.written_by_an_ed(Some(ED)));
     }
 
     /// Between EDs the matter's count is read in the same paragraph, from its sixth message, with

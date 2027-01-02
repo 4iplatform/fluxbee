@@ -2414,3 +2414,13 @@ side (A-557's area), and not the mechanism that was OK'd.
 (a)"*. The AI node's own line (A-549) asks identity's directory whether who writes now is a Digital Executive;
 no text is added, and it serves every medium. It rides release 0.1.243.
 
+**Detail 10 as built (2027-01-02).** In the AI SDK, `OrgChartSource::is_digital_executive` reads identity's
+list of the node's hive: a Digital Executive is a person's record marked virtual, of any tenant, with a position
+in a legal entity or with none. In the AI node, `written_by_an_ed` asks it for who writes now, only for a
+message the node may leave unanswered and that is not already another ED's by the inner way, and its answer is
+one more source of the fact `exchange_prompt_block` already had (`another_agent_writes`): the line's last
+sentence reads "Who writes to you now is another agent, not a person." No text was added and no rule. While
+identity cannot be read the node logs a WARN and the line says what the recent turns say. Not changed: the line
+is shown from the agent's fifth answer in a run, as before, and SY.cognition still names a virtual person's
+turns a person's.
+
