@@ -1722,6 +1722,11 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Why it matters:** an ED that can answer in a channel and cannot say a thing there by itself is half of the
   channel's use.
 
+- **Decided 2027-01-02 (stage 6's talk, point 4).** The operator: *"si, publica en un canal por su nombre,
+  sigamos"*. The ED writes first to a channel by its name, at the channel's top level; the post's thread is the
+  ED's; no list of channels in its turns (a name that matches none is refused with the channels its account is
+  in); it is stage 6's last part. The whole of it in `docs/io/io-slack-v1.md` §12.16. Not built yet.
+
 ### A-565 🔵 [IO skeleton, every IO] pending, the operator's word 2026-12-30: the right way, left for later — A message's files are held in memory all together, in and out
 
 - **What was seen (the talk on files by Slack, point 3):** a channel hands the skeleton an arrival with the

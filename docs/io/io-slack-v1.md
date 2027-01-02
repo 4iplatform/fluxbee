@@ -2242,3 +2242,29 @@ thread's limit as put, which they did not object to.
 - **Not a decision of the talk, brought with the build's details:** how often the node reads the ED's threads
   again for what the door did not bring.
 
+**Point 4, the ED writes first to a channel (FINDINGS A-566). Decided 2027-01-02.** Put with an example (a person
+asks the ED by DM: "tell #ventas that order 412 leaves on Monday") and three ways for the ED to know its
+channels: (a) nothing is listed in its turns: it names the channel as it was told, and a name that matches none
+is refused with the channels its account is in; (b) its channels are listed in every turn, in the line where it
+already reads its media; (c) writing first to a channel stays out of stage 6. The operator: *"si, publica en un
+canal por su nombre, sigamos"*: (a), as stage 6's last part.
+
+- **What the ED does:** its write-first tool takes, besides a person and an address, a place of the medium by
+  its name. The node finds the name among the channels the ED's account is in and posts at the channel's top
+  level, as the ED.
+- **The post's thread is the ED's:** what is answered in it reaches the ED with no mention (point 1), and whoever
+  answers enters by the writer's door, as in any thread of the ED's.
+- **A channel the account is not in:** refused, with the channels it is in; the ED says so to whoever asked (an
+  invitation is enough, §2; the ED does not join by itself).
+- **The case:** the post is one more conversation of the case it was written from, a conversation with no person
+  (`case_conversations.person_ilk` is nullable already, read 2027-01-02); the case's people are the ones it had.
+- **No list of channels in a turn:** no tokens in every turn and one reading of Slack only when the ED posts
+  (the operator's rule: a fact travels with what is done, no new section of the prompt).
+- **What it takes (read in the code 2027-01-02):** the skeleton opens a conversation in three ways and the three
+  name a person (`OpenTo::Person`, `Sought`, `Address`): a fourth, a place of the medium by its name, general for
+  every medium that has places, refused by one that has none; in the Slack node, the lookup, the post and the
+  thread followed; in the AI SDK, `case_write`'s third kind of destination, with its card rewritten shorter (it
+  is at 1,020 of its 1,024 characters).
+- **Left for the build's details:** the word for a place in the tool (`channel` there already means the medium);
+  how the name is matched (the `#`, letter case, a private channel).
+- **Left for point 5:** writing first to a group DM, one that exists or a new one.
