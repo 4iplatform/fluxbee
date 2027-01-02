@@ -2409,3 +2409,8 @@ the AI node already tells an ED in identity's directory for its structure (`org_
 ilk.is_virtual`). Where the OK'd behaviour belongs, if built: the AI node's own line, asking identity's
 directory whether who writes now is a Digital Executive. Put to the operator before any code: it is the ED's
 side (A-557's area), and not the mechanism that was OK'd.
+
+**Detail 10 decided (2027-01-02 02:37Z): built where it belongs.** The operator: *"Si, hacelo ahora donde va,
+(a)"*. The AI node's own line (A-549) asks identity's directory whether who writes now is a Digital Executive;
+no text is added, and it serves every medium. It rides release 0.1.243.
+
